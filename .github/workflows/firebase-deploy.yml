@@ -51,6 +51,5 @@ jobs:
       # Deploy Firestore security rules (non-blocking — if service account lacks
       # Cloud Datastore Owner role, rules can be published manually via Firebase Console)
       - name: Deploy Firestore Rules
-        if: false
         continue-on-error: true
         run: firebase deploy --only firestore:rules --project jefinvestment-e1fc1
