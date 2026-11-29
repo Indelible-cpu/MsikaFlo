@@ -1,6 +1,6 @@
 {
   "hosting": {
-    "site": "jefinvestment-e1fc1",
+    "target": "msikaflo",
     "public": "frontend/dist",
     "ignore": [
       "firebase.json",
@@ -22,3 +22,5 @@
     "rules": "storage.rules"
   }
 }
+
+
