@@ -1029,7 +1029,7 @@ export default function Layout() {
           </Link>
           
           <Link to="/pos" className={navLinkClass('/pos', true)}>
-            <ShoppingCart size={20} /> <span>POS Terminal</span>
+            <ShoppingCart size={20} /> <span>POS</span>
           </Link>
 
           <Link to="/online-orders" className={navLinkClass('/online-orders')}>
