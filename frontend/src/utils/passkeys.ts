@@ -5,36 +5,27 @@ export function passkeysAvailable() {
 }
 
 export interface DeviceBiometricInfo {
-  type: 'fingerprint' | 'facelock' | 'windows-hello';
+  type: 'biometric';
   label: string;
   shortLabel: string;
   defaultDeviceName: string;
-  configuredMode: 'fingerprint' | 'facelock';
 }
 
-export function getBiometricPreference(): 'fingerprint' | 'facelock' {
-  if (typeof localStorage !== 'undefined') {
-    const saved = localStorage.getItem('msikaflo_biometric_preference');
-    if (saved === 'facelock' || saved === 'fingerprint') return saved;
-  }
-  return 'fingerprint';
+export function getBiometricPreference(): string {
+  return 'biometric';
 }
 
-export function setBiometricPreference(preference: 'fingerprint' | 'facelock') {
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem('msikaflo_biometric_preference', preference);
-  }
+export function setBiometricPreference(_preference?: string) {
+  // Biometrics unified
 }
 
-export function getDeviceBiometricInfo(overridePref?: 'fingerprint' | 'facelock'): DeviceBiometricInfo {
-  const pref = overridePref || getBiometricPreference();
+export function getDeviceBiometricInfo(_overridePref?: any): DeviceBiometricInfo {
   if (typeof navigator === 'undefined') {
     return {
-      type: pref,
-      label: pref === 'facelock' ? 'Sign in with Face Lock' : 'Sign in with Fingerprint',
-      shortLabel: pref === 'facelock' ? 'Face Lock' : 'Fingerprint',
-      defaultDeviceName: pref === 'facelock' ? 'This device (Face Lock)' : 'This device (Fingerprint)',
-      configuredMode: pref,
+      type: 'biometric',
+      label: 'Sign in with Biometrics',
+      shortLabel: 'Biometrics',
+      defaultDeviceName: 'This device (Biometrics)',
     };
   }
   const ua = navigator.userAgent || '';
@@ -43,53 +34,37 @@ export function getDeviceBiometricInfo(overridePref?: 'fingerprint' | 'facelock'
   const isMac = /Macintosh|Mac OS X/i.test(ua) && !isIOS;
 
   if (isIOS) {
-    const isFaceID = pref === 'facelock' || (typeof window !== 'undefined' && window.screen.height / window.screen.width >= 2.0);
     return {
-      type: isFaceID ? 'facelock' : 'fingerprint',
-      label: isFaceID ? 'Sign in with Face ID' : 'Sign in with Touch ID',
-      shortLabel: isFaceID ? 'Face ID' : 'Touch ID',
-      defaultDeviceName: isFaceID ? 'Apple Device (Face ID)' : 'Apple Device (Touch ID)',
-      configuredMode: isFaceID ? 'facelock' : 'fingerprint',
+      type: 'biometric',
+      label: 'Sign in with Biometrics (Touch ID / Face ID)',
+      shortLabel: 'Biometrics',
+      defaultDeviceName: 'Apple Device (Biometrics)',
     };
   }
 
   if (isWindows) {
     return {
-      type: pref === 'facelock' ? 'facelock' : 'fingerprint',
-      label: pref === 'facelock' ? 'Sign in with Face Lock (Windows Hello)' : 'Sign in with Fingerprint / PIN',
-      shortLabel: pref === 'facelock' ? 'Face Lock' : 'Fingerprint',
-      defaultDeviceName: pref === 'facelock' ? 'Windows PC (Face Lock)' : 'Windows PC (Fingerprint)',
-      configuredMode: pref,
+      type: 'biometric',
+      label: 'Sign in with Biometrics (Windows Hello / Fingerprint)',
+      shortLabel: 'Biometrics',
+      defaultDeviceName: 'Windows PC (Biometrics)',
     };
   }
 
   if (isMac) {
     return {
-      type: pref === 'facelock' ? 'facelock' : 'fingerprint',
-      label: pref === 'facelock' ? 'Sign in with Face Lock' : 'Sign in with Touch ID',
-      shortLabel: pref === 'facelock' ? 'Face Lock' : 'Touch ID',
-      defaultDeviceName: pref === 'facelock' ? 'Mac (Face Lock)' : 'Mac (Touch ID)',
-      configuredMode: pref,
-    };
-  }
-
-  // Android and other mobile devices
-  if (pref === 'facelock') {
-    return {
-      type: 'facelock',
-      label: 'Sign in with Face Lock',
-      shortLabel: 'Face Lock',
-      defaultDeviceName: 'Android (Face Lock)',
-      configuredMode: 'facelock',
+      type: 'biometric',
+      label: 'Sign in with Biometrics (Touch ID)',
+      shortLabel: 'Biometrics',
+      defaultDeviceName: 'Mac (Biometrics)',
     };
   }
 
   return {
-    type: 'fingerprint',
-    label: 'Sign in with Fingerprint',
-    shortLabel: 'Fingerprint',
-    defaultDeviceName: 'Android (Fingerprint)',
-    configuredMode: 'fingerprint',
+    type: 'biometric',
+    label: 'Sign in with Biometrics (Fingerprint)',
+    shortLabel: 'Biometrics',
+    defaultDeviceName: 'Android (Biometrics)',
   };
 }
 

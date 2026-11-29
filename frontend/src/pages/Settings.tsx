@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+﻿import { useState, useRef, useEffect } from 'react';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useBranchStore } from '../store/branchStore';
@@ -10,10 +10,10 @@ import AuditLogs from '../components/AuditLogs';
 import ProfilePhotoModal from '../components/ProfilePhotoModal';
 import { useAuditStore } from '../store/auditStore';
 import { clearEmbeddingCache } from '../hooks/useEmbeddingPrewarm';
-import { Sparkles, ScanFace, Fingerprint } from 'lucide-react';
+import { Sparkles, Fingerprint } from 'lucide-react';
 import { checkForAppUpdates } from '../utils/pwaUpdate';
 import { APP_VERSION, APP_BUILD_DATE } from '../utils/version';
-import { listPasskeys, registerPasskey, removePasskey, passkeysAvailable, getDeviceBiometricInfo, setBiometricPreference, getBiometricPreference } from '../utils/passkeys';
+import { listPasskeys, registerPasskey, removePasskey, passkeysAvailable, getDeviceBiometricInfo } from '../utils/passkeys';
 import { useThemeStore } from '../store/themeStore';
 import {
   requestPushPermission,
@@ -59,7 +59,6 @@ export default function Settings() {
 
   const [registeredPasskeys, setRegisteredPasskeys] = useState<any[]>([]);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
-  const [biometricPref, setBiometricPref] = useState<'fingerprint' | 'facelock'>(getBiometricPreference);
   const refreshPasskeys = async () => {
     if (!token || !passkeysAvailable()) return;
     try { setRegisteredPasskeys(await listPasskeys(token)); }
@@ -491,7 +490,7 @@ export default function Settings() {
         isActive: editForm.isActive,
         isSuspended: editForm.isSuspended,
       });
-      addLog('USER_UPDATED', `Admin "${user?.name}" updated user "${editTarget.name}" → name: "${editForm.name}", role: ${editForm.role}, branch: ${branchName}, active: ${editForm.isActive}.`);
+      addLog('USER_UPDATED', `Admin "${user?.name}" updated user "${editTarget.name}" â†’ name: "${editForm.name}", role: ${editForm.role}, branch: ${branchName}, active: ${editForm.isActive}.`);
       toast.success(`User "${editForm.name}" updated successfully!`);
       setEditTarget(null);
     } catch (err: any) {
@@ -780,7 +779,7 @@ export default function Settings() {
     .find((item) => item.id === activeSection);
 
 
-  // ─── Helpers for Section-level rendering ────────────────────────────────────
+  // â”€â”€â”€ Helpers for Section-level rendering â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const renderSectionContent = () => {
     switch (activeSection) {
       case 'profile':
@@ -848,27 +847,25 @@ export default function Settings() {
                 </p>
               ) : (
                 <>
-                  {/* Two explicit registration buttons: Fingerprint and Face Lock */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  {/* Single Biometric Registration Button */}
+                  <div className="pt-1">
                     <button
                       type="button"
                       disabled={passkeyBusy || !token}
                       onClick={async () => {
                         setPasskeyBusy(true);
                         try {
-                          setBiometricPreference('fingerprint');
-                          setBiometricPref('fingerprint');
-                          const device = getDeviceBiometricInfo('fingerprint');
+                          const device = getDeviceBiometricInfo();
                           await registerPasskey(token!, device.defaultDeviceName);
-                          toast.success('Fingerprint registered successfully on this device.');
+                          toast.success('Biometric registered successfully on this device.');
                           await refreshPasskeys();
                         } catch (error: any) {
-                          toast.error(error?.message || 'Fingerprint registration failed.');
+                          toast.error(error?.message || 'Biometric registration failed.');
                         } finally {
                           setPasskeyBusy(false);
                         }
                       }}
-                      className="flex items-center justify-between p-3.5 bg-white border border-emerald-200 hover:border-emerald-400 hover:bg-emerald-50/30 rounded-xl transition cursor-pointer shadow-xs disabled:opacity-50 text-left"
+                      className="flex items-center justify-between w-full p-3.5 bg-white border border-emerald-200 hover:border-emerald-400 hover:bg-emerald-50/30 rounded-xl transition cursor-pointer shadow-xs disabled:opacity-50 text-left"
                     >
                       <div className="flex items-center gap-3">
                         <span className="p-2.5 rounded-xl bg-emerald-100 text-emerald-700">
@@ -876,112 +873,35 @@ export default function Settings() {
                         </span>
                         <div>
                           <span className="font-bold text-xs sm:text-sm text-gray-900 block">
-                            Add Fingerprint
+                            Add Biometrics (Fingerprint)
                           </span>
                           <span className="text-[11px] text-gray-500">
-                            Sensor or Touch ID
+                            Sensor, Touch ID, or Face ID
                           </span>
                         </div>
                       </div>
                       <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
-                        {passkeyBusy && biometricPref === 'fingerprint' ? 'Registering...' : '+ Set Up'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={passkeyBusy || !token}
-                      onClick={async () => {
-                        setPasskeyBusy(true);
-                        try {
-                          setBiometricPreference('facelock');
-                          setBiometricPref('facelock');
-                          const device = getDeviceBiometricInfo('facelock');
-                          await registerPasskey(token!, device.defaultDeviceName);
-                          toast.success('Face Lock registered successfully on this device.');
-                          await refreshPasskeys();
-                        } catch (error: any) {
-                          toast.error(error?.message || 'Face Lock registration failed.');
-                        } finally {
-                          setPasskeyBusy(false);
-                        }
-                      }}
-                      className="flex items-center justify-between p-3.5 bg-white border border-blue-200 hover:border-blue-400 hover:bg-blue-50/30 rounded-xl transition cursor-pointer shadow-xs disabled:opacity-50 text-left"
-                    >
-                      <div className="flex items-center gap-3">
-                        <span className="p-2.5 rounded-xl bg-blue-100 text-blue-700">
-                          <ScanFace size={20} />
-                        </span>
-                        <div>
-                          <span className="font-bold text-xs sm:text-sm text-gray-900 block">
-                            Add Face Lock
-                          </span>
-                          <span className="text-[11px] text-gray-500">
-                            Face ID or Windows Hello
-                          </span>
-                        </div>
-                      </div>
-                      <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-lg">
-                        {passkeyBusy && biometricPref === 'facelock' ? 'Registering...' : '+ Set Up'}
+                        {passkeyBusy ? 'Registering...' : '+ Set Up'}
                       </span>
                     </button>
                   </div>
-
-                  {/* Active Login Method Selector */}
-                  <div className="flex items-center justify-between p-3 bg-white border rounded-xl text-xs flex-wrap gap-2">
-                    <span className="text-gray-600 font-medium">
-                      Active on Login Screen: <strong className="text-gray-900 capitalize">{biometricPref === 'facelock' ? 'Face Lock' : 'Fingerprint'}</strong>
-                    </span>
-                    <div className="inline-flex rounded-lg border border-gray-200 bg-gray-100 p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBiometricPreference('fingerprint');
-                          setBiometricPref('fingerprint');
-                          toast.success('Login screen set to Fingerprint');
-                        }}
-                        className={`px-2.5 py-1 rounded-md font-semibold transition flex items-center gap-1 cursor-pointer ${
-                          biometricPref === 'fingerprint' ? 'bg-white text-emerald-700 shadow-xs' : 'text-gray-600 hover:text-gray-900'
-                        }`}
-                      >
-                        <Fingerprint size={13} /> Fingerprint
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBiometricPreference('facelock');
-                          setBiometricPref('facelock');
-                          toast.success('Login screen set to Face Lock');
-                        }}
-                        className={`px-2.5 py-1 rounded-md font-semibold transition flex items-center gap-1 cursor-pointer ${
-                          biometricPref === 'facelock' ? 'bg-white text-blue-700 shadow-xs' : 'text-gray-600 hover:text-gray-900'
-                        }`}
-                      >
-                        <ScanFace size={13} /> Face Lock
-                      </button>
-                    </div>
-                  </div>
-
                   {/* Registered Devices List */}
                   <div className="space-y-2 pt-1">
                     <div className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
                       Registered Devices ({registeredPasskeys.length})
                     </div>
                     {registeredPasskeys.map((item: any) => {
-                      const isFace = (item.device_name || '').toLowerCase().includes('face');
                       return (
                         <div key={item.credential_id} className="flex items-center justify-between gap-3 border rounded-xl p-3 bg-white shadow-xs">
                           <div className="flex items-center gap-3">
-                            <span className={`p-2 rounded-lg ${isFace ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700'}`}>
-                              {isFace ? <ScanFace size={18} /> : <Fingerprint size={18} />}
+                            <span className="p-2 rounded-lg bg-emerald-50 text-emerald-700">
+                              <Fingerprint size={18} />
                             </span>
                             <div>
                               <div className="flex items-center gap-2">
                                 <p className="text-xs sm:text-sm font-bold text-gray-800">{item.device_name || 'Registered device'}</p>
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                  isFace ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                }`}>
-                                  {isFace ? 'Face Lock' : 'Fingerprint'}
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-emerald-50 text-emerald-700 border-emerald-200">
+                                  Biometric
                                 </span>
                               </div>
                               <p className="text-[11px] text-gray-400">Added {item.created_at ? new Date(item.created_at * 1000).toLocaleDateString() : 'previously'}</p>
@@ -1011,7 +931,7 @@ export default function Settings() {
                     })}
                     {registeredPasskeys.length === 0 && (
                       <p className="text-xs text-gray-500 bg-white border border-dashed rounded-xl p-4 text-center">
-                        No biometric devices registered yet. Choose Fingerprint or Face Lock above to get started.
+                        No biometric devices registered yet. Set up biometrics above to get started.
                       </p>
                     )}
                   </div>
@@ -1174,8 +1094,8 @@ export default function Settings() {
                     }
                     className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none bg-white font-semibold text-sm"
                   >
-                    <option value="true">🟢 Active &amp; Accepting Orders</option>
-                    <option value="false">🔴 Disabled (Under Maintenance)</option>
+                    <option value="true">ðŸŸ¢ Active &amp; Accepting Orders</option>
+                    <option value="false">ðŸ”´ Disabled (Under Maintenance)</option>
                   </select>
                   <p className="text-[11px] text-gray-400 mt-1">
                     Toggle customer browsing &amp; WhatsApp checkout.
@@ -1225,11 +1145,11 @@ export default function Settings() {
                 </div>
               </div>
 
-              {/* Top Announcement / Promo Banner — Spacious Multi-line Window */}
+              {/* Top Announcement / Promo Banner â€” Spacious Multi-line Window */}
               <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200/80 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-bold text-gray-800 flex items-center gap-1.5">
-                    <span>📢 Frontstore Welcome &amp; Top Promo Banner</span>
+                    <span>ðŸ“¢ Frontstore Welcome &amp; Top Promo Banner</span>
                   </label>
                   <span className="text-[11px] text-gray-400 font-mono">
                     {storefrontForm.storefrontBanner.length} chars
@@ -1242,18 +1162,18 @@ export default function Settings() {
                     setStorefrontForm((f) => ({ ...f, storefrontBanner: e.target.value }))
                   }
                   className="w-full p-3 bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary focus:border-transparent outline-none text-sm leading-relaxed resize-y min-h-[85px]"
-                  placeholder="e.g. 🛍️ Welcome to Jef Investment Online! Buy directly on WhatsApp for fast pickup or delivery."
+                  placeholder="e.g. ðŸ›ï¸ Welcome to Jef Investment Online! Buy directly on WhatsApp for fast pickup or delivery."
                 />
                 <p className="text-[11px] text-gray-500">
                   Displayed as the welcome announcement at the very top of your storefront. Tap and drag the bottom-right corner to expand the window as needed.
                 </p>
               </div>
 
-              {/* Tagline / About — Spacious Multi-line Window */}
+              {/* Tagline / About â€” Spacious Multi-line Window */}
               <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200/80 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-bold text-gray-800 flex items-center gap-1.5">
-                    <span>🏪 Store Tagline &amp; About Description</span>
+                    <span>ðŸª Store Tagline &amp; About Description</span>
                   </label>
                   <span className="text-[11px] text-gray-400 font-mono">
                     {storefrontForm.storefrontAbout.length} chars
@@ -1509,7 +1429,7 @@ export default function Settings() {
                     <span className="text-sm font-bold text-gray-500">%</span>
                   </div>
                   <p className="text-[11px] text-gray-400 mt-1">
-                    Recommended: 10% – 20% of net realized profit.
+                    Recommended: 10% â€“ 20% of net realized profit.
                   </p>
                 </div>
 
@@ -1537,7 +1457,7 @@ export default function Settings() {
               <div className="flex items-center justify-between p-4 rounded-xl border bg-gray-50/50 gap-4">
                 <div className="space-y-0.5 flex-1">
                   <div className="text-sm font-bold text-gray-800 flex items-center gap-1.5">
-                    <BellRing size={15} className="text-emerald-600" /> Serving Reminder — Minutes Before Closing
+                    <BellRing size={15} className="text-emerald-600" /> Serving Reminder â€” Minutes Before Closing
                   </div>
                   <div className="text-xs text-gray-500">
                     How many minutes before closing time to send the daily serving/remittance notification to the cashier.
@@ -1768,7 +1688,7 @@ export default function Settings() {
                 <tbody className="divide-y">
                   {users.map(u => {
                     const isOnline = Date.now() - (u.lastActiveAt || 0) < 3 * 60 * 1000;
-                    const branchLabel = branches.find(b => b.id === u.branchId)?.name || (u.branchId === 'main' ? 'Main Branch' : u.branchId || '—');
+                    const branchLabel = branches.find(b => b.id === u.branchId)?.name || (u.branchId === 'main' ? 'Main Branch' : u.branchId || 'â€”');
                     const warnCount = (u.warnings || []).length;
                     return (
                       <tr key={u.id} className="hover:bg-gray-50/70 transition">
@@ -1787,8 +1707,8 @@ export default function Settings() {
                         {/* Email */}
                         <td className="p-4 text-gray-500">
                           {u.id === user?.id
-                            ? (user?.email || '—')
-                            : (u.email?.includes('@') ? u.email : '—')}
+                            ? (user?.email || 'â€”')
+                            : (u.email?.includes('@') ? u.email : 'â€”')}
                         </td>
                         {/* Role */}
                         <td className="p-4">
@@ -2063,10 +1983,10 @@ export default function Settings() {
                 </span>
               </div>
               <p className="text-sm text-gray-600 mb-1">
-                Version <strong className="font-mono text-gray-900">v{APP_VERSION}</strong> • Updated {APP_BUILD_DATE}
+                Version <strong className="font-mono text-gray-900">v{APP_VERSION}</strong> â€¢ Updated {APP_BUILD_DATE}
               </p>
               <p className="text-xs text-gray-400">
-                Offline-First PWA • Service Worker Cache enabled.
+                Offline-First PWA â€¢ Service Worker Cache enabled.
               </p>
             </div>
             <button onClick={() => checkForAppUpdates(true)} className="shrink-0 px-6 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-bold hover:bg-blue-700 transition active:scale-95 cursor-pointer shadow-xs">
@@ -2088,7 +2008,7 @@ export default function Settings() {
   return (
     <div className="p-1.5 sm:p-3 md:p-6 max-w-5xl mx-auto pb-24">
       {activeSection === null ? (
-        // ── Landing Page: Categories List (NOT cards) ───────────────────────
+        // â”€â”€ Landing Page: Categories List (NOT cards) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         <div>
           <div className="mb-4 sm:mb-6">
             <h1 className="text-xl sm:text-2xl md:text-3xl font-bold text-primary flex items-center gap-2">
@@ -2143,7 +2063,7 @@ export default function Settings() {
           </div>
         </div>
       ) : (
-        // ── Active Section Detail View with Back Header ──────────────────────
+        // â”€â”€ Active Section Detail View with Back Header â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         <div>
           <div className="mb-4 sm:mb-6">
             <button

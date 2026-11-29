@@ -12,9 +12,9 @@
     }
   ],
   "vars": {
-    "RP_ID": "jefinvestment-e1fc1.web.app",
+    "RP_ID": "msikaflo.web.app",
     "RP_NAME": "MsikaFlo",
-    "EXPECTED_ORIGIN": "https://jefinvestment-e1fc1.web.app",
+    "EXPECTED_ORIGIN": "https://msikaflo.web.app",
     "FIREBASE_PROJECT_ID": "jefinvestment-e1fc1"
   }
 }

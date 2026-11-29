@@ -52,6 +52,8 @@ function checkRateLimit(key: string, maxRequests: number, windowSeconds = 60): b
 function isAllowedOrigin(origin: string | null, env: Env): boolean {
   if (!origin) return false;
   if (origin === env.EXPECTED_ORIGIN) return true;
+  if (origin === 'https://msikaflo.web.app' || origin === 'https://msikaflo.firebaseapp.com') return true;
+  if (origin === 'https://jefinvestment-e1fc1.web.app' || origin === 'https://jefinvestment-e1fc1.firebaseapp.com') return true;
   // Local development / staging origins
   if (
     origin === 'http://localhost:5173' ||
@@ -63,7 +65,7 @@ function isAllowedOrigin(origin: string | null, env: Env): boolean {
     return true;
   }
   // Firebase Hosting preview channels for this project
-  if (origin.startsWith(`https://${env.FIREBASE_PROJECT_ID}--`) && origin.endsWith('.web.app')) {
+  if ((origin.startsWith(`https://${env.FIREBASE_PROJECT_ID}--`) || origin.startsWith('https://msikaflo--')) && origin.endsWith('.web.app')) {
     return true;
   }
   return false;
@@ -77,15 +79,27 @@ function getWebAuthnConfig(request: Request, env: Env) {
       rpID: 'localhost',
     };
   }
-  if (origin.startsWith(`https://${env.FIREBASE_PROJECT_ID}--`) && origin.endsWith('.web.app')) {
+  if ((origin.startsWith(`https://${env.FIREBASE_PROJECT_ID}--`) || origin.startsWith('https://msikaflo--')) && origin.endsWith('.web.app')) {
     return {
       expectedOrigin: origin,
-      rpID: env.RP_ID,
+      rpID: (origin === 'https://msikaflo.web.app' || origin === 'https://msikaflo.firebaseapp.com' || origin.startsWith('https://msikaflo--'))
+        ? 'msikaflo.web.app'
+        : (origin === 'https://jefinvestment-e1fc1.web.app' || origin === 'https://jefinvestment-e1fc1.firebaseapp.com')
+          ? 'jefinvestment-e1fc1.web.app'
+          : env.RP_ID,
     };
   }
   return {
-    expectedOrigin: env.EXPECTED_ORIGIN,
-    rpID: env.RP_ID,
+    expectedOrigin: (origin === 'https://msikaflo.web.app' || origin === 'https://msikaflo.firebaseapp.com')
+      ? origin
+      : (origin === 'https://jefinvestment-e1fc1.web.app' || origin === 'https://jefinvestment-e1fc1.firebaseapp.com')
+        ? origin
+        : env.EXPECTED_ORIGIN,
+    rpID: (origin === 'https://msikaflo.web.app' || origin === 'https://msikaflo.firebaseapp.com' || origin.startsWith('https://msikaflo--'))
+      ? 'msikaflo.web.app'
+      : (origin === 'https://jefinvestment-e1fc1.web.app' || origin === 'https://jefinvestment-e1fc1.firebaseapp.com')
+        ? 'jefinvestment-e1fc1.web.app'
+        : env.RP_ID,
   };
 }
 

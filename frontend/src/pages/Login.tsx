@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+﻿import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { Lock, User, Eye, EyeOff, ShieldCheck, WifiOff, AlertCircle, LogIn } from 'lucide-react';
@@ -6,8 +6,8 @@ import { toast } from 'sonner';
 import { setPersistence, browserLocalPersistence, sendPasswordResetEmail } from 'firebase/auth';
 import { auth } from '../lib/firebase';
 import { APP_VERSION } from '../utils/version';
-import { Fingerprint, ScanFace } from 'lucide-react';
-import { authenticateWithPasskey, passkeysAvailable, getDeviceBiometricInfo, setBiometricPreference, getBiometricPreference } from '../utils/passkeys';
+import { Fingerprint } from 'lucide-react';
+import { authenticateWithPasskey, passkeysAvailable, getDeviceBiometricInfo } from '../utils/passkeys';
 
 export default function Login() {
   const [email, setEmail] = useState('');
@@ -19,7 +19,7 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [biometricBusy, setBiometricBusy] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
-  const [biometricPref, setLocalBiometricPref] = useState<'fingerprint' | 'facelock'>(getBiometricPreference);
+
   const biometricInfo = getDeviceBiometricInfo();
   
   const navigate = useNavigate();
@@ -315,34 +315,16 @@ export default function Login() {
 
 
           {passkeysAvailable() && (
-            <div className="w-full mt-3 space-y-1.5">
+            <div className="w-full mt-3">
               <button
                 type="button"
                 onClick={handlePasskeyLogin}
                 disabled={loading || biometricBusy}
                 className="w-full border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold py-3 px-5 rounded-xl transition flex items-center justify-center gap-2 text-sm disabled:opacity-60 cursor-pointer"
               >
-                {biometricPref === 'facelock' || biometricInfo.type === 'facelock' ? (
-                  <ScanFace size={19} className="text-[#1d64ec] shrink-0" />
-                ) : (
-                  <Fingerprint size={19} className="text-[#1d64ec] shrink-0" />
-                )}
-                <span>{biometricPref === 'facelock' ? 'Sign in with Face Lock' : biometricInfo.label}</span>
+                <Fingerprint size={19} className="text-[#1d64ec] shrink-0" />
+                <span>{biometricInfo.label}</span>
               </button>
-
-              <div className="flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = biometricPref === 'facelock' ? 'fingerprint' : 'facelock';
-                    setBiometricPreference(next);
-                    setLocalBiometricPref(next);
-                  }}
-                  className="text-[11px] text-[#1d64ec] hover:text-blue-800 transition font-medium hover:underline cursor-pointer"
-                >
-                  {biometricPref === 'facelock' ? 'Switch to Fingerprint sign-in' : 'Switch to Face Lock sign-in'}
-                </button>
-              </div>
             </div>
           )}
 
@@ -371,7 +353,7 @@ export default function Login() {
           <div className="absolute inset-0 -inset-x-3 bg-blue-500/15 blur-md rounded-full pointer-events-none" />
           <span className="w-6 sm:w-8 h-[2px] bg-[#22c55e] rounded-full inline-block relative z-10" />
           <span className="tracking-wide text-white relative z-10">Smarter Tools</span>
-          <span className="text-emerald-400 font-bold relative z-10">•</span>
+          <span className="text-emerald-400 font-bold relative z-10">â€¢</span>
           <span className="tracking-wide text-white relative z-10">Stronger Business</span>
           <span className="w-6 sm:w-8 h-[2px] bg-[#22c55e] rounded-full inline-block relative z-10" />
         </div>

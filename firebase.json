@@ -1,5 +1,6 @@
 {
   "hosting": {
+    "site": "msikaflo",
     "target": "msikaflo",
     "public": "frontend/dist",
     "ignore": [

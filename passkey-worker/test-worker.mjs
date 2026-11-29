@@ -117,6 +117,14 @@ async function runTests() {
 
   // Test 3: OPTIONS Preflight for Production & Local Dev Origins
   {
+    const reqMsika = new Request('http://worker.internal/v1/auth/options', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://msikaflo.web.app' }
+    });
+    const resMsika = await worker.fetch(reqMsika, mockEnv);
+    assert.equal(resMsika.status, 204);
+    assert.equal(resMsika.headers.get('Access-Control-Allow-Origin'), 'https://msikaflo.web.app');
+
     const reqProd = new Request('http://worker.internal/v1/auth/options', {
       method: 'OPTIONS',
       headers: { Origin: 'https://jefinvestment-e1fc1.web.app' }
