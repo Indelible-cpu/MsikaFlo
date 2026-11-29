@@ -36,7 +36,7 @@ export function getDeviceBiometricInfo(_overridePref?: any): DeviceBiometricInfo
   if (isIOS) {
     return {
       type: 'biometric',
-      label: 'Sign in with Biometrics (Touch ID)',
+      label: 'Sign in with Biometrics',
       shortLabel: 'Biometrics',
       defaultDeviceName: 'Apple Device (Biometrics)',
     };
@@ -45,7 +45,7 @@ export function getDeviceBiometricInfo(_overridePref?: any): DeviceBiometricInfo
   if (isWindows) {
     return {
       type: 'biometric',
-      label: 'Sign in with Biometrics (Windows Hello / Fingerprint)',
+      label: 'Sign in with Biometrics',
       shortLabel: 'Biometrics',
       defaultDeviceName: 'Windows PC (Biometrics)',
     };
@@ -54,7 +54,7 @@ export function getDeviceBiometricInfo(_overridePref?: any): DeviceBiometricInfo
   if (isMac) {
     return {
       type: 'biometric',
-      label: 'Sign in with Biometrics (Touch ID)',
+      label: 'Sign in with Biometrics',
       shortLabel: 'Biometrics',
       defaultDeviceName: 'Mac (Biometrics)',
     };
@@ -62,7 +62,7 @@ export function getDeviceBiometricInfo(_overridePref?: any): DeviceBiometricInfo
 
   return {
     type: 'biometric',
-    label: 'Sign in with Biometrics (Fingerprint)',
+    label: 'Sign in with Biometrics',
     shortLabel: 'Biometrics',
     defaultDeviceName: 'Android (Biometrics)',
   };

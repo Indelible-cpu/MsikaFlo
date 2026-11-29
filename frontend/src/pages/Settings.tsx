@@ -835,10 +835,10 @@ export default function Settings() {
 
             <div className="p-6 border-t bg-gray-50/40 space-y-4">
               <div className="flex items-center gap-2 text-gray-800 font-bold">
-                <KeyRound size={18} /> Biometric Sign-in (Fingerprint)
+                <KeyRound size={18} /> Biometric Sign-in
               </div>
               <p className="text-sm text-gray-600">
-                Register this device's Fingerprint or screen-lock PIN to sign into your personal account instantly without typing your password.
+                Register this device's biometrics or screen-lock PIN to sign into your personal account instantly without typing your password.
               </p>
 
               {!passkeysAvailable() ? (
@@ -873,7 +873,7 @@ export default function Settings() {
                         </span>
                         <div>
                           <span className="font-bold text-xs sm:text-sm text-gray-900 block">
-                            Add Biometrics (Fingerprint)
+                            Add Biometrics
                           </span>
                           <span className="text-[11px] text-gray-500">
                             Sensor, Touch ID, or PIN
