@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { Lock, User, Eye, EyeOff, ShieldCheck, WifiOff, AlertCircle, LogIn } from 'lucide-react';
@@ -345,17 +345,6 @@ export default function Login() {
             <ShieldCheck size={16} className="text-[#16a34a] stroke-[2.5] shrink-0" />
             <span>Powered by <span className="text-[#1e1b4b] font-bold">Indelible Technologies</span></span>
           </div>
-        </div>
-
-        {/* Brand Tagline Footer below Card */}
-        <div className="relative flex items-center justify-center gap-2 mt-4 sm:mt-5 text-[11.5px] sm:text-xs font-medium text-white/95 select-none">
-          {/* Restrained subtle blue glow aura behind slogan */}
-          <div className="absolute inset-0 -inset-x-3 bg-blue-500/15 blur-md rounded-full pointer-events-none" />
-          <span className="w-6 sm:w-8 h-[2px] bg-[#22c55e] rounded-full inline-block relative z-10" />
-          <span className="tracking-wide text-white relative z-10">Smarter Tools</span>
-          <span className="text-emerald-400 font-bold relative z-10">â€¢</span>
-          <span className="tracking-wide text-white relative z-10">Stronger Business</span>
-          <span className="w-6 sm:w-8 h-[2px] bg-[#22c55e] rounded-full inline-block relative z-10" />
         </div>
 
         {/* Discreet Version Tag */}
