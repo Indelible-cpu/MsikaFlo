@@ -36,7 +36,7 @@ export function getDeviceBiometricInfo(_overridePref?: any): DeviceBiometricInfo
   if (isIOS) {
     return {
       type: 'biometric',
-      label: 'Sign in with Biometrics (Touch ID / Face ID)',
+      label: 'Sign in with Biometrics (Touch ID)',
       shortLabel: 'Biometrics',
       defaultDeviceName: 'Apple Device (Biometrics)',
     };

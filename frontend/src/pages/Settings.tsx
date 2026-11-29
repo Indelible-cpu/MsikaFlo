@@ -1,4 +1,4 @@
-﻿import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useBranchStore } from '../store/branchStore';
@@ -835,10 +835,10 @@ export default function Settings() {
 
             <div className="p-6 border-t bg-gray-50/40 space-y-4">
               <div className="flex items-center gap-2 text-gray-800 font-bold">
-                <KeyRound size={18} /> Biometric Sign-in (Fingerprint &amp; Face Lock)
+                <KeyRound size={18} /> Biometric Sign-in (Fingerprint)
               </div>
               <p className="text-sm text-gray-600">
-                Register this device's Fingerprint, Face Lock, or screen-lock PIN to sign into your personal account instantly without typing your password.
+                Register this device's Fingerprint or screen-lock PIN to sign into your personal account instantly without typing your password.
               </p>
 
               {!passkeysAvailable() ? (
@@ -876,7 +876,7 @@ export default function Settings() {
                             Add Biometrics (Fingerprint)
                           </span>
                           <span className="text-[11px] text-gray-500">
-                            Sensor, Touch ID, or Face ID
+                            Sensor, Touch ID, or PIN
                           </span>
                         </div>
                       </div>
