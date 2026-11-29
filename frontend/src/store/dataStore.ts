@@ -55,7 +55,7 @@ interface ExpenseState {
   expenses: Expense[];
   isLoading: boolean;
   loadExpenses: () => Promise<void>;
-  addExpense: (expense: Omit<Expense, 'id' | 'date'>) => Promise<string | void>;
+  addExpense: (expense: Omit<Expense, 'id' | 'date'> & { date?: string }) => Promise<string | void>;
   deleteExpense: (id: string, permanent?: boolean) => Promise<void>;
   restoreExpense: (id: string) => Promise<void>;
   getTodayTotal: () => number;
@@ -218,6 +218,7 @@ export interface SaleRecord {
   invoiceNumber: string;
   date: string;
   time: string;
+  createdAt?: number;
   cashier: string;
   items: Array<{ name: string; quantity: number; unitPrice: number; costPrice?: number }>;
   subtotal: number;
@@ -346,6 +347,7 @@ export const useSaleStore = create<SaleState>()(
             invoiceNumber: s.invoiceNumber || doc.id,
             date: s.date || getLocalDateString(d),
             time: s.time || d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+            createdAt: typeof s.createdAt === 'number' ? s.createdAt : (d ? d.getTime() : undefined),
             cashier: s.cashier || 'Unknown',
             items: s.items || [],
             subtotal: Number(s.subtotal),
@@ -387,6 +389,7 @@ export const useSaleStore = create<SaleState>()(
               invoiceNumber: b.invoiceNumber || 'INV-OFFLINE',
               date: b.date || getLocalDateString(new Date(b.createdAt || b.backupAt || Date.now())),
               time: b.time || new Date(b.createdAt || b.backupAt || Date.now()).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+              createdAt: typeof b.createdAt === 'number' ? b.createdAt : (b.backupAt || Date.now()),
               cashier: b.cashier || 'Staff',
               items: b.items || [],
               subtotal: Number(b.subtotal) || Number(b.total) || 0,

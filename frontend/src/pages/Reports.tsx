@@ -255,6 +255,7 @@ export default function Reports() {
             invoiceNumber: s.invoiceNumber || doc.id,
             date: s.date || d.toISOString().slice(0, 10),
             time: s.time || d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+            createdAt: typeof s.createdAt === 'number' ? s.createdAt : d.getTime(),
             cashier: s.cashier || 'Unknown',
             items: s.items || [],
             subtotal: Number(s.subtotal || 0),
