@@ -46,7 +46,7 @@ jobs:
 
       # Deploy the built frontend to Firebase Hosting
       - name: Deploy Hosting
-        run: firebase deploy --only hosting:msikaflo --project jefinvestment-e1fc1
+        run: firebase deploy --only hosting --project jefinvestment-e1fc1
 
       # Deploy Firestore security rules (non-blocking — if service account lacks
       # Cloud Datastore Owner role, rules can be published manually via Firebase Console)

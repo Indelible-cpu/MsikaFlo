@@ -1,7 +1,6 @@
 {
   "hosting": {
     "site": "msikaflo",
-    "target": "msikaflo",
     "public": "frontend/dist",
     "ignore": [
       "firebase.json",
@@ -23,5 +22,3 @@
     "rules": "storage.rules"
   }
 }
-
-
