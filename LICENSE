@@ -1,0 +1,51 @@
+# PROPRIETARY AND CONFIDENTIAL SOFTWARE LICENSE AGREEMENT
+
+**Software:** MsikaFlo — Enterprise Resource Planning (ERP) & Point of Sale (POS) System  
+**Version:** 2.5.0+  
+**Copyright (c) 2026 Indelible Technologies. All Rights Reserved.**  
+**Developer:** Indelible Technologies  
+**Contact:** indelibletechnologiesmw@gmail.com  
+**Jurisdiction:** Republic of Malawi  
+
+---
+
+### 1. GRANT OF LICENSE
+
+This software, source code, visual design, database schemas, edge workers, and associated documentation (the "Software") are the exclusive proprietary property of **Indelible Technologies** and are licensed specifically for the operation and business management of **MsikaFlo**.
+
+Subject to the terms and conditions of this Agreement, Indelible Technologies grants MsikaFlo a non-exclusive, non-transferable, revocable license to install, execute, and use the Software solely for its internal commercial and retail operations within authorized branches.
+
+### 2. RESTRICTIONS
+
+Except as explicitly authorized in writing by Indelible Technologies, neither the licensee nor any third party shall:
+- Sublicense, distribute, lease, sell, or rent the Software to any external individual, business entity, or organization.
+- Reverse engineer, decompile, disassemble, or attempt to derive the proprietary algorithms, AI models, biometric authentication mechanics, or source code of the Software.
+- Modify, adapt, translate, or create derivative works of the Software without prior written authorization.
+- Remove, obscure, or alter any copyright notices, trademark tags, or proprietary legends affixed to or contained within the Software or its documentation.
+
+### 3. INTELLECTUAL PROPERTY RIGHTS
+
+All title, ownership rights, intellectual property rights, trade secrets, and patents in and to the Software (including but not limited to frontend UI components, offline synchronization engines, biometric WebAuthn/FIDO2 integrations, database structures, and backend Cloudflare workers) remain exclusively with **Indelible Technologies**.
+
+### 4. DATA OWNERSHIP & PRIVACY
+
+All operational business data, customer records, inventory entries, financial transactions, staff records, and sales history generated through the use of the Software belong exclusively to **MsikaFlo**. Indelible Technologies agrees to maintain strict confidentiality regarding any client data accessed during technical support or maintenance.
+
+### 5. DISCLAIMER OF WARRANTIES
+
+THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL INDELIBLE TECHNOLOGIES BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OR INABILITY TO USE THE SOFTWARE.
+
+### 6. TERMINATION
+
+This License is effective until terminated. Breach of any terms of this Agreement will result in the immediate and automatic termination of this license. Upon termination, all execution of the Software must cease, and all copies must be returned or destroyed upon demand.
+
+### 7. GOVERNING LAW
+
+This Agreement shall be governed by, interpreted, and construed in accordance with the laws of the **Republic of Malawi**, without regard to its conflict of law principles. Any dispute arising out of or in connection with this license shall be subject to the exclusive jurisdiction of the competent courts of Malawi.
+
+---
+
+*For inquiries regarding custom licensing, feature extensions, or commercial redistribution, contact:*  
+**Indelible Technologies**  
+Lilongwe / Blantyre, Republic of Malawi  
+Email: [indelibletechnologiesmw@gmail.com](mailto:indelibletechnologiesmw@gmail.com)

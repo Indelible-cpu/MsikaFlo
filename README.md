@@ -42,14 +42,29 @@ A complete, production-ready, custom Enterprise Resource Planning (ERP) and Poin
 
 ## 📚 Documentation Index
 
-- 📖 **[User Manual](USER_MANUAL.md)** — Complete guide for Cashiers, Managers, and Admins.
-- ⚙️ **[Installation Guide](INSTALLATION.md)** — Local setup, environment variables, and dev server launch.
-- 🔐 **[Security Features](SECURITY.md)** — Authentication, RBAC, Firestore security rules, audit logging, and offline credential caching.
-- 🌐 **[Offline Sync Architecture](OFFLINE_SYNC.md)** — Queue mechanism, Zustand storage, PWA caching, and conflict resolution.
-- 🗄️ **[Database Schema](DATABASE_SCHEMA.md)** — Overview of Firestore collections and document structures.
-- 🚀 **[Deployment Guide](DEPLOYMENT.md)** — CI/CD pipelines, GitHub Actions workflow, and Firebase Hosting configuration.
-- 🔄 **[Backup & Recovery](BACKUP_RECOVERY.md)** — Data retention policies and export procedures.
-- 🔌 **[API & Data Architecture](API_DOCS.md)** — Firestore real-time subscriptions, store integrations, and service calls.
+### 🏛️ Engineering & Technical Specifications (`docs/`)
+- 📋 **[Software Requirements Specification (SRS)](docs/SRS.md)** — ISO/IEC/IEEE 29148 & IEEE 830 functional requirements, user personas, data dictionary, Mermaid sequence flows, and Traceability Matrix (RTM).
+- 🏗️ **[System Architecture](docs/ARCHITECTURE.md)** — Technical blueprint: component hierarchy, Vite PWA static export, React 19 / Tailwind CSS v4 design layer, and messaging subsystem.
+- 🗄️ **[Database Operations](docs/DATABASE.md)** — PostgreSQL/Prisma connection pooling (`POSTGRES_URL` vs `DIRECT_URL`), data models, migrations, and Firestore real-time collections.
+- 🔌 **[API Specification](docs/API.md)** — REST endpoints, edge handlers, Bearer token security, JSON schemas, and cURL examples.
+- 📂 **[Codebase Structure](docs/PROJECT_STRUCTURE.md)** — Guided filesystem walkthrough of every directory and file across frontend, edge worker, and configuration layers.
+- 🧪 **[QA & Testing Plan](docs/TESTING.md)** — 10 end-to-end test cases: navigation drawer, theme persistence, form validation, anti-bot honeypot tests, and Lighthouse audit targets.
+- 🚀 **[Production Deployment](docs/DEPLOYMENT.md)** — Step-by-step operations guide: Firebase Hosting CDN, GitHub Actions CI/CD automation, and Vercel mirror.
+- 🛡️ **[Security Policy](docs/SECURITY.md)** — Private vulnerability disclosure policy, credential hygiene, parameterized query enforcement, and bot protection.
+- 🔄 **[Disaster Recovery & Rollbacks](docs/DISASTER_RECOVERY.md)** — Outage severity tiers (P1–P4), one-click Firebase Hosting release rollback, database failover procedures, and RCA post-mortem templates.
+- 👥 **[Contributing Guide](docs/CONTRIBUTING.md)** — Developer guidelines: Git branching strategy (`main`, `feature/*`), Conventional Commits, and PR review workflow.
+- 📖 **[Staff & Admin Operations](docs/ADMIN_GUIDE.md)** — Operations handbook for internal staff: logging into `/admin`, managing inbound client leads, subscriber growth monitoring, and dispatching BCC newsletter broadcasts.
+
+### 📜 Repository Governance & Operational Guides
+- 📄 **[License](LICENSE)** — Proprietary and Confidential Enterprise Software License Agreement (Indelible Technologies / MsikaFlo).
+- 🤝 **[Code of Conduct](CODE_OF_CONDUCT.md)** — Contributor Covenant v2.1 professional collaboration standards.
+- 📝 **[Changelog](CHANGELOG.md)** — Version history tracking updates under the Keep a Changelog standard.
+- ⚙️ **[Environment Template](.env.example)** — Safe template for Firebase, Cloudflare Workers, PostgreSQL, and SMTP variables.
+- 📘 **[User Manual](USER_MANUAL.md)** — Operational guide for Cashiers, Managers, and Admins.
+- 🎒 **[Cashier Onboarding Card](docs/ONBOARDING.md)** — Quickstart guide for day-one cashier training, shift opening, and drawer closing.
+- 🖨️ **[Hardware & Peripherals Setup](docs/HARDWARE_SETUP.md)** — Setup guide for ESC/POS thermal receipt printers, cash drawers, and barcode scanners.
+- 🔒 **[Data Privacy & Governance](docs/DATA_PRIVACY.md)** — Compliance policy under the Malawi Data Protection Act (2024).
+- 🤝 **[Service Level Agreement (SLA)](docs/SLA.md)** — Uptime guarantee (99.9%), support response times, and maintenance windows.
 
 ---
 
