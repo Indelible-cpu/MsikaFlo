@@ -3,7 +3,10 @@ import { getAuth } from 'firebase/auth';
 import {
   initializeFirestore,
   persistentLocalCache,
-  persistentSingleTabManager
+  persistentMultipleTabManager,
+  enableNetwork,
+  disableNetwork,
+  CACHE_SIZE_UNLIMITED
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import { getMessaging, isSupported, type Messaging } from 'firebase/messaging';
@@ -28,12 +31,34 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const storage = getStorage(app);
 
-// Initialize Firestore with persistent cache for offline capabilities
+// Initialize Firestore with multi-tab persistent cache + auto-detect long polling
+// so mobile NATs/proxies/flaky connections never stall WebChannel writes.
 const db = initializeFirestore(app, {
   localCache: persistentLocalCache({
-    tabManager: persistentSingleTabManager({})
-  })
+    cacheSizeBytes: CACHE_SIZE_UNLIMITED,
+    tabManager: persistentMultipleTabManager()
+  }),
+  experimentalAutoDetectLongPolling: true,
 });
+
+/**
+ * Nudges Firestore to immediately re-open its network transport (resetting exponential
+ * backoff when the device regains connectivity or wakes from sleep).
+ */
+let lastReconnectAt = 0;
+async function nudgeFirestoreNetwork(forceCycle = false): Promise<void> {
+  const now = Date.now();
+  if (now - lastReconnectAt < 4000) return;
+  lastReconnectAt = now;
+  try {
+    if (forceCycle) {
+      await disableNetwork(db);
+    }
+    await enableNetwork(db);
+  } catch (e) {
+    console.warn('Firestore network nudge notice:', e);
+  }
+}
 
 // Secondary app for user creation so admin doesn't get signed out
 const secondaryApp = initializeApp(firebaseConfig, 'SecondaryApp');
@@ -90,10 +115,12 @@ export {
   auth,
   db,
   storage,
+  firebaseConfig,
   secondaryApp,
   secondaryAuth,
   getFirebaseMessaging,
   getFirebaseAnalytics,
   trackAnalyticsEvent,
+  nudgeFirestoreNetwork,
 };
 

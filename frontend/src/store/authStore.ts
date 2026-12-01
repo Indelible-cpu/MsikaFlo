@@ -209,7 +209,7 @@ export const useAuthStore = create<AuthState>()(
           try {
             userCredential = await Promise.race([
               signInWithEmailAndPassword(auth, trimmedEmail, password),
-              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('NETWORK_TIMEOUT')), 5000))
+              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('NETWORK_TIMEOUT')), 12000))
             ]);
           } catch (raceErr: any) {
             if (raceErr.message === 'NETWORK_TIMEOUT' || raceErr.code?.includes('network')) {

@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useCartStore, useProductStore, type CartItem } from '../store/cartStore';
-import { useSaleStore, useExpenseStore } from '../store/dataStore';
+import { useSaleStore, useExpenseStore, getLocalDateString } from '../store/dataStore';
+import { useSyncQueueStore } from '../store/syncQueueStore';
 import { useStationeryStore, type StationeryService } from '../store/stationeryStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useAuthStore } from '../store/authStore';
@@ -62,7 +63,7 @@ export default function POS() {
 
   // Manual savings target modal — cashier can check today's remittance amount on demand
   const [showTargetModal, setShowTargetModal] = useState(false);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalDateString();
   const posFinancials = useMemo(() => calcDailyRealizedProfit(
     today,
     sales,
@@ -359,12 +360,13 @@ const playSound = (type: 'success' | 'error') => {
           isCredit: paymentMethod === 'CREDIT',
         });
 
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
-          toast.success('Sale saved (Offline)', {
-            description: 'MsikaFlo will auto-sync to cloud when internet returns.'
+        const actuallyOnline = useSyncQueueStore.getState().isOnline;
+        if (!actuallyOnline) {
+          toast.success('Sale saved locally (Offline)', {
+            description: 'Stored safely on this device and will auto-sync as soon as internet returns.'
           });
         } else {
-          toast.success('Sale completed successfully');
+          toast.success('Sale completed & syncing to cloud');
         }
 
         // Fire-and-forget push notification to authorized managers/admins (never blocks cashier or sale)

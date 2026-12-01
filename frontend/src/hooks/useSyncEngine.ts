@@ -1,96 +1,140 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { useSyncQueueStore, checkRealConnectivity } from '../store/syncQueueStore';
 
+let daemonMountCount = 0;
+let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+let listenersAttached = false;
+
+function scheduleNextHeartbeat() {
+  if (heartbeatTimer) {
+    clearTimeout(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+  if (daemonMountCount <= 0) return;
+
+  const { isOnline, pendingCount, consecutiveFailures } = useSyncQueueStore.getState();
+
+  let nextInterval = 30000;
+  if (pendingCount > 0) {
+    // Fast retry with bounded backoff: 4s -> 8s -> 16s -> 30s max
+    const backoff = Math.min(30000, 4000 * Math.pow(2, Math.min(consecutiveFailures, 3)));
+    nextInterval = isOnline ? backoff : 6000;
+  } else if (!isOnline) {
+    nextInterval = 6000;
+  }
+
+  heartbeatTimer = setTimeout(() => {
+    runHeartbeat().catch(() => {});
+  }, nextInterval);
+}
+
+async function runHeartbeat() {
+  const realOnline = await checkRealConnectivity();
+  const state = useSyncQueueStore.getState();
+  const wasOffline = !state.isOnline;
+  state.setOnline(realOnline);
+
+  if (realOnline && (state.pendingCount > 0 || wasOffline) && !state.isSyncing) {
+    await state.syncAll(false).catch((e) => console.warn('Auto-sync cycle notice:', e));
+  }
+
+  scheduleNextHeartbeat();
+}
+
+function handleOnline() {
+  useSyncQueueStore.getState().setOnline(true);
+  useSyncQueueStore.getState().syncAll(false).catch((e) => console.warn('Online sync notice:', e));
+  scheduleNextHeartbeat();
+}
+
+function handleOffline() {
+  useSyncQueueStore.getState().setOnline(false);
+  scheduleNextHeartbeat();
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'visible') {
+    runHeartbeat().catch(() => {});
+  } else if (document.visibilityState === 'hidden') {
+    useSyncQueueStore.getState().flushOnPageHide();
+  }
+}
+
+function handleFocus() {
+  const state = useSyncQueueStore.getState();
+  if (state.pendingCount > 0 && !state.isSyncing) {
+    state.syncAll(false).catch(() => {});
+  }
+}
+
+function handlePageHide() {
+  useSyncQueueStore.getState().flushOnPageHide(true);
+}
+
+function handleBeforeUnload(e: BeforeUnloadEvent) {
+  const state = useSyncQueueStore.getState();
+  if (state.pendingCount > 0) {
+    state.flushOnPageHide(true);
+    e.preventDefault();
+    e.returnValue = 'You have unsynced transactions! Leaving now may delay synchronization.';
+    return e.returnValue;
+  }
+}
+
+function startSyncDaemon() {
+  daemonMountCount += 1;
+  if (listenersAttached) return;
+  listenersAttached = true;
+
+  window.addEventListener('online', handleOnline);
+  window.addEventListener('offline', handleOffline);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('focus', handleFocus);
+  window.addEventListener('pagehide', handlePageHide);
+  window.addEventListener('beforeunload', handleBeforeUnload);
+
+  runHeartbeat().catch(() => {});
+}
+
+function stopSyncDaemon() {
+  daemonMountCount = Math.max(0, daemonMountCount - 1);
+  if (daemonMountCount > 0 || !listenersAttached) return;
+
+  listenersAttached = false;
+  if (heartbeatTimer) {
+    clearTimeout(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+
+  window.removeEventListener('online', handleOnline);
+  window.removeEventListener('offline', handleOffline);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+  window.removeEventListener('focus', handleFocus);
+  window.removeEventListener('pagehide', handlePageHide);
+  window.removeEventListener('beforeunload', handleBeforeUnload);
+}
+
 export const useSyncEngine = () => {
-  const { 
-    isOnline, 
-    isSyncing, 
-    pendingCount, 
-    pendingSales, 
-    lastSyncedAt, 
-    syncError, 
-    setOnline, 
-    syncAll 
-  } = useSyncQueueStore();
+  const isOnline = useSyncQueueStore((s) => s.isOnline);
+  const isSyncing = useSyncQueueStore((s) => s.isSyncing);
+  const pendingCount = useSyncQueueStore((s) => s.pendingCount);
+  const pendingSales = useSyncQueueStore((s) => s.pendingSales);
+  const lastSyncedAt = useSyncQueueStore((s) => s.lastSyncedAt);
+  const syncError = useSyncQueueStore((s) => s.syncError);
+  const syncAll = useSyncQueueStore((s) => s.syncAll);
 
-  const isSyncingRef = useRef(isSyncing);
-  isSyncingRef.current = isSyncing;
-
-  const pendingCountRef = useRef(pendingCount);
-  pendingCountRef.current = pendingCount;
-
-  // Active Network Heartbeat & Background Auto-Sync Daemon
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const runHeartbeat = async () => {
-      const realOnline = await checkRealConnectivity();
-      setOnline(realOnline);
-
-      // If we are online and have pending writes or are not currently syncing, auto-flush!
-      if (realOnline && pendingCountRef.current > 0 && !isSyncingRef.current) {
-        syncAll().catch(e => console.warn('Auto-sync cycle notice:', e));
-      }
-
-      // Schedule next pulse: 8 seconds if offline or has pending writes, 30 seconds if fully idle
-      const nextInterval = (!realOnline || pendingCountRef.current > 0) ? 8000 : 30000;
-      timer = setTimeout(runHeartbeat, nextInterval);
-    };
-
-    // Initial check on mount
-    runHeartbeat();
-
-    // ─── Event-Driven Triggers (Immediate Reaction) ──────────────────────────
-    const handleOnline = () => {
-      setOnline(true);
-      // Immediately flush upon network return with force flag
-      syncAll(true).catch(e => console.warn('Online event sync notice:', e));
-    };
-
-    const handleOffline = () => {
-      setOnline(false);
-    };
-
-    // When the user opens the laptop lid, switches back to the tab, or unlocks mobile screen
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        runHeartbeat();
-      }
-    };
-
-    // When the browser window gets focus
-    const handleFocus = () => {
-      if (pendingCountRef.current > 0 && !isSyncingRef.current) {
-        syncAll(true).catch(() => {});
-      }
-    };
-
-    // Safety guard against accidentally closing the tab while sales are still in local cache
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (pendingCountRef.current > 0) {
-        e.preventDefault();
-        e.returnValue = 'You have unsynced sales! Leaving now may cause synchronization delays.';
-        return e.returnValue;
-      }
-    };
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('focus', handleFocus);
-    window.addEventListener('beforeunload', handleBeforeUnload);
-
+    startSyncDaemon();
     return () => {
-      if (timer) clearTimeout(timer);
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('focus', handleFocus);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
+      stopSyncDaemon();
     };
-  }, [setOnline, syncAll]);
+  }, []);
 
-  const syncStatus: 'IDLE' | 'SYNCING' | 'ERROR' = isSyncing ? 'SYNCING' : (syncError ? 'ERROR' : 'IDLE');
+  const syncStatus: 'IDLE' | 'SYNCING' | 'ERROR' = isSyncing
+    ? 'SYNCING'
+    : syncError
+      ? 'ERROR'
+      : 'IDLE';
 
   return {
     isOnline,
@@ -100,6 +144,6 @@ export const useSyncEngine = () => {
     lastSyncedAt,
     syncStatus,
     syncAll,
-    processQueue: syncAll // backward compatibility
+    processQueue: syncAll,
   };
 };

@@ -13,6 +13,7 @@ import {
   increment, 
   getDoc, 
   getDocs, 
+  getDocsFromServer,
   writeBatch, 
   arrayUnion,
   type Query,
@@ -24,8 +25,19 @@ import {
   saveSaleToOfflineBackup, 
   removeSalesFromOfflineBackup,
   getOfflineSalesBackup,
+  enqueueOfflineOp,
+  removeOfflineOps,
+  getOfflineOps,
   useSyncQueueStore 
 } from './syncQueueStore';
+
+// ─── Local Date Utility ───────────────────────────────────────────────────────
+export const getLocalDateString = (d: Date = new Date()): string => {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
 
 // ─── Expense Store ─────────────────────────────────────────────────────────────
 export interface Expense {
@@ -142,18 +154,40 @@ export const useExpenseStore = create<ExpenseState>()(
     },
     addExpense: async (expense) => {
       const branchId = useAuthStore.getState().user?.branchId || 'main';
+      const expRef = doc(collection(db, 'expenses'));
+      const expId = expRef.id;
       const newExpense = {
         ...expense,
+        id: expId,
+        amount: Number(expense.amount) || 0,
+        description: typeof expense.description === 'string' ? expense.description : String(expense.description || ''),
         branchId,
         date: expense.date || getLocalDateString(),
         createdAt: Date.now(),
         isDeleted: false,
       };
-      const docRef = await addDoc(collection(db, 'expenses'), newExpense).catch(e => {
-        console.warn('Offline write deferred or failed:', e);
-        return null;
+
+      // Durable queue + optimistic UI update so expenses are never lost offline
+      const opId = `exp_${expId}`;
+      enqueueOfflineOp({
+        id: opId,
+        type: 'EXPENSE_CREATE',
+        docId: expId,
+        payload: newExpense,
+        createdAt: newExpense.createdAt,
       });
-      return docRef ? docRef.id : undefined;
+
+      set((state) => ({
+        expenses: [newExpense as Expense, ...state.expenses.filter((e) => e.id !== expId)],
+      }));
+
+      setDoc(expRef, newExpense)
+        .then(() => removeOfflineOps([opId]))
+        .catch((e) => {
+          console.warn('Offline expense write queued for sync:', e);
+        });
+
+      return expId;
     },
     deleteExpense: async (id, permanent = false) => {
       const target = get().expenses.find(e => e.id === id);
@@ -206,7 +240,7 @@ export const useExpenseStore = create<ExpenseState>()(
       }));
     },
     getTodayTotal: () => {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getLocalDateString();
       return get().expenses.filter(e => e.date === today && !e.isDeleted).reduce((sum, e) => sum + e.amount, 0);
     }
   })
@@ -256,9 +290,11 @@ export interface SaleRecord {
 interface SaleState {
   sales: SaleRecord[];
   isLoading: boolean;
+  lastServerSyncAt: number | null;
+  isFromCache: boolean;
   addSale: (sale: Omit<SaleRecord, 'id' | 'date' | 'time' | 'status' | 'syncStatus'>) => Promise<void>;
   restoreStationeryMaterials: (saleId: string) => Promise<void>;
-  updateSaleStatus: (id: string, status: 'completed' | 'refunded' | 'voided') => void;
+  updateSaleStatus: (id: string, status: 'completed' | 'refunded' | 'voided') => Promise<void>;
   deleteSale: (id: string) => Promise<void>;
   clearOldSales: (cutoffDateStr: string) => Promise<void>;
   getTodaySales: () => SaleRecord[];
@@ -267,16 +303,9 @@ interface SaleState {
   getTodayTransferTotal: () => number;
   getTodayTotal: () => number;
   loadSales: () => Promise<void>;
+  refreshFromServer: () => Promise<void>;
   syncPendingSales: () => Promise<void>;
 }
-
-// ─── Local Date Utility & Persistent Sales Cache ──────────────────────────────
-export const getLocalDateString = (d: Date = new Date()): string => {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
 
 const CACHED_SALES_STORAGE_KEY = 'msikaflo_cached_sales';
 
@@ -298,19 +327,190 @@ const getInitialSales = (): SaleRecord[] => {
 
 const saveSalesToCache = (sales: SaleRecord[]) => {
   try {
-    localStorage.setItem(CACHED_SALES_STORAGE_KEY, JSON.stringify(sales.slice(0, 100)));
+    localStorage.setItem(CACHED_SALES_STORAGE_KEY, JSON.stringify(sales.slice(0, 150)));
   } catch {
     // Non-blocking quota safe
   }
 };
 
+function sortSalesDescending(list: SaleRecord[]): void {
+  list.sort((a, b) => {
+    const timeA = typeof a.createdAt === 'number' && a.createdAt > 0
+      ? a.createdAt
+      : (new Date(`${a.date}T${a.time || '00:00'}`).getTime() || 0);
+    const timeB = typeof b.createdAt === 'number' && b.createdAt > 0
+      ? b.createdAt
+      : (new Date(`${b.date}T${b.time || '00:00'}`).getTime() || 0);
+    return timeB - timeA;
+  });
+}
+
+function buildSalesQuery(user: ReturnType<typeof useAuthStore.getState>['user'], cutoff: number, useOrderBy = true): Query {
+  const branchId = user?.branchId || 'main';
+  if (user?.role === 'ADMIN') {
+    return useOrderBy
+      ? query(collection(db, 'sales'), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'))
+      : query(collection(db, 'sales'), where('createdAt', '>=', cutoff));
+  }
+  return useOrderBy
+    ? query(collection(db, 'sales'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'))
+    : query(collection(db, 'sales'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff));
+}
+
+function reconcileSalesSnapshot(snapshot: QuerySnapshot, branchId: string): {
+  consolidatedSales: SaleRecord[];
+  pendingSalesList: SaleRecord[];
+  isFromCache: boolean;
+} {
+  const snapshotFromCache = snapshot.metadata.fromCache;
+  const pendingSalesList: SaleRecord[] = [];
+  const backupSales = getOfflineSalesBackup();
+  const backupIdSet = new Set(backupSales.map(b => b.id));
+
+  // Index pending offline repayments & status updates so optimistic UI stays consistent across snapshots
+  const pendingOps = getOfflineOps();
+  const pendingRepaymentsBySale = new Map<string, any[]>();
+  const pendingStatusBySale = new Map<string, SaleRecord['status']>();
+  for (const op of pendingOps) {
+    if (op.type === 'CREDIT_REPAYMENT') {
+      const list = pendingRepaymentsBySale.get(op.saleId) || [];
+      list.push(op.repaymentPayload);
+      pendingRepaymentsBySale.set(op.saleId, list);
+    } else if (op.type === 'SALE_STATUS_UPDATE') {
+      pendingStatusBySale.set(op.saleId, op.status);
+    }
+  }
+
+  const mappedSales = snapshot.docs.map(docSnap => {
+    const s = docSnap.data();
+    const d = new Date(s.createdAt || Date.now());
+    const serverStatus = (s.status || 'completed').toLowerCase() as SaleRecord['status'];
+    const rawStatus = pendingStatusBySale.get(docSnap.id) || serverStatus;
+    const isPending = docSnap.metadata.hasPendingWrites || backupIdSet.has(docSnap.id);
+
+    const baseReps = Array.isArray(s.repayments) ? [...s.repayments] : [];
+    const queuedReps = pendingRepaymentsBySale.get(docSnap.id) || [];
+    for (const qr of queuedReps) {
+      if (!baseReps.some((r: any) => r?.id && r.id === qr.id)) {
+        baseReps.push(qr);
+      }
+    }
+
+    const rec: SaleRecord = {
+      id: docSnap.id,
+      invoiceNumber: s.invoiceNumber || docSnap.id,
+      date: s.date || getLocalDateString(d),
+      time: s.time || d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+      createdAt: typeof s.createdAt === 'number' ? s.createdAt : (d ? d.getTime() : undefined),
+      cashier: s.cashier || 'Unknown',
+      items: s.items || [],
+      subtotal: Number(s.subtotal),
+      discount: Number(s.discount),
+      taxAmount: Number(s.taxAmount || 0),
+      taxName: s.taxName,
+      taxType: s.taxType,
+      total: Number(s.total),
+      paymentMethod: s.paymentMethod || 'CASH',
+      amountPaid: (s.amountPaid !== undefined && s.amountPaid !== null)
+        ? Number(s.amountPaid)
+        : (s.paymentMethod === 'CREDIT' || s.isCredit ? 0 : Number(s.total)),
+      customerName: s.customerName,
+      customerPhone: s.customerPhone,
+      customerId: s.customerId,
+      isCredit: s.isCredit || false,
+      dueDate: s.dueDate,
+      creditPaid: s.creditPaid !== undefined && s.creditPaid !== null ? Number(s.creditPaid) : undefined,
+      repayments: baseReps.length > 0 ? baseReps : undefined,
+      status: rawStatus,
+      syncStatus: isPending ? 'pending' : 'synced',
+      branch: s.branch || s.branchId,
+    };
+    if (isPending) {
+      pendingSalesList.push(rec);
+    }
+    return rec;
+  });
+
+  // Merge any uncommitted local emergency backup sales so offline sales NEVER vanish
+  const serverDocIds = new Set(mappedSales.map(d => d.id));
+  const uncommittedBackups: SaleRecord[] = [];
+
+  for (const b of backupSales) {
+    if (!serverDocIds.has(b.id)) {
+      const bSale: SaleRecord = {
+        id: b.id,
+        invoiceNumber: b.invoiceNumber || 'INV-OFFLINE',
+        date: b.date || getLocalDateString(new Date(b.createdAt || b.backupAt || Date.now())),
+        time: b.time || new Date(b.createdAt || b.backupAt || Date.now()).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+        createdAt: typeof b.createdAt === 'number' ? b.createdAt : (b.backupAt || Date.now()),
+        cashier: b.cashier || 'Staff',
+        items: b.items || [],
+        subtotal: Number(b.subtotal) || Number(b.total) || 0,
+        discount: Number(b.discount) || 0,
+        taxAmount: Number(b.taxAmount) || 0,
+        taxName: b.taxName,
+        taxType: b.taxType,
+        total: Number(b.total) || 0,
+        paymentMethod: b.paymentMethod || 'CASH',
+        amountPaid: (b.amountPaid !== undefined && b.amountPaid !== null) ? Number(b.amountPaid) : Number(b.total),
+        customerName: b.customerName,
+        customerPhone: b.customerPhone,
+        customerId: b.customerId,
+        isCredit: b.isCredit || false,
+        dueDate: b.dueDate,
+        creditPaid: b.creditPaid !== undefined ? Number(b.creditPaid) : undefined,
+        repayments: Array.isArray(b.repayments) ? b.repayments : undefined,
+        status: (pendingStatusBySale.get(b.id) || b.status || 'completed').toLowerCase() as SaleRecord['status'],
+        syncStatus: 'pending',
+        branch: b.branch || b.branchId || branchId,
+      };
+      uncommittedBackups.push(bSale);
+      pendingSalesList.push(bSale);
+    }
+  }
+
+  const consolidatedSales = [...uncommittedBackups, ...mappedSales];
+  sortSalesDescending(consolidatedSales);
+
+  // Purge local emergency backup ONLY when the SERVER itself confirms the document
+  // (!snapshotFromCache && !doc.metadata.fromCache && !doc.metadata.hasPendingWrites).
+  try {
+    if (backupSales.length > 0 && !snapshotFromCache) {
+      const serverConfirmedIds = new Set(
+        snapshot.docs
+          .filter(d => !d.metadata.fromCache && !d.metadata.hasPendingWrites)
+          .map(d => d.id)
+      );
+      const toPurge = backupSales.filter(b => serverConfirmedIds.has(b.id)).map(b => b.id);
+      if (toPurge.length > 0) {
+        removeSalesFromOfflineBackup(toPurge);
+        const purgedSet = new Set(toPurge);
+        for (const s of consolidatedSales) {
+          if (purgedSet.has(s.id)) s.syncStatus = 'synced';
+        }
+      }
+    }
+  } catch (purgeErr) {
+    console.warn('Snapshot backup purge notice:', purgeErr);
+  }
+
+  return { consolidatedSales, pendingSalesList, isFromCache: snapshotFromCache };
+}
+
 let currentSalesUnsub: (() => void) | null = null;
+let salesRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useSaleStore = create<SaleState>()(
   (set, get) => ({
     sales: getInitialSales(),
     isLoading: false,
+    lastServerSyncAt: null,
+    isFromCache: false,
     loadSales: async () => {
+      if (salesRetryTimer) {
+        clearTimeout(salesRetryTimer);
+        salesRetryTimer = null;
+      }
       // Clean up any existing sales listener to prevent duplicate subscriptions
       if (currentSalesUnsub) {
         try { currentSalesUnsub(); } catch {}
@@ -322,154 +522,38 @@ export const useSaleStore = create<SaleState>()(
       const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
-      
-      const buildQuery = (useOrderBy = true): Query => {
-        if (user?.role === 'ADMIN') {
-          return useOrderBy
-            ? query(collection(db, 'sales'), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'))
-            : query(collection(db, 'sales'), where('createdAt', '>=', cutoff));
-        } else {
-          return useOrderBy
-            ? query(collection(db, 'sales'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'))
-            : query(collection(db, 'sales'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff));
-        }
-      };
 
       const handleSnapshot = (snapshot: QuerySnapshot) => {
-        const pendingSalesList: SaleRecord[] = [];
-        const mappedSales = snapshot.docs.map(doc => {
-          const s = doc.data();
-          const d = new Date(s.createdAt || Date.now());
-          const rawStatus = (s.status || 'completed').toLowerCase() as SaleRecord['status'];
-          const isPending = doc.metadata.hasPendingWrites;
-          const rec: SaleRecord = {
-            id: doc.id,
-            invoiceNumber: s.invoiceNumber || doc.id,
-            date: s.date || getLocalDateString(d),
-            time: s.time || d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
-            createdAt: typeof s.createdAt === 'number' ? s.createdAt : (d ? d.getTime() : undefined),
-            cashier: s.cashier || 'Unknown',
-            items: s.items || [],
-            subtotal: Number(s.subtotal),
-            discount: Number(s.discount),
-            taxAmount: Number(s.taxAmount || 0),
-            taxName: s.taxName,
-            taxType: s.taxType,
-            total: Number(s.total),
-            paymentMethod: s.paymentMethod || 'CASH',
-            amountPaid: (s.amountPaid !== undefined && s.amountPaid !== null) 
-              ? Number(s.amountPaid) 
-              : (s.paymentMethod === 'CREDIT' || s.isCredit ? 0 : Number(s.total)),
-            customerName: s.customerName,
-            customerPhone: s.customerPhone,
-            customerId: s.customerId,
-            isCredit: s.isCredit || false,
-            dueDate: s.dueDate,
-            creditPaid: s.creditPaid !== undefined && s.creditPaid !== null ? Number(s.creditPaid) : undefined,
-            repayments: Array.isArray(s.repayments) ? s.repayments : undefined,
-            status: rawStatus,
-            syncStatus: isPending ? 'pending' : 'synced',
-            branch: s.branch || s.branchId,
-          };
-          if (isPending) {
-            pendingSalesList.push(rec);
-          }
-          return rec;
-        });
-
-        // Merge any uncommitted local emergency backup sales so offline sales NEVER vanish
-        const backupSales = getOfflineSalesBackup();
-        const serverDocIds = new Set(mappedSales.map(d => d.id));
-        const uncommittedBackups: SaleRecord[] = [];
-        
-        for (const b of backupSales) {
-          if (!serverDocIds.has(b.id)) {
-            const bSale: SaleRecord = {
-              id: b.id,
-              invoiceNumber: b.invoiceNumber || 'INV-OFFLINE',
-              date: b.date || getLocalDateString(new Date(b.createdAt || b.backupAt || Date.now())),
-              time: b.time || new Date(b.createdAt || b.backupAt || Date.now()).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
-              createdAt: typeof b.createdAt === 'number' ? b.createdAt : (b.backupAt || Date.now()),
-              cashier: b.cashier || 'Staff',
-              items: b.items || [],
-              subtotal: Number(b.subtotal) || Number(b.total) || 0,
-              discount: Number(b.discount) || 0,
-              taxAmount: Number(b.taxAmount) || 0,
-              taxName: b.taxName,
-              taxType: b.taxType,
-              total: Number(b.total) || 0,
-              paymentMethod: b.paymentMethod || 'CASH',
-              amountPaid: (b.amountPaid !== undefined && b.amountPaid !== null) ? Number(b.amountPaid) : Number(b.total),
-              customerName: b.customerName,
-              customerPhone: b.customerPhone,
-              customerId: b.customerId,
-              isCredit: b.isCredit || false,
-              dueDate: b.dueDate,
-              creditPaid: b.creditPaid !== undefined ? Number(b.creditPaid) : undefined,
-              repayments: Array.isArray(b.repayments) ? b.repayments : undefined,
-              status: (b.status || 'completed').toLowerCase() as SaleRecord['status'],
-              syncStatus: 'pending',
-              branch: b.branch || b.branchId || branchId,
-            };
-            uncommittedBackups.push(bSale);
-            pendingSalesList.push(bSale);
-          }
-        }
-
-        const consolidatedSales = [...uncommittedBackups, ...mappedSales];
-
-        // Always sort descending by createdAt / date+time
-        consolidatedSales.sort((a, b) => {
-          const timeA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
-          const timeB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
-          return timeB - timeA;
-        });
-
-        // Instant Zero-Latency Reconciliation:
-        // As soon as Firestore commits writes to the cloud (!hasPendingWrites),
-        // immediately purge them from localStorage emergency backup so pendingCount drops to 0.
-        try {
-          if (backupSales.length > 0) {
-            const syncedDocIds = new Set(
-              snapshot.docs
-                .filter(d => !d.metadata.hasPendingWrites)
-                .map(d => d.id)
-            );
-            const toPurge: string[] = [];
-            for (const b of backupSales) {
-              if (syncedDocIds.has(b.id)) {
-                toPurge.push(b.id);
-              }
-            }
-            if (toPurge.length > 0) {
-              removeSalesFromOfflineBackup(toPurge);
-            }
-          }
-        } catch (purgeErr) {
-          console.warn('Snapshot backup purge notice:', purgeErr);
-        }
-
+        const { consolidatedSales, pendingSalesList, isFromCache } = reconcileSalesSnapshot(snapshot, branchId);
         saveSalesToCache(consolidatedSales);
-        set({ sales: consolidatedSales, isLoading: false });
+        set({
+          sales: consolidatedSales,
+          isLoading: false,
+          isFromCache,
+          ...(isFromCache ? {} : { lastServerSyncAt: Date.now() }),
+        });
         useSyncQueueStore.getState().setPendingSales(pendingSalesList);
       };
 
       try {
-        let q = buildQuery(true);
+        const q = buildSalesQuery(user, cutoff, true);
         const unsub_sales = onSnapshot(q, { includeMetadataChanges: true }, handleSnapshot, (error) => {
           console.warn('Primary sales query failed (likely missing index), falling back to unindexed query:', error);
-          // Fallback: Query without orderBy compound requirement
           try {
-            const fallbackQ = buildQuery(false);
+            const fallbackQ = buildSalesQuery(user, cutoff, false);
             const fallbackUnsub = onSnapshot(fallbackQ, { includeMetadataChanges: true }, handleSnapshot, (err2) => {
               console.warn('Fallback sales query also encountered error, attempting raw collection query:', err2);
-              // Ultimate fallback: Query entire sales collection with client-side filter
               const rawQ = query(collection(db, 'sales'));
-              const rawUnsub = onSnapshot(rawQ, { includeMetadataChanges: true }, (rawSnap) => {
-                handleSnapshot(rawSnap);
-              }, (rawErr) => {
+              const rawUnsub = onSnapshot(rawQ, { includeMetadataChanges: true }, handleSnapshot, (rawErr) => {
                 console.error('All sales queries failed:', rawErr);
                 set({ isLoading: false });
+                // Auto-recover listener after 10s so stale sessions heal automatically
+                if (!salesRetryTimer) {
+                  salesRetryTimer = setTimeout(() => {
+                    salesRetryTimer = null;
+                    get().loadSales().catch(() => {});
+                  }, 10000);
+                }
               });
               currentSalesUnsub = rawUnsub;
               registerListener(rawUnsub);
@@ -488,6 +572,36 @@ export const useSaleStore = create<SaleState>()(
       } catch (err) {
         console.error('Failed to initialize loadSales query:', err);
         set({ isLoading: false });
+      }
+    },
+    refreshFromServer: async () => {
+      const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+      const user = useAuthStore.getState().user;
+      const branchId = user?.branchId || 'main';
+      if (!user) return;
+
+      try {
+        let snap: QuerySnapshot;
+        try {
+          snap = await getDocsFromServer(buildSalesQuery(user, cutoff, true));
+        } catch {
+          try {
+            snap = await getDocsFromServer(buildSalesQuery(user, cutoff, false));
+          } catch {
+            snap = await getDocsFromServer(query(collection(db, 'sales')));
+          }
+        }
+        const { consolidatedSales, pendingSalesList } = reconcileSalesSnapshot(snap, branchId);
+        saveSalesToCache(consolidatedSales);
+        set({
+          sales: consolidatedSales,
+          isLoading: false,
+          isFromCache: false,
+          lastServerSyncAt: Date.now(),
+        });
+        useSyncQueueStore.getState().setPendingSales(pendingSalesList);
+      } catch (err) {
+        console.warn('refreshFromServer skipped (network unavailable):', err);
       }
     },
     addSale: async (sale) => {
@@ -554,21 +668,13 @@ export const useSaleStore = create<SaleState>()(
         return { sales: nextSales };
       });
 
-      // Step 3: Write sale document to Firestore persistent cache
-      // The backup is retained in LocalStorage until cloud receipt is confirmed by syncAll or snapshot
-      setDoc(saleRef, newSale).catch(e => {
-        console.warn('Offline sale write queued or deferred:', e);
-      });
-
-      // Step 4: Optimistically decrement product stock in memory immediately
-      // This makes the stock counter update on POS screen right away, offline or online
+      // Step 3: Optimistically decrement product stock in memory & queue Firestore stock update
+      // Kept separate from the sale document write so a missing/deleted product never blocks a sale
       const { useProductStore } = await import('./cartStore');
       if (Array.isArray(sale.items)) {
         sale.items.forEach((item: any) => {
           if (!item.isService && !item.isOther && item.productId && !item.productId.startsWith('other_') && !item.productId.startsWith('stationery_')) {
-            // Optimistic in-memory decrement
             useProductStore.getState().decrementStockOptimistic(item.productId, item.quantity);
-            // Durable Firestore decrement (also queued offline by persistent cache)
             const invRef = doc(db, 'products', item.productId);
             updateDoc(invRef, { stock: increment(-item.quantity) }).catch(e => {
               console.warn(`Stock decrement deferred for ${item.productId}:`, e);
@@ -587,8 +693,9 @@ export const useSaleStore = create<SaleState>()(
         });
       }
 
-      // Step 5: Immediately trigger sync to upload this and any queued sales
-      useSyncQueueStore.getState().syncAll(false).catch(() => {});
+      // Step 4: Fire instant single-sale upload (SDK with 7s timeout + REST API fallback)
+      // Non-blocking for 0ms POS checkout; on failure it remains in backup for auto-retry.
+      useSyncQueueStore.getState().syncSaleNow(saleId).catch(() => {});
     },
     restoreStationeryMaterials: async (saleId) => {
       try {
@@ -632,72 +739,115 @@ export const useSaleStore = create<SaleState>()(
     },
     updateSaleStatus: async (id, status) => {
       try {
-        const saleDoc = await getDoc(doc(db, 'sales', id));
-        if (saleDoc.exists()) {
-          const saleData = saleDoc.data() as any;
-          const newStatus = status.toLowerCase();
-          const oldStatus = (saleData.status || 'completed').toLowerCase();
-          
-          // Case 1: Changing from completed to refunded or voided -> RESTORE stock
-          if ((newStatus === 'refunded' || newStatus === 'voided') && oldStatus === 'completed') {
-            if (Array.isArray(saleData.items)) {
-              for (const item of saleData.items) {
-                if (item.materialsConsumed && Array.isArray(item.materialsConsumed)) {
-                  for (const mat of item.materialsConsumed) {
-                    const invRef = doc(db, 'products', mat.inventoryItemId || mat.productId);
-                    const invDoc = await getDoc(invRef);
-                    if (invDoc.exists()) {
-                      updateDoc(invRef, { stock: increment((mat.quantityPerUnit || 1) * item.quantity) }).catch(e => console.warn('Offline write deferred or failed:', e));
-                    }
-                  }
-                } else if (!item.isService && !item.isOther && !item.isStationeryService && item.productId && !item.productId.startsWith('other_')) {
-                  const invRef = doc(db, 'products', item.id || item.productId);
-                  const invDoc = await getDoc(invRef);
-                  if (invDoc.exists()) {
-                    updateDoc(invRef, { stock: increment(item.quantity) }).catch(e => console.warn('Offline write deferred or failed:', e));
+        const newStatus = status.toLowerCase() as SaleRecord['status'];
+        const localSale = get().sales.find(s => s.id === id);
+        let saleData: any = localSale || null;
+
+        if (!saleData) {
+          try {
+            const saleDoc = await getDoc(doc(db, 'sales', id));
+            if (saleDoc.exists()) saleData = saleDoc.data();
+          } catch {
+            // Offline fallback already handled via localSale
+          }
+        }
+
+        const oldStatus = (saleData?.status || 'completed').toLowerCase();
+        const stockAdjustments: Array<{ productId: string; delta: number }> = [];
+
+        if (saleData && Array.isArray(saleData.items)) {
+          const multiplier =
+            (newStatus === 'refunded' || newStatus === 'voided') && oldStatus === 'completed'
+              ? 1
+              : newStatus === 'completed' && (oldStatus === 'refunded' || oldStatus === 'voided')
+                ? -1
+                : 0;
+
+          if (multiplier !== 0) {
+            for (const item of saleData.items) {
+              if (item.materialsConsumed && Array.isArray(item.materialsConsumed)) {
+                for (const mat of item.materialsConsumed) {
+                  const pid = mat.inventoryItemId || mat.productId;
+                  if (pid) {
+                    stockAdjustments.push({
+                      productId: pid,
+                      delta: multiplier * (mat.quantityPerUnit || mat.quantityUsed || 1) * (item.quantity || 1),
+                    });
                   }
                 }
+              } else if (
+                !item.isService &&
+                !item.isOther &&
+                !item.isStationeryService &&
+                item.productId &&
+                !item.productId.startsWith('other_') &&
+                !item.productId.startsWith('stationery_')
+              ) {
+                const pid = item.id || item.productId;
+                if (pid) {
+                  stockAdjustments.push({
+                    productId: pid,
+                    delta: multiplier * (item.quantity || 1),
+                  });
+                }
               }
-            }
-            if (saleData.isStationeryService && Array.isArray(saleData.materialsConsumed)) {
-              const batch = writeBatch(db);
-              for (const mat of saleData.materialsConsumed) {
-                batch.update(doc(db, 'products', mat.productId), { stock: increment(mat.quantityUsed) });
-              }
-              await batch.commit();
             }
           }
-          // Case 2: Changing from refunded or voided back to completed (UNDO) -> RE-DEDUCT stock
-          else if (newStatus === 'completed' && (oldStatus === 'refunded' || oldStatus === 'voided')) {
-            if (Array.isArray(saleData.items)) {
-              for (const item of saleData.items) {
-                if (item.materialsConsumed && Array.isArray(item.materialsConsumed)) {
-                  for (const mat of item.materialsConsumed) {
-                    const invRef = doc(db, 'products', mat.inventoryItemId || mat.productId);
-                    const invDoc = await getDoc(invRef);
-                    if (invDoc.exists()) {
-                      updateDoc(invRef, { stock: increment(-((mat.quantityPerUnit || 1) * item.quantity)) }).catch(e => console.warn('Offline write deferred or failed:', e));
-                    }
-                  }
-                } else if (!item.isService && !item.isOther && !item.isStationeryService && item.productId && !item.productId.startsWith('other_')) {
-                  const invRef = doc(db, 'products', item.id || item.productId);
-                  const invDoc = await getDoc(invRef);
-                  if (invDoc.exists()) {
-                    updateDoc(invRef, { stock: increment(-item.quantity) }).catch(e => console.warn('Offline write deferred or failed:', e));
-                  }
-                }
+
+          if (multiplier !== 0 && saleData.isStationeryService && Array.isArray(saleData.materialsConsumed)) {
+            for (const mat of saleData.materialsConsumed) {
+              if (mat.productId) {
+                stockAdjustments.push({
+                  productId: mat.productId,
+                  delta: multiplier * (mat.quantityUsed || 0),
+                });
               }
-            }
-            if (saleData.isStationeryService && Array.isArray(saleData.materialsConsumed)) {
-              const batch = writeBatch(db);
-              for (const mat of saleData.materialsConsumed) {
-                batch.update(doc(db, 'products', mat.productId), { stock: increment(-mat.quantityUsed) });
-              }
-              await batch.commit();
             }
           }
         }
-        updateDoc(doc(db, 'sales', id), { status: status.toLowerCase() }).catch(e => console.warn('Offline write deferred or failed:', e));
+
+        // Optimistic UI update immediately
+        set((state) => {
+          const nextSales = state.sales.map((s) =>
+            s.id === id ? { ...s, status: newStatus } : s
+          );
+          saveSalesToCache(nextSales);
+          return { sales: nextSales };
+        });
+
+        if (stockAdjustments.length > 0) {
+          const { useProductStore } = await import('./cartStore');
+          for (const adj of stockAdjustments) {
+            useProductStore.getState().decrementStockOptimistic(adj.productId, -adj.delta);
+          }
+        }
+
+        const opId = `status_${id}_${Date.now()}`;
+        enqueueOfflineOp({
+          id: opId,
+          type: 'SALE_STATUS_UPDATE',
+          saleId: id,
+          status: newStatus,
+          stockAdjustments,
+          createdAt: Date.now(),
+        });
+
+        // Attempt immediate cloud write; if offline/slow, syncQueueStore retries safely
+        Promise.resolve()
+          .then(async () => {
+            await updateDoc(doc(db, 'sales', id), { status: newStatus });
+            for (const adj of stockAdjustments) {
+              if (adj.delta !== 0) {
+                await updateDoc(doc(db, 'products', adj.productId), {
+                  stock: increment(adj.delta),
+                }).catch(() => {});
+              }
+            }
+            removeOfflineOps([opId]);
+          })
+          .catch((e) => {
+            console.warn('Sale status update queued for background sync:', e);
+          });
       } catch (e) {
         console.error('Failed to update sale status', e);
         throw e;
@@ -816,6 +966,7 @@ export const useSaleStore = create<SaleState>()(
 
 // ─── Credit Store ──────────────────────────────────────────────────────────────
 export interface CreditRepaymentEntry {
+  id?: string;
   amount: number;
   method: string;
   date: string;
@@ -868,33 +1019,34 @@ export const useCreditStore = create<CreditState>()(
         q = query(collection(db, 'sales'), where('branchId', '==', branchId), where('isCredit', '==', true));
       }
       const unsub_credits = onSnapshot(q, { includeMetadataChanges: true }, (snapshot: QuerySnapshot) => {
-        const today = new Date().toISOString().slice(0, 10);
-        const mapped = snapshot.docs.map(doc => {
-          const c = doc.data();
+        const today = getLocalDateString();
+        const pendingRepOps = getOfflineOps().filter(op => op.type === 'CREDIT_REPAYMENT');
+        const mapped = snapshot.docs.map(docSnap => {
+          const c = docSnap.data();
           const totalAmount = Number(c.total) || 0;
-          // Calculate repayments total from repayments array (authoritative source).
-          // When the repayments array exists (even empty), trust it completely.
-          // Only fall back to creditPaid for legacy records without a repayments array,
-          // and subtract initialDeposit to avoid double-counting (creditPaid was historically
-          // seeded with amountPaid which is already counted as initialDeposit).
-          const repaymentsList: CreditRepaymentEntry[] = Array.isArray(c.repayments) ? c.repayments : [];
+          const baseReps: CreditRepaymentEntry[] = Array.isArray(c.repayments) ? [...c.repayments] : [];
+          for (const op of pendingRepOps) {
+            if (op.type === 'CREDIT_REPAYMENT' && op.saleId === docSnap.id) {
+              if (!baseReps.some(r => r.id && r.id === op.repaymentId)) {
+                baseReps.push(op.repaymentPayload);
+              }
+            }
+          }
+          const repaymentsList = baseReps;
           const repaymentsSum = repaymentsList.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
-          const hasRepaymentsArray = Array.isArray(c.repayments);
+          const hasRepaymentsArray = Array.isArray(c.repayments) || repaymentsList.length > 0;
 
           // Initial deposit collected when the credit invoice was created at POS
           const initialDeposit = Number(c.amountPaid) || 0;
 
           let subsequentPaid: number;
           if (hasRepaymentsArray) {
-            // Modern records: use repayments array exclusively (prevents double-count with initialDeposit)
             subsequentPaid = repaymentsSum;
           } else {
-            // Legacy records: creditPaid may have been seeded with amountPaid, so subtract initialDeposit
             const creditPaidField = Number(c.creditPaid) || 0;
             subsequentPaid = Math.max(0, creditPaidField - initialDeposit);
           }
 
-          // Total paid = initial deposit + subsequent repayments
           const paidAmount = Math.min(totalAmount, initialDeposit + subsequentPaid);
           const dueDate = c.dueDate || '';
           
@@ -908,7 +1060,7 @@ export const useCreditStore = create<CreditState>()(
           }
           
           return {
-            id: doc.id,
+            id: docSnap.id,
             invoiceNumber: c.invoiceNumber,
             customerName: c.customerName || 'Customer',
             customerPhone: c.customerPhone || '',
@@ -917,7 +1069,7 @@ export const useCreditStore = create<CreditState>()(
             initialDeposit,
             repayments: repaymentsList,
             dueDate,
-            date: new Date(c.createdAt || Date.now()).toISOString().slice(0, 10),
+            date: c.date || getLocalDateString(new Date(c.createdAt || Date.now())),
             status,
             items: c.items || [],
             subtotal: Number(c.subtotal) || totalAmount,
@@ -964,23 +1116,73 @@ export const useCreditStore = create<CreditState>()(
       }
 
       const activeCashier = cashierName || useAuthStore.getState().user?.name || 'Staff';
-      const repaymentPayload: CreditRepaymentEntry = {
+      const repaymentId = crypto.randomUUID();
+      const repaymentPayload = {
+        id: repaymentId,
         amount,
         method,
         date: new Date().toISOString(),
         cashier: activeCashier,
       };
+      const opId = `repay_${repaymentId}`;
 
+      // 1. Save durably to offline queue BEFORE attempting network write
+      enqueueOfflineOp({
+        id: opId,
+        type: 'CREDIT_REPAYMENT',
+        saleId: id,
+        repaymentId,
+        amount,
+        repaymentPayload,
+        createdAt: Date.now(),
+      });
+
+      // 2. Optimistically update both CreditStore and SaleStore so UI updates instantly
+      set((state) => ({
+        credits: state.credits.map((c) => {
+          if (c.id !== id) return c;
+          const nextReps = [...(c.repayments || []), repaymentPayload];
+          const nextPaid = Math.min(c.totalAmount, c.paidAmount + amount);
+          const nextStatus: CreditRecord['status'] =
+            nextPaid >= c.totalAmount && c.totalAmount > 0
+              ? 'FULLY_PAID'
+              : c.dueDate && c.dueDate < getLocalDateString()
+                ? 'OVERDUE'
+                : 'PARTIALLY_PAID';
+          return { ...c, repayments: nextReps, paidAmount: nextPaid, status: nextStatus };
+        }),
+      }));
+
+      useSaleStore.setState((state) => ({
+        sales: state.sales.map((s) =>
+          s.id === id
+            ? {
+                ...s,
+                creditPaid: (s.creditPaid || 0) + amount,
+                repayments: [...(s.repayments || []), repaymentPayload],
+              }
+            : s
+        ),
+      }));
+
+      // 3. Race cloud write against 6s timeout so UI never freezes on poor networks
       try {
-        await updateDoc(doc(db, 'sales', id), {
-          creditPaid: increment(amount),
-          repayments: arrayUnion(repaymentPayload)
-        });
+        await Promise.race([
+          updateDoc(doc(db, 'sales', id), {
+            creditPaid: increment(amount),
+            repayments: arrayUnion(repaymentPayload),
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('OFFLINE_QUEUED')), 6000)
+          ),
+        ]);
+        removeOfflineOps([opId]);
       } catch (err: any) {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (err?.message === 'OFFLINE_QUEUED' || !useSyncQueueStore.getState().isOnline) {
           throw new Error('OFFLINE_QUEUED');
         }
-        throw err;
+        // Keep in offline queue for automatic retry even on transient network errors
+        throw new Error('OFFLINE_QUEUED');
       }
     },
     getTotalOutstanding: () =>
@@ -1158,7 +1360,7 @@ export const useEmployeeStore = create<EmployeeState>()(
       const branchId = useAuthStore.getState().user?.branchId || 'main';
       const currentUser = useAuthStore.getState().user?.name || 'System';
       const now = Date.now();
-      const dateStr = new Date().toISOString().slice(0, 10);
+      const dateStr = getLocalDateString();
 
       // Update employee advance pay running total
       updateDoc(doc(db, 'employees', id), {
@@ -1291,7 +1493,7 @@ export const useEmployeeStore = create<EmployeeState>()(
       const branchId = useAuthStore.getState().user?.branchId || 'main';
       const currentUser = useAuthStore.getState().user?.name || 'System';
       const now = Date.now();
-      const dateStr = new Date().toISOString().slice(0, 10);
+      const dateStr = getLocalDateString();
 
       // Determine default salaryMonth if omitted
       let finalSalaryMonth = salaryMonth;

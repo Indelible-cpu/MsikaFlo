@@ -458,7 +458,6 @@ export default function Sales() {
             onClick={async () => {
               toast.info('Synchronizing with cloud...');
               await syncAll(true);
-              await useSaleStore.getState().loadSales();
             }}
             disabled={isSyncing}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-semibold shadow-xs sm:shadow-sm transition cursor-pointer disabled:opacity-50"

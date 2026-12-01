@@ -3,7 +3,7 @@ import { Plus, Receipt, X, Trash2, Share2, Printer, Filter, Search, Loader2, Rot
 import { toast } from 'sonner';
 import html2canvas from 'html2canvas-pro';
 import { useSettingsStore } from '../store/settingsStore';
-import { useExpenseStore } from '../store/dataStore';
+import { useExpenseStore, getLocalDateString } from '../store/dataStore';
 import { useAuditStore } from '../store/auditStore';
 import { useAuthStore } from '../store/authStore';
 
@@ -12,7 +12,7 @@ const BASE_CATEGORIES = [
   'Staff Meal', 'Internet', 'Airtime', 'Rent', 'Salary / Advance Pay', 'Other'
 ];
 
-const today = new Date().toISOString().slice(0, 10);
+const today = getLocalDateString();
 
 type DatePreset = 'today' | 'yesterday' | 'this_week' | 'this_month' | 'last_month' | 'all' | 'custom';
 
