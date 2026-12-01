@@ -21,16 +21,13 @@ const ALL_ACTIONS = [
 ];
 
 function LiveClockBadge() {
-  const [now, setNow] = useState(new Date());
+  const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
-    let animationFrameId: number;
-    const updateTime = () => {
+    const intervalId = setInterval(() => {
       setNow(new Date());
-      animationFrameId = requestAnimationFrame(updateTime);
-    };
-    updateTime();
-    return () => cancelAnimationFrame(animationFrameId);
+    }, 1000);
+    return () => clearInterval(intervalId);
   }, []);
 
   const dateStr = now.toLocaleDateString('en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });

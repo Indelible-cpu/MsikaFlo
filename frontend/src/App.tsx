@@ -1,7 +1,8 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import Layout from './components/Layout'
 import ProtectedRoute from './components/ProtectedRoute'
+import { useSettingsStore } from './store/settingsStore'
 
 // Route-level code splitting — each page is only loaded when visited
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -17,7 +18,6 @@ const Expenses = lazy(() => import('./pages/Expenses'));
 const Reports = lazy(() => import('./pages/Reports'));
 const Login = lazy(() => import('./pages/Login'));
 const Settings = lazy(() => import('./pages/Settings'));
-const StationeryServices = lazy(() => import('./pages/StationeryServices'));
 const TermsOfService = lazy(() => import('./pages/TermsOfService'));
 const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
 const ProductFinder = lazy(() => import('./pages/ProductFinder'));
@@ -27,6 +27,11 @@ const Order = lazy(() => import('./pages/Order'));
 const Branches = lazy(() => import('./pages/Branches'));
 const Storefront = lazy(() => import('./pages/Storefront'));
 const OnlineOrders = lazy(() => import('./pages/OnlineOrders'));
+
+const StationeryServicesRedirect = () => {
+  const stationeryEnabled = useSettingsStore((s) => s.stationeryServicesEnabled !== false);
+  return <Navigate to={stationeryEnabled ? '/inventory?tab=stationery' : '/inventory'} replace />;
+};
 
 const PageLoader = () => (
   <div className="flex items-center justify-center h-screen w-full bg-gray-50">
@@ -60,7 +65,7 @@ function App() {
                 <Route path="employees/:id" element={<EmployeeProfile />} />
                 <Route path="employees/:id/history" element={<EmployeeHistory />} />
                 <Route path="employees/:id/payslip" element={<EmployeePayslip />} />
-                <Route path="stationery-services" element={<StationeryServices />} />
+                <Route path="stationery-services" element={<StationeryServicesRedirect />} />
                 <Route path="reports" element={<Reports />} />
                 <Route path="branches" element={<Branches />} />
               </Route>

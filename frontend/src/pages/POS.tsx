@@ -58,6 +58,7 @@ export default function POS() {
   const { expenses } = useExpenseStore();
   const { services: stationeryServices, loadStationeryServices } = useStationeryStore();
   const settings = useSettingsStore();
+  const stationeryEnabled = settings.stationeryServicesEnabled !== false;
   const { user } = useAuthStore();
   const { taxRate, taxName, taxType } = settings;
 
@@ -84,7 +85,9 @@ export default function POS() {
   };
 
   const productCategories = Array.from(new Set(products.map(p => normalizeCategory(p.category)).filter(Boolean)));
-  const canonicalOrder = ['All', 'Accessories', 'Services', 'Stationery Items', 'General'];
+  const canonicalOrder = stationeryEnabled
+    ? ['All', 'Accessories', 'Services', 'Stationery Items', 'General']
+    : ['All', 'Accessories', 'Services', 'General'];
   const categories = [
     'All',
     ...canonicalOrder.filter(c => c !== 'All' && productCategories.includes(c)),
@@ -100,12 +103,14 @@ export default function POS() {
     return matchSearch && matchCat;
   });
 
-  // Stationery services filtered by search
-  const filteredStationeryServices = stationeryServices.filter(s =>
-    catFilter === 'All' || catFilter === 'Stationery Services'
-      ? s.serviceName.toLowerCase().includes(searchTerm.toLowerCase())
-      : false
-  );
+  // Stationery services filtered by search (only when module is enabled)
+  const filteredStationeryServices = stationeryEnabled
+    ? stationeryServices.filter(s =>
+        catFilter === 'All' || catFilter === 'Stationery Services'
+          ? s.serviceName.toLowerCase().includes(searchTerm.toLowerCase())
+          : false
+      )
+    : [];
 
   const handleAddStationeryToCart = (svc: StationeryService) => {
     const matCost = svc.materialsUsed.reduce((sum, m) => {
@@ -193,11 +198,15 @@ export default function POS() {
     return baseTotal;
   }, [cart.getTotal(), taxRate, taxType]);
 
-  // Load stationery services and products when POS mounts (lazy-loaded page)
+  // Load stationery services (when enabled) and products when POS mounts
   useEffect(() => {
-    loadStationeryServices();
     loadProducts();
-  }, []);
+    if (stationeryEnabled) {
+      loadStationeryServices();
+    } else if (catFilter === 'Stationery Services') {
+      setCatFilter('All');
+    }
+  }, [stationeryEnabled]);
 
   useEffect(() => {
     if (paymentMethod === 'CASH') {
@@ -650,9 +659,9 @@ const playSound = (type: 'success' | 'error') => {
               ))}
             </div>
 
-            {/* Row 2: Stationery Services & Other Sales */}
-            <div className="grid grid-cols-2 gap-1.5 w-full">
-              {stationeryServices.length > 0 ? (
+            {/* Row 2: Stationery Services (if enabled) & Other Sales */}
+            <div className={`grid ${stationeryEnabled && stationeryServices.length > 0 ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5 w-full`}>
+              {stationeryEnabled && stationeryServices.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setCatFilter('Stationery Services')}
@@ -664,8 +673,6 @@ const playSound = (type: 'success' | 'error') => {
                 >
                   <Printer size={13} className="shrink-0" /> <span>Stationery Services</span>
                 </button>
-              ) : (
-                <div />
               )}
 
               <button
@@ -695,7 +702,7 @@ const playSound = (type: 'success' | 'error') => {
                 {c}
               </button>
             ))}
-            {stationeryServices.length > 0 && (
+            {stationeryEnabled && stationeryServices.length > 0 && (
               <button
                 type="button"
                 onClick={() => setCatFilter('Stationery Services')}

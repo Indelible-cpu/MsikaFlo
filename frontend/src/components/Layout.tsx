@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Printer, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank } from 'lucide-react';
+import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank } from 'lucide-react';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuthStore } from '../store/authStore';
@@ -268,20 +268,23 @@ export default function Layout() {
     loadSales();
     loadProfile();
 
-    // Secondary data — staggered so startup feels instant
-    const t1 = setTimeout(() => { loadExpenses(); loadCredits(); loadEmployees(); }, 400);
-    const t2 = setTimeout(() => syncAll(), 1000);
-    // StationeryServices are loaded lazily by their own pages
-
+    // Stagger secondary listeners across separate frames so IndexedDB cache reads
+    // never pile up into a single long main-thread task on startup
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
     if (user?.id) {
-      const t3 = setTimeout(() => loadHeldCarts(user.id), 300);
-      if (user.role === 'ADMIN') {
-        const t4 = setTimeout(() => { loadPasswordRequests(); useAuthStore.getState().loadUsers(); }, 600);
-        return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4); };
-      }
-      return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); };
+      timers.push(setTimeout(() => loadHeldCarts(user.id), 500));
     }
-    return () => { clearTimeout(t1); clearTimeout(t2); };
+    timers.push(setTimeout(() => loadExpenses(), 900));
+    timers.push(setTimeout(() => loadCredits(), 1300));
+    timers.push(setTimeout(() => loadEmployees(), 1700));
+    if (user?.id && user.role === 'ADMIN') {
+      timers.push(setTimeout(() => loadPasswordRequests(), 2100));
+      timers.push(setTimeout(() => useAuthStore.getState().loadUsers(), 2400));
+    }
+
+    return () => {
+      timers.forEach((t) => clearTimeout(t));
+    };
   }, [user?.id, user?.role]);
 
   // System Lock Logic
@@ -1078,9 +1081,6 @@ export default function Layout() {
               </Link>
               <Link to="/employees" className={navLinkClass('/employees')}>
                 <Users size={20} /> <span>Employees & HR</span>
-              </Link>
-              <Link to="/stationery-services" className={navLinkClass('/stationery-services')}>
-                <Printer size={20} /> <span>Stationery Services</span>
               </Link>
               <Link to="/reports" className={navLinkClass('/reports')}>
                 <BarChart3 size={20} /> <span>Reports</span>

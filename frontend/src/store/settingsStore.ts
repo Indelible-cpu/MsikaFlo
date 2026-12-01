@@ -39,9 +39,13 @@ export interface CompanySettings {
   dailySavingsPercentage?: number;
   dailySavingsPurpose?: string;
   servingReminderMinutes?: number;
+  // Universal Business Modules
+  stationeryServicesEnabled?: boolean;
   updateSettings: (settings: Partial<CompanySettings>) => Promise<void>;
   loadSettings: () => Promise<void>;
 }
+
+let currentSettingsUnsub: (() => void) | null = null;
 
 export const useSettingsStore = create<CompanySettings>()(
   persist(
@@ -75,6 +79,7 @@ export const useSettingsStore = create<CompanySettings>()(
       dailySavingsPercentage: 10,
       dailySavingsPurpose: 'Business Reserve & Emergency Fund',
       servingReminderMinutes: 10,
+      stationeryServicesEnabled: true,
       updateSettings: async (newSettings) => {
         set((state) => ({ ...state, ...newSettings }));
         try {
@@ -85,14 +90,20 @@ export const useSettingsStore = create<CompanySettings>()(
         }
       },
       loadSettings: async () => {
-        const unsub = onSnapshot(doc(db, 'settings', 'global'), (docSnap) => {
+        if (currentSettingsUnsub) return;
+        const rawUnsub = onSnapshot(doc(db, 'settings', 'global'), (docSnap) => {
           if (docSnap.exists()) {
             set((state) => ({ ...state, ...docSnap.data() }));
           }
         }, (error) => {
           console.error('Failed to load settings from Firestore', error);
         });
-        registerListener(unsub);
+        const wrappedUnsub = () => {
+          if (currentSettingsUnsub === wrappedUnsub) currentSettingsUnsub = null;
+          rawUnsub();
+        };
+        currentSettingsUnsub = wrappedUnsub;
+        registerListener(wrappedUnsub);
       }
     }),
     {

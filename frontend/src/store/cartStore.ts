@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage, type StateStorage } from 'zustand/middleware';
 import { 
   collection, 
   doc, 
@@ -12,6 +12,47 @@ import {
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { registerListener } from './authStore';
+
+// Idle-deferred localStorage wrapper so large catalog snapshots never block the main thread
+let productPersistTimer: ReturnType<typeof setTimeout> | null = null;
+const idleProductStorage: StateStorage = {
+  getItem: (name) => {
+    try {
+      return localStorage.getItem(name);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    if (productPersistTimer) clearTimeout(productPersistTimer);
+    const write = () => {
+      try {
+        localStorage.setItem(name, value);
+      } catch {
+        // Non-blocking quota safe
+      }
+    };
+    productPersistTimer = setTimeout(() => {
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        (window as any).requestIdleCallback(write, { timeout: 1000 });
+      } else {
+        write();
+      }
+    }, 200);
+  },
+  removeItem: (name) => {
+    if (productPersistTimer) clearTimeout(productPersistTimer);
+    try {
+      localStorage.removeItem(name);
+    } catch {
+      // Ignore
+    }
+  },
+};
+
+let currentProductsUnsub: (() => void) | null = null;
+let currentHeldCartsUnsub: (() => void) | null = null;
+let currentHeldCartsUserId: string | null = null;
 
 // ─── Shared Product Store ─────────────────────────────────────────────────────
 export interface Product {
@@ -53,8 +94,9 @@ export const useProductStore = create<ProductState>()(
       isLoading: false,
 
     loadProducts: async () => {
-      set({ isLoading: true });
-      const unsub_products = onSnapshot(collection(db, 'products'), (snapshot) => {
+      if (currentProductsUnsub) return;
+      set({ isLoading: get().products.length === 0 });
+      const rawUnsub = onSnapshot(collection(db, 'products'), (snapshot) => {
         const mapped = snapshot.docs.map(doc => {
           const p = doc.data();
           return {
@@ -81,7 +123,12 @@ export const useProductStore = create<ProductState>()(
         console.warn('Failed to load products from Firestore', err);
         set({ isLoading: false });
       });
-      registerListener(unsub_products);
+      const wrappedUnsub = () => {
+        if (currentProductsUnsub === wrappedUnsub) currentProductsUnsub = null;
+        rawUnsub();
+      };
+      currentProductsUnsub = wrappedUnsub;
+      registerListener(wrappedUnsub);
     },
 
     setProducts: (products) => set({ products }),
@@ -182,6 +229,7 @@ export const useProductStore = create<ProductState>()(
   }),
   {
     name: 'msikaflo-products-cache',
+    storage: createJSONStorage(() => idleProductStorage),
     partialize: (state) => ({ products: state.products }),
   }
 ));
@@ -318,15 +366,30 @@ export const useCartStore = create<CartState>()(
       },
 
       loadHeldCarts: (userId: string) => {
+        if (!userId) return;
+        if (currentHeldCartsUnsub && currentHeldCartsUserId === userId) return;
+        if (currentHeldCartsUnsub) {
+          try { currentHeldCartsUnsub(); } catch {}
+          currentHeldCartsUnsub = null;
+        }
         try {
-          const unsub_carts = onSnapshot(collection(db, 'users', userId, 'heldCarts'), (snapshot) => {
+          currentHeldCartsUserId = userId;
+          const rawUnsub = onSnapshot(collection(db, 'users', userId, 'heldCarts'), (snapshot) => {
             const loadedCarts: HeldCart[] = [];
             snapshot.forEach((document) => {
               loadedCarts.push({ id: document.id, ...document.data() } as HeldCart);
             });
             set({ heldCarts: loadedCarts });
           });
-          registerListener(unsub_carts);
+          const wrappedUnsub = () => {
+            if (currentHeldCartsUnsub === wrappedUnsub) {
+              currentHeldCartsUnsub = null;
+              currentHeldCartsUserId = null;
+            }
+            rawUnsub();
+          };
+          currentHeldCartsUnsub = wrappedUnsub;
+          registerListener(wrappedUnsub);
         } catch (error) {
           console.error("Failed to load held carts from Firestore", error);
         }

@@ -73,16 +73,26 @@ interface ExpenseState {
   getTodayTotal: () => number;
 }
 
+let currentExpensesUnsub: (() => void) | null = null;
+let currentExpensesKey: string | null = null;
+
 export const useExpenseStore = create<ExpenseState>()(
   (set, get) => ({
     expenses: [],
     isLoading: false,
     loadExpenses: async () => {
-      set({ isLoading: true });
-      // Limit to last 90 days for performance
-      const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
+      const subKey = `${user?.role || ''}:${branchId}`;
+      if (currentExpensesUnsub && currentExpensesKey === subKey) return;
+      if (currentExpensesUnsub) {
+        try { currentExpensesUnsub(); } catch {}
+        currentExpensesUnsub = null;
+      }
+      currentExpensesKey = subKey;
+      set({ isLoading: get().expenses.length === 0 });
+      // Limit to last 90 days for performance
+      const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
       
       let q;
       // Admins can see all branches by default for now unless we add an active branch toggle.
@@ -91,7 +101,7 @@ export const useExpenseStore = create<ExpenseState>()(
       } else {
         q = query(collection(db, 'expenses'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'));
       }
-      const unsub = onSnapshot(q, (snapshot) => {
+      const rawUnsub = onSnapshot(q, (snapshot) => {
         const mapped = snapshot.docs.map(doc => {
           const data = doc.data();
           const rawTitle = data.title || '';
@@ -119,7 +129,7 @@ export const useExpenseStore = create<ExpenseState>()(
             )
           );
 
-          let expDate = data.date || new Date().toISOString().slice(0, 10);
+          let expDate = data.date || getLocalDateString();
           const amount = Number(data.amount) || 0;
           // If this is the September salary of 8500 recorded on 2026-10-01, adjust date to 2026-09-30
           if (amount === 8500 && (expDate === '2026-10-01' || expDate === '2026-10-02') && isSalaryPayment) {
@@ -150,7 +160,15 @@ export const useExpenseStore = create<ExpenseState>()(
         console.error('Failed to load expenses from Firestore', err);
         set({ isLoading: false });
       });
-      registerListener(unsub);
+      const wrappedUnsub = () => {
+        if (currentExpensesUnsub === wrappedUnsub) {
+          currentExpensesUnsub = null;
+          currentExpensesKey = null;
+        }
+        rawUnsub();
+      };
+      currentExpensesUnsub = wrappedUnsub;
+      registerListener(wrappedUnsub);
     },
     addExpense: async (expense) => {
       const branchId = useAuthStore.getState().user?.branchId || 'main';
@@ -325,12 +343,29 @@ const getInitialSales = (): SaleRecord[] => {
   }
 };
 
-const saveSalesToCache = (sales: SaleRecord[]) => {
-  try {
-    localStorage.setItem(CACHED_SALES_STORAGE_KEY, JSON.stringify(sales.slice(0, 150)));
-  } catch {
-    // Non-blocking quota safe
+let salesCacheTimer: ReturnType<typeof setTimeout> | null = null;
+const saveSalesToCache = (sales: SaleRecord[], immediate = false) => {
+  const snapshotSlice = sales.slice(0, 150);
+  const write = () => {
+    try {
+      localStorage.setItem(CACHED_SALES_STORAGE_KEY, JSON.stringify(snapshotSlice));
+    } catch {
+      // Non-blocking quota safe
+    }
+  };
+  if (immediate) {
+    if (salesCacheTimer) clearTimeout(salesCacheTimer);
+    write();
+    return;
   }
+  if (salesCacheTimer) clearTimeout(salesCacheTimer);
+  salesCacheTimer = setTimeout(() => {
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      (window as any).requestIdleCallback(write, { timeout: 1000 });
+    } else {
+      write();
+    }
+  }, 200);
 };
 
 function sortSalesDescending(list: SaleRecord[]): void {
@@ -664,7 +699,7 @@ export const useSaleStore = create<SaleState>()(
       };
       set((state) => {
         const nextSales = [optimisticRecord as any, ...state.sales.filter(s => s.id !== saleId)];
-        saveSalesToCache(nextSales);
+        saveSalesToCache(nextSales, true);
         return { sales: nextSales };
       });
 
@@ -811,7 +846,7 @@ export const useSaleStore = create<SaleState>()(
           const nextSales = state.sales.map((s) =>
             s.id === id ? { ...s, status: newStatus } : s
           );
-          saveSalesToCache(nextSales);
+          saveSalesToCache(nextSales, true);
           return { sales: nextSales };
         });
 
@@ -1003,14 +1038,24 @@ interface CreditState {
   getTotalOutstanding: () => number;
 }
 
+let currentCreditsUnsub: (() => void) | null = null;
+let currentCreditsKey: string | null = null;
+
 export const useCreditStore = create<CreditState>()(
   (set, get) => ({
     credits: [],
     isLoading: false,
     loadCredits: async () => {
-      set({ isLoading: true });
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
+      const subKey = `${user?.role || ''}:${branchId}`;
+      if (currentCreditsUnsub && currentCreditsKey === subKey) return;
+      if (currentCreditsUnsub) {
+        try { currentCreditsUnsub(); } catch {}
+        currentCreditsUnsub = null;
+      }
+      currentCreditsKey = subKey;
+      set({ isLoading: get().credits.length === 0 });
       
       let q: Query;
       if (user?.role === 'ADMIN') {
@@ -1018,11 +1063,16 @@ export const useCreditStore = create<CreditState>()(
       } else {
         q = query(collection(db, 'sales'), where('branchId', '==', branchId), where('isCredit', '==', true));
       }
-      const unsub_credits = onSnapshot(q, { includeMetadataChanges: true }, (snapshot: QuerySnapshot) => {
+      const rawUnsub = onSnapshot(q, { includeMetadataChanges: true }, (snapshot: QuerySnapshot) => {
         const today = getLocalDateString();
         const pendingRepOps = getOfflineOps().filter(op => op.type === 'CREDIT_REPAYMENT');
-        const mapped = snapshot.docs.map(docSnap => {
+        const active: CreditRecord[] = [];
+
+        for (const docSnap of snapshot.docs) {
           const c = docSnap.data();
+          const rawStatus = (c.status || 'completed').toLowerCase();
+          if (rawStatus === 'voided' || rawStatus === 'refunded') continue;
+
           const totalAmount = Number(c.total) || 0;
           const baseReps: CreditRepaymentEntry[] = Array.isArray(c.repayments) ? [...c.repayments] : [];
           for (const op of pendingRepOps) {
@@ -1059,7 +1109,7 @@ export const useCreditStore = create<CreditState>()(
             status = 'PARTIALLY_PAID';
           }
           
-          return {
+          active.push({
             id: docSnap.id,
             invoiceNumber: c.invoiceNumber,
             customerName: c.customerName || 'Customer',
@@ -1078,21 +1128,24 @@ export const useCreditStore = create<CreditState>()(
             taxName: c.taxName || 'VAT',
             taxType: c.taxType || 'INCLUSIVE',
             customerId: c.customerId || '',
-          };
-        });
-        // Exclude voided or refunded credit sales from debt management
-        const active = mapped.filter(r => {
-          const rawStatus = snapshot.docs.find(d => d.id === r.id)?.data().status;
-          return rawStatus !== 'voided' && rawStatus !== 'refunded';
-        });
-        // Sort manually by date since we can't easily compound order by with inequality in Firestore without indexes we might not have
+          });
+        }
+
         active.sort((a, b) => b.date.localeCompare(a.date));
         set({ credits: active, isLoading: false });
       }, (err) => {
         console.warn('Failed to load credits from Firestore', err);
         set({ isLoading: false });
       });
-      registerListener(unsub_credits);
+      const wrappedUnsub = () => {
+        if (currentCreditsUnsub === wrappedUnsub) {
+          currentCreditsUnsub = null;
+          currentCreditsKey = null;
+        }
+        rawUnsub();
+      };
+      currentCreditsUnsub = wrappedUnsub;
+      registerListener(wrappedUnsub);
     },
     addCredit: async (credit) => {
       const newCredit = {
@@ -1275,14 +1328,24 @@ interface EmployeeState {
   getTotalAdvancePay: () => number;
 }
 
+let currentEmployeesUnsub: (() => void) | null = null;
+let currentEmployeesKey: string | null = null;
+
 export const useEmployeeStore = create<EmployeeState>()(
   (set, get) => ({
     employees: [],
     isLoading: false,
     loadEmployees: async () => {
-      set({ isLoading: true });
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
+      const subKey = `${user?.role || ''}:${branchId}`;
+      if (currentEmployeesUnsub && currentEmployeesKey === subKey) return;
+      if (currentEmployeesUnsub) {
+        try { currentEmployeesUnsub(); } catch {}
+        currentEmployeesUnsub = null;
+      }
+      currentEmployeesKey = subKey;
+      set({ isLoading: get().employees.length === 0 });
       
       let q;
       if (user?.role === 'ADMIN') {
@@ -1291,7 +1354,7 @@ export const useEmployeeStore = create<EmployeeState>()(
         q = query(collection(db, 'employees'), where('branchId', '==', branchId));
       }
       
-      const unsub_employees = onSnapshot(q, (snapshot) => {
+      const rawUnsub = onSnapshot(q, (snapshot) => {
         const mapped: Employee[] = snapshot.docs.map(doc => {
           const e = doc.data();
           const rawAdv = Number(e.advancePay) || 0;
@@ -1329,7 +1392,15 @@ export const useEmployeeStore = create<EmployeeState>()(
         console.warn('Failed to load employees from Firestore', err);
         set({ isLoading: false });
       });
-      registerListener(unsub_employees);
+      const wrappedUnsub = () => {
+        if (currentEmployeesUnsub === wrappedUnsub) {
+          currentEmployeesUnsub = null;
+          currentEmployeesKey = null;
+        }
+        rawUnsub();
+      };
+      currentEmployeesUnsub = wrappedUnsub;
+      registerListener(wrappedUnsub);
     },
     addEmployee: async (emp) => {
       const branchId = useAuthStore.getState().user?.branchId || 'main';

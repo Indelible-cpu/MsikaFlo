@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useBranchStore } from '../store/branchStore';
-import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, Sun, Moon, Laptop, Palette, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database } from 'lucide-react';
+import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, Sun, Moon, Laptop, Palette, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer } from 'lucide-react';
 import { toast } from 'sonner';
 import { db } from '../lib/firebase';
 import { collection, getDocs, writeBatch } from 'firebase/firestore';
@@ -40,6 +40,7 @@ export default function Settings() {
     | 'branding'
     | 'storefront'
     | 'savings'
+    | 'stationery'
     | 'notifications'
     | 'users'
     | 'security'
@@ -52,7 +53,7 @@ export default function Settings() {
     const params = new URLSearchParams(window.location.search);
     const sec = params.get('section') as SettingsSectionId | null;
     const valid: SettingsSectionId[] = [
-      'profile', 'branding', 'storefront', 'savings', 'notifications', 'users', 'security', 'theme', 'updates', 'data', 'audit'
+      'profile', 'branding', 'storefront', 'savings', 'stationery', 'notifications', 'users', 'security', 'theme', 'updates', 'data', 'audit'
     ];
     return sec && valid.includes(sec) ? sec : null;
   });
@@ -714,6 +715,16 @@ export default function Settings() {
           iconBg: 'bg-teal-50 text-teal-600 border border-teal-100',
           badge: savingsForm.dailySavingsEnabled ? `${savingsForm.dailySavingsPercentage}% Target` : 'Paused',
           badgeColor: savingsForm.dailySavingsEnabled ? 'bg-teal-50 text-teal-800 border border-teal-200 font-bold' : 'bg-gray-100 text-gray-600',
+          visible: isAdmin,
+        },
+        {
+          id: 'stationery',
+          title: 'Stationery & Printing Services',
+          description: 'Enable or disable stationery service workflows',
+          icon: <Printer size={20} className="text-blue-600" />,
+          iconBg: 'bg-blue-50 text-blue-600 border border-blue-100',
+          badge: settings.stationeryServicesEnabled !== false ? 'Enabled' : 'Disabled',
+          badgeColor: settings.stationeryServicesEnabled !== false ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold' : 'bg-gray-100 text-gray-600',
           visible: isAdmin,
         },
       ],
@@ -1507,6 +1518,66 @@ export default function Settings() {
                 </button>
               </div>
             </form>
+          </div>
+        );
+
+      case 'stationery':
+        if (!isAdmin) return null;
+        return (
+          <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
+            <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-sky-50 p-4 border-b font-bold text-gray-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-blue-800">
+                <Printer size={20} className="text-blue-600" />
+                <span>Stationery &amp; Printing Services Module</span>
+              </div>
+              <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                settings.stationeryServicesEnabled !== false
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : 'bg-gray-100 text-gray-600 border-gray-200'
+              }`}>
+                {settings.stationeryServicesEnabled !== false ? 'Enabled' : 'Disabled'}
+              </span>
+            </div>
+
+            <div className="p-6 space-y-5">
+              <div className="flex items-center justify-between p-4 rounded-xl border bg-gray-50/50 gap-4">
+                <div className="space-y-1">
+                  <div className="text-sm font-bold text-gray-800">Enable Stationery Services</div>
+                  <div className="text-xs text-gray-500 max-w-xl leading-relaxed">
+                    Turn this on if your business offers printing, photocopying, laminating, binding, or other material-linked stationery services. Turn it off to hide all stationery service tabs and options across Inventory, POS, and Storefront.
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={settings.stationeryServicesEnabled !== false}
+                    onChange={async (e) => {
+                      const enabled = e.target.checked;
+                      await updateSettings({ stationeryServicesEnabled: enabled });
+                      toast.success(
+                        enabled
+                          ? 'Stationery Services enabled across Inventory, POS & Storefront.'
+                          : 'Stationery Services disabled — system streamlined for general business use.'
+                      );
+                    }}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
+                </label>
+              </div>
+
+              <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 text-xs text-blue-950 space-y-1.5">
+                <div className="font-bold text-blue-900">What changes when disabled?</div>
+                <ul className="list-disc pl-4 space-y-1 text-blue-900/90">
+                  <li><strong>Inventory:</strong> Removes the Stationery Services management tab and default stationery categories.</li>
+                  <li><strong>Point of Sale (POS):</strong> Hides the Stationery Services button, category tab, and service cards.</li>
+                  <li><strong>Online Storefront:</strong> Excludes stationery services from the public catalog.</li>
+                </ul>
+                <p className="text-[11px] text-blue-800 pt-1">
+                  Existing configured services and past sales history remain safely preserved if you re-enable this later.
+                </p>
+              </div>
+            </div>
           </div>
         );
 

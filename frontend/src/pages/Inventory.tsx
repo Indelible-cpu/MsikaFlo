@@ -1,10 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
-import { Plus, Search, Edit2, Trash2, X, Package, AlertTriangle, ScanLine, RefreshCw } from 'lucide-react';
+import { Plus, Search, Edit2, Trash2, X, Package, AlertTriangle, ScanLine, RefreshCw, Printer } from 'lucide-react';
 import { toast } from 'sonner';
 import { useSettingsStore } from '../store/settingsStore';
 import { useProductStore, type Product } from '../store/cartStore';
+import { useStationeryStore } from '../store/stationeryStore';
 import BarcodeScanner from '../components/BarcodeScanner';
+import StationeryServices from './StationeryServices';
 
 const UNITS = ['pcs', 'box', 'ream', 'roll', 'pack', 'sheet'];
 const SHEETS_PER_REAM = 500;
@@ -16,11 +18,16 @@ const emptyForm: Omit<Product, 'id'> = {
 
 export default function Inventory() {
   const { products, isLoading: productsLoading, addProduct, updateProduct, deleteProduct, loadProducts } = useProductStore();
+  const { services: stationeryServices, loadStationeryServices } = useStationeryStore();
   const settings = useSettingsStore();
+  const stationeryEnabled = settings.stationeryServicesEnabled !== false;
 
   useEffect(() => {
     loadProducts();
-  }, []);
+    if (stationeryEnabled) {
+      loadStationeryServices();
+    }
+  }, [stationeryEnabled]);
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [search, setSearch] = useState(searchParams.get('search') || '');
@@ -67,7 +74,17 @@ export default function Inventory() {
   }, [autoClearRef]);
 
   const [catFilter, setCatFilter] = useState('All');
-  const [activeTab, setActiveTab] = useState<'All' | 'Products' | 'Services' | 'Equipment'>('All');
+  const [activeTab, setActiveTab] = useState<'All' | 'Products' | 'Services' | 'Equipment' | 'Stationery Services'>(() => {
+    return searchParams.get('tab') === 'stationery' ? 'Stationery Services' : 'All';
+  });
+
+  useEffect(() => {
+    if (!stationeryEnabled && activeTab === 'Stationery Services') {
+      setActiveTab('All');
+    } else if (stationeryEnabled && searchParams.get('tab') === 'stationery') {
+      setActiveTab('Stationery Services');
+    }
+  }, [stationeryEnabled, searchParams, activeTab]);
   const [showModal, setShowModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
@@ -78,8 +95,10 @@ export default function Inventory() {
   const [reamQty, setReamQty] = useState('');
 
   const CATEGORIES = Array.from(new Set([
-    'Accessories', 'Stationery Items', 'Stationery Service', 'Services',
-    ...products.map(p => p.category === 'Stationery' ? 'Stationery Items' : p.category)
+    'Accessories',
+    ...(stationeryEnabled ? ['Stationery Items', 'Stationery Service'] : []),
+    'Services',
+    ...products.map(p => (stationeryEnabled && p.category === 'Stationery') ? 'Stationery Items' : p.category)
   ])).filter(c => c && c !== 'General' && c !== 'Other' && c !== 'Smartphones');
 
   const filtered = products.filter(p => {
@@ -296,6 +315,26 @@ export default function Inventory() {
               {lowStockCount} low stock
             </div>
           )}
+          {stationeryEnabled && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('Stationery Services')}
+              className={`px-3.5 py-2 rounded-lg font-medium flex items-center gap-1.5 transition shadow-sm text-xs sm:text-sm cursor-pointer border ${
+                activeTab === 'Stationery Services'
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
+              }`}
+            >
+              <Printer size={16} /> Stationery Services
+              {stationeryServices.length > 0 && (
+                <span className={`text-[11px] font-bold px-1.5 py-0.2 rounded-full ${
+                  activeTab === 'Stationery Services' ? 'bg-white/20 text-white' : 'bg-blue-200 text-blue-800'
+                }`}>
+                  {stationeryServices.length}
+                </span>
+              )}
+            </button>
+          )}
           <button onClick={openAdd} className="bg-primary text-white px-3.5 py-2 rounded-lg font-medium hover:bg-blue-700 flex items-center gap-1.5 transition shadow-sm sm:shadow-md text-xs sm:text-sm">
             <Plus size={18} /> Add Product / Equipment
           </button>
@@ -330,24 +369,43 @@ export default function Inventory() {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-2 mb-4 border-b">
-        {(['All', 'Products', 'Services', 'Equipment'] as const).map(tab => (
+      <div className="flex gap-2 mb-4 border-b overflow-x-auto">
+        {([
+          'All',
+          'Products',
+          'Services',
+          'Equipment',
+          ...(stationeryEnabled ? ['Stationery Services' as const] : []),
+        ] as const).map(tab => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
-            className={`px-4 py-2 text-sm font-semibold border-b-2 transition ${
+            className={`px-4 py-2 text-sm font-semibold border-b-2 transition whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
               activeTab === tab
-                ? tab === 'Equipment' ? 'border-amber-500 text-amber-700' : 'border-primary text-primary'
+                ? tab === 'Equipment'
+                  ? 'border-amber-500 text-amber-700'
+                  : tab === 'Stationery Services'
+                    ? 'border-blue-600 text-blue-700'
+                    : 'border-primary text-primary'
                 : 'border-transparent text-gray-500 hover:text-gray-700'
             }`}
           >
+            {tab === 'Stationery Services' && <Printer size={15} />}
             {tab}
             {tab === 'Equipment' && equipmentList.length > 0 && (
-              <span className="ml-1.5 bg-amber-100 text-amber-700 text-xs font-bold px-1.5 py-0.5 rounded-full">{equipmentList.length}</span>
+              <span className="ml-1 bg-amber-100 text-amber-700 text-xs font-bold px-1.5 py-0.5 rounded-full">{equipmentList.length}</span>
+            )}
+            {tab === 'Stationery Services' && stationeryServices.length > 0 && (
+              <span className="ml-1 bg-blue-100 text-blue-700 text-xs font-bold px-1.5 py-0.5 rounded-full">{stationeryServices.length}</span>
             )}
           </button>
         ))}
       </div>
+
+      {activeTab === 'Stationery Services' && stationeryEnabled ? (
+        <StationeryServices embedded />
+      ) : (
+        <>
 
       {/* Equipment Summary (shown when Equipment tab is active) */}
       {activeTab === 'Equipment' && (
@@ -477,6 +535,8 @@ export default function Inventory() {
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* Add/Edit Modal */}
       {showModal && (

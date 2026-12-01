@@ -55,6 +55,11 @@ async function checkOfflineCache(email: string, password: string): Promise<any |
 
 // Global registry of all active Firestore listeners — unsubscribed on logout
 const activeListeners: Array<() => void> = [];
+let currentProfileUnsub: (() => void) | null = null;
+let currentProfileUid: string | null = null;
+let currentUsersUnsub: (() => void) | null = null;
+let currentPasswordReqsUnsub: (() => void) | null = null;
+
 export function registerListener(unsub: () => void) {
   activeListeners.push(unsub);
 }
@@ -427,9 +432,15 @@ export const useAuthStore = create<AuthState>()(
       loadProfile: async () => {
         const state = get();
         if (!state.user || state.user.id.startsWith('local-')) return;
+        if (currentProfileUnsub && currentProfileUid === state.user.id) return;
+        if (currentProfileUnsub) {
+          try { currentProfileUnsub(); } catch {}
+          currentProfileUnsub = null;
+        }
 
         try {
-          const unsubProfile = onSnapshot(doc(db, 'users', state.user.id), (userDoc) => {
+          currentProfileUid = state.user.id;
+          const rawUnsub = onSnapshot(doc(db, 'users', state.user.id), (userDoc) => {
             if (userDoc.exists()) {
               const data = userDoc.data();
               if (data.isSuspended === true || data.isActive === false) {
@@ -450,7 +461,15 @@ export const useAuthStore = create<AuthState>()(
           }, (err) => {
             console.warn('Failed to load profile from Firestore', err);
           });
-          registerListener(unsubProfile);
+          const wrappedUnsub = () => {
+            if (currentProfileUnsub === wrappedUnsub) {
+              currentProfileUnsub = null;
+              currentProfileUid = null;
+            }
+            rawUnsub();
+          };
+          currentProfileUnsub = wrappedUnsub;
+          registerListener(wrappedUnsub);
         } catch (err) {
           console.warn('Failed to set up profile listener', err);
         }
@@ -590,8 +609,9 @@ export const useAuthStore = create<AuthState>()(
       },
 
       loadUsers: async () => {
+        if (currentUsersUnsub) return;
         try {
-          const unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
+          const rawUnsub = onSnapshot(collection(db, 'users'), (snapshot) => {
             const loadedUsers: UserAccount[] = [];
             snapshot.forEach(doc => {
               const data = doc.data();
@@ -612,7 +632,12 @@ export const useAuthStore = create<AuthState>()(
           }, (err) => {
             console.warn("Failed to load users", err);
           });
-          registerListener(unsubUsers);
+          const wrappedUnsub = () => {
+            if (currentUsersUnsub === wrappedUnsub) currentUsersUnsub = null;
+            rawUnsub();
+          };
+          currentUsersUnsub = wrappedUnsub;
+          registerListener(wrappedUnsub);
         } catch (e) {
           console.warn("Failed to set up users listener", e);
         }
@@ -620,8 +645,9 @@ export const useAuthStore = create<AuthState>()(
 
 
       loadPasswordRequests: async () => {
+        if (currentPasswordReqsUnsub) return;
         try {
-          const unsub = onSnapshot(collection(db, 'passwordRequests'), (snapshot) => {
+          const rawUnsub = onSnapshot(collection(db, 'passwordRequests'), (snapshot) => {
             const reqs: PasswordChangeRequest[] = [];
             snapshot.forEach(doc => {
               const data = doc.data();
@@ -640,7 +666,12 @@ export const useAuthStore = create<AuthState>()(
           }, (err) => {
             console.warn("Failed to load password requests", err);
           });
-          registerListener(unsub);
+          const wrappedUnsub = () => {
+            if (currentPasswordReqsUnsub === wrappedUnsub) currentPasswordReqsUnsub = null;
+            rawUnsub();
+          };
+          currentPasswordReqsUnsub = wrappedUnsub;
+          registerListener(wrappedUnsub);
         } catch (e) {
           console.warn("Failed to set up password requests listener", e);
         }

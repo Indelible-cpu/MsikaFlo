@@ -67,12 +67,19 @@ export default function Storefront() {
   const [orderSubmitting, setOrderSubmitting] = useState(false);
   const [completedOrder, setCompletedOrder] = useState<{ id: string; total: number } | null>(null);
 
-  // Load settings and stationery services on mount, and record visitor analytics
+  const stationeryEnabled = settings.stationeryServicesEnabled !== false;
+
+  // Load settings and stationery services (when enabled) on mount, and record visitor analytics
   useEffect(() => {
     settings.loadSettings();
-    loadStationeryServices();
     trackStorefrontVisit();
   }, []);
+
+  useEffect(() => {
+    if (stationeryEnabled) {
+      loadStationeryServices();
+    }
+  }, [stationeryEnabled]);
 
   // Fetch products in real time directly from Firestore
   useEffect(() => {
@@ -115,8 +122,10 @@ export default function Storefront() {
     return () => unsub();
   }, [retryCount]);
 
-  // Combine products and stationery services into a unified storefront catalog
+  // Combine products and stationery services (when enabled) into a unified storefront catalog
   const catalogItems = useMemo<Product[]>(() => {
+    if (!stationeryEnabled) return products;
+
     const stationeryAsProducts: Product[] = stationeryServices.map((svc) => ({
       id: `stationery_${svc.id}`,
       name: svc.serviceName,
@@ -136,7 +145,7 @@ export default function Storefront() {
     }));
 
     return [...products, ...stationeryAsProducts];
-  }, [products, stationeryServices]);
+  }, [products, stationeryServices, stationeryEnabled]);
 
   // Normalize a raw category — collapse bare "Stationery" into "Stationery Items"
   const normalizeCategory = (cat: string): string => {

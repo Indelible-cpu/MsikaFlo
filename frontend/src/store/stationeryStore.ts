@@ -38,13 +38,16 @@ interface StationeryState {
   deleteStationeryService: (id: string) => Promise<void>;
 }
 
+let currentStationeryUnsub: (() => void) | null = null;
+
 export const useStationeryStore = create<StationeryState>()(
   persist(
     (set, get) => ({
       services: [],
 
   loadStationeryServices: () => {
-    const unsub = onSnapshot(collection(db, 'stationeryServices'), (snapshot) => {
+    if (currentStationeryUnsub) return;
+    const rawUnsub = onSnapshot(collection(db, 'stationeryServices'), (snapshot) => {
       const mapped = snapshot.docs.map((docSnap) => {
         const d = docSnap.data();
         return {
@@ -63,7 +66,12 @@ export const useStationeryStore = create<StationeryState>()(
     }, (err) => {
       console.warn('Failed to load stationery services', err);
     });
-    registerListener(unsub);
+    const wrappedUnsub = () => {
+      if (currentStationeryUnsub === wrappedUnsub) currentStationeryUnsub = null;
+      rawUnsub();
+    };
+    currentStationeryUnsub = wrappedUnsub;
+    registerListener(wrappedUnsub);
   },
 
   addStationeryService: async (svc) => {
