@@ -1,6 +1,13 @@
-name: Deploy SaaS Staging (Manual Only)
+name: Deploy SaaS Staging
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'saas-worker/**'
+      - 'firestore.saas.rules'
+      - '.github/workflows/deploy-saas-staging.yml'
   workflow_dispatch:
     inputs:
       saas_firebase_project_id:
@@ -19,12 +26,16 @@ on:
 jobs:
   deploy_saas_staging:
     runs-on: ubuntu-latest
+    env:
+      TARGET_PROJECT_ID: ${{ github.event.inputs.saas_firebase_project_id || 'msikaflo-saas-staging' }}
+      TARGET_SAAS_URL: ${{ github.event.inputs.saas_api_url || 'https://msikaflo-saas-api.dicksonpetroj1.workers.dev' }}
+      TARGET_PASSKEY_URL: ${{ github.event.inputs.passkey_api_url || '' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Guard against accidentally targeting legacy production project
         run: |
-          if [ "${{ inputs.saas_firebase_project_id }}" = "jefinvestment-e1fc1" ]; then
+          if [ "$TARGET_PROJECT_ID" = "jefinvestment-e1fc1" ]; then
             echo "Refusing to overwrite legacy single-tenant production project jefinvestment-e1fc1."
             exit 1
           fi
@@ -58,11 +69,11 @@ jobs:
         working-directory: frontend
         run: |
           echo "VITE_SAAS_ENABLED=true" > .env.production.local
-          echo "VITE_SAAS_API_URL=${{ inputs.saas_api_url }}" >> .env.production.local
-          echo "VITE_PASSKEY_API_URL=${{ inputs.passkey_api_url }}" >> .env.production.local
+          echo "VITE_SAAS_API_URL=$TARGET_SAAS_URL" >> .env.production.local
+          echo "VITE_PASSKEY_API_URL=$TARGET_PASSKEY_URL" >> .env.production.local
           echo "VITE_FIREBASE_API_KEY=${{ secrets.SAAS_FIREBASE_API_KEY || 'AIzaSyDvjpIiOLVMAkUK7TckGFMLH8JSyBuahx4' }}" >> .env.production.local
           echo "VITE_FIREBASE_AUTH_DOMAIN=${{ secrets.SAAS_FIREBASE_AUTH_DOMAIN || 'msikaflo-saas-staging.firebaseapp.com' }}" >> .env.production.local
-          echo "VITE_FIREBASE_PROJECT_ID=${{ inputs.saas_firebase_project_id }}" >> .env.production.local
+          echo "VITE_FIREBASE_PROJECT_ID=$TARGET_PROJECT_ID" >> .env.production.local
           echo "VITE_FIREBASE_STORAGE_BUCKET=${{ secrets.SAAS_FIREBASE_STORAGE_BUCKET || 'msikaflo-saas-staging.firebasestorage.app' }}" >> .env.production.local
           echo "VITE_FIREBASE_MESSAGING_SENDER_ID=${{ secrets.SAAS_FIREBASE_MESSAGING_SENDER_ID || '364185757454' }}" >> .env.production.local
           echo "VITE_FIREBASE_APP_ID=${{ secrets.SAAS_FIREBASE_APP_ID || '1:364185757454:web:5265fc648a1e02d10a195f' }}" >> .env.production.local
@@ -76,11 +87,11 @@ jobs:
         run: |
           printf "%s" "${{ secrets.SAAS_FIREBASE_SERVICE_ACCOUNT }}" > saas-sa.json
           npm install -g firebase-tools@15.34.0
-          firebase --config firebase.saas.json deploy --only hosting --project "${{ inputs.saas_firebase_project_id }}"
+          firebase --config firebase.saas.json deploy --only hosting --project "$TARGET_PROJECT_ID"
 
       - name: Deploy SaaS Firestore Rules (optional if SA lacks Service Usage role)
         continue-on-error: true
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/saas-sa.json
         run: |
-          firebase --config firebase.saas.json deploy --only firestore:rules --project "${{ inputs.saas_firebase_project_id }}"
+          firebase --config firebase.saas.json deploy --only firestore:rules --project "$TARGET_PROJECT_ID"
