@@ -83,9 +83,10 @@ jobs:
 
       - name: Deploy SaaS Hosting
         env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.SAAS_FIREBASE_SERVICE_ACCOUNT }}
           GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/saas-sa.json
         run: |
-          printf "%s" "${{ secrets.SAAS_FIREBASE_SERVICE_ACCOUNT }}" > saas-sa.json
+          printf "%s" "$FIREBASE_SERVICE_ACCOUNT" > saas-sa.json
           npm install -g firebase-tools@15.34.0
           firebase --config firebase.saas.json deploy --only hosting --project "$TARGET_PROJECT_ID"
 
