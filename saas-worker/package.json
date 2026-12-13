@@ -12,8 +12,7 @@
     "migrate-tenant": "npx tsx scripts/migrate-legacy-to-tenant.mjs"
   },
   "dependencies": {
-    "jose": "^6.1.0",
-    "msikaflo": "file:.."
+    "jose": "^6.1.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250214.0",

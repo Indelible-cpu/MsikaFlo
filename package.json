@@ -6,9 +6,5 @@
     "build": "npm --prefix frontend run build",
     "preview": "npm --prefix frontend run preview",
     "lint": "npm --prefix frontend run lint"
-  },
-  "dependencies": {
-    "bcryptjs": "^3.0.3",
-    "pg": "^8.22.0"
   }
 }
