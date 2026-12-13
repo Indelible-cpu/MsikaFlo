@@ -4,11 +4,11 @@ import { DEFAULT_PACKAGES } from './src/packages.ts';
 import assert from 'node:assert/strict';
 
 const mockEnv = {
-  FIREBASE_PROJECT_ID: 'msikaflo-saas-staging',
+  FIREBASE_PROJECT_ID: 'msikaflo-test-project',
   FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({
     client_email: 'test@example.com',
     private_key: 'dummy',
-    project_id: 'msikaflo-saas-staging',
+    project_id: 'msikaflo-test-project',
   }),
   ALLOWED_ORIGINS: 'https://msikaflo.web.app,http://localhost:5173',
   SUPER_ADMIN_EMAILS: 'indelibletechnologiesmw@gmail.com',
