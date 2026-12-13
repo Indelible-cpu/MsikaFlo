@@ -216,7 +216,7 @@ export default function Landing() {
 
           <p className="text-sm sm:text-lg text-slate-300 max-w-3xl mx-auto leading-relaxed">
             Offline-first POS checkout, barcode &amp; OCR scanning, inventory &amp; smart reorder alerts,
-            stationery costing, Airtel Money, TNM Mpamba &amp; bank sales tracking, expenses &amp; net profit
+            Airtel Money, TNM Mpamba &amp; bank sales tracking, expenses &amp; net profit
             reports, customer credit book, staff HR &amp; payroll, multi-branch control, biometric passkeys,
             MRA tax tracking, AI product finder, and a WhatsApp online storefront — isolated securely for
             your business with a 14-day free trial.
