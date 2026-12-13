@@ -963,6 +963,18 @@ export default {
           }, 409);
         }
 
+        const rawProofImage = typeof input.proofImage === 'string' ? input.proofImage.trim() : '';
+        let proofImage = '';
+        if (rawProofImage) {
+          if (!rawProofImage.startsWith('data:image/')) {
+            return jsonResponse(request, env, { error: 'Payment proof must be an image file.' }, 400);
+          }
+          if (rawProofImage.length > 480000) {
+            return jsonResponse(request, env, { error: 'Payment proof image is too large. Please upload a smaller screenshot.' }, 400);
+          }
+          proofImage = rawProofImage;
+        }
+
         const txRef = `EXT-${tenant.id.slice(-6).toUpperCase()}-${Date.now()}`;
         await fsSetDoc(env, `payments/${txRef}`, {
           txRef,
@@ -978,6 +990,7 @@ export default {
           senderName: String(input.senderName || tenant.ownerName || '').slice(0, 120),
           senderPhone: String(input.senderPhone || tenant.phone || '').slice(0, 40),
           notes: String(input.notes || '').slice(0, 300),
+          ...(proofImage ? { proofImage } : {}),
           status: 'PENDING_MANUAL',
           createdAt: Date.now(),
           updatedAt: Date.now(),

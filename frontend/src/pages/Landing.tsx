@@ -11,6 +11,9 @@ import {
   GitBranch,
   ArrowRight,
   Smartphone,
+  Landmark,
+  Printer,
+  Fingerprint,
 } from 'lucide-react';
 import { SAAS_API_URL } from '../lib/tenantContext';
 import { setCachedPlatformLogo, usePlatformLogo } from '../lib/platformBranding';
@@ -130,33 +133,48 @@ export default function Landing() {
   const features = [
     {
       icon: WifiOff,
-      title: 'Offline-First POS & Sync',
-      desc: 'Keep selling when internet drops. Queued sales, stock deductions, and expenses automatically sync once connected.',
+      title: 'Offline-First POS & Receipts',
+      desc: 'Barcode scanning, camera OCR, held carts, receipts, and queued offline sales that auto-sync once internet returns.',
+    },
+    {
+      icon: BarChart3,
+      title: 'Inventory, Reorder & Profit Reports',
+      desc: 'Track stock levels, low-stock alerts, smart reorder lists, daily expenses, and real realized net profit analytics.',
     },
     {
       icon: Store,
       title: 'WhatsApp Online Storefront',
-      desc: 'Give customers a branded public catalog link with instant WhatsApp order checkout and live POS alerts.',
+      desc: 'Publish your own branded catalog (/s/your-shop) with live order alerts, WhatsApp checkout, and order conversion.',
     },
     {
       icon: CreditCard,
-      title: 'Credit Sales & Cashflow',
-      desc: 'Track customer credit balances, partial repayments, due dates, daily expenses, and real realized profit.',
+      title: 'Credit Book & Multi-Channel Sales',
+      desc: 'Record Cash, Airtel Money, TNM Mpamba, Bank Transfer, and customer credit sales with partial repayments and due dates.',
     },
     {
       icon: Users,
-      title: 'Staff HR, Advances & Payroll',
-      desc: 'Manage staff attendance, salary advances, formal warnings, and automated payslip generation.',
+      title: 'Staff HR, Attendance & Payroll',
+      desc: 'Manage employee records, attendance logs, salary advances, formal warnings, and automated payslip generation.',
+    },
+    {
+      icon: Printer,
+      title: 'Stationery & Print Shop Costing',
+      desc: 'Optional module calculating paper, ink, electricity, and labor unit costs with automatic raw stock deduction.',
     },
     {
       icon: GitBranch,
-      title: 'Multi-Branch Control',
-      desc: 'Operate multiple branches under one isolated workspace with inter-branch stock visibility and role access.',
+      title: 'Multi-Branch & AI Product Finder',
+      desc: 'Operate multiple branches under one isolated workspace, map product locations, and search inventory by photo.',
     },
     {
-      icon: BarChart3,
-      title: 'Smart Reorder & AI Finder',
-      desc: 'Automatically identify low-stock items to reorder and search inventory by product photo or name.',
+      icon: Landmark,
+      title: 'MRA Tax Payment Tracker',
+      desc: 'Optional compliance tracker to log monthly MRA remittances (VAT, PAYE, Provisional, WHT) with annual CSV statements.',
+    },
+    {
+      icon: Fingerprint,
+      title: 'Biometric Passkeys & Audit Security',
+      desc: 'Sign in with Fingerprint, Windows Hello, or Face ID, enforce Cashier/Manager/Admin permissions, and log every action.',
     },
   ];
 
@@ -166,17 +184,11 @@ export default function Landing() {
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            {platformLogoUrl ? (
-              <img
-                src={platformLogoUrl}
-                alt="MsikaFlo"
-                className="w-9 h-9 rounded-xl object-contain bg-white p-0.5 shadow-md"
-              />
-            ) : (
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-white shadow-md">
-                M
-              </div>
-            )}
+            <img
+              src={platformLogoUrl || '/pwa-512x512.png'}
+              alt="MsikaFlo"
+              className="w-9 h-9 rounded-xl object-contain bg-white p-0.5 shadow-md"
+            />
             <span className="font-black text-lg tracking-tight text-white">MsikaFlo</span>
           </div>
 
@@ -202,9 +214,12 @@ export default function Landing() {
             </span>
           </h1>
 
-          <p className="text-sm sm:text-lg text-slate-300 max-w-2xl mx-auto leading-relaxed">
-            Inventory, POS checkout, Airtel Money &amp; TNM Mpamba sales tracking, WhatsApp storefront,
-            credit book, and staff payroll — isolated securely for your business with a 14-day free trial.
+          <p className="text-sm sm:text-lg text-slate-300 max-w-3xl mx-auto leading-relaxed">
+            Offline-first POS checkout, barcode &amp; OCR scanning, inventory &amp; smart reorder alerts,
+            stationery costing, Airtel Money, TNM Mpamba &amp; bank sales tracking, expenses &amp; net profit
+            reports, customer credit book, staff HR &amp; payroll, multi-branch control, biometric passkeys,
+            MRA tax tracking, AI product finder, and a WhatsApp online storefront — isolated securely for
+            your business with a 14-day free trial.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">

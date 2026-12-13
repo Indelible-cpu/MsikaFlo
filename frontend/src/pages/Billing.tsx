@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building,
@@ -6,13 +6,17 @@ import {
   CloudUpload,
   Copy,
   CreditCard,
+  Eye,
   HelpCircle,
   Loader2,
   RefreshCw,
   Send,
   ShieldAlert,
   Smartphone,
+  Upload,
+  X,
 } from 'lucide-react';
+import { compressDataUrl } from '../services/mediaService';
 import { toast } from 'sonner';
 import { auth } from '../lib/firebase';
 import {
@@ -44,6 +48,7 @@ interface PaymentRecord {
   provider: string;
   channel?: string;
   gatewayReference?: string;
+  proofImage?: string;
   reviewNote?: string;
   status: string;
   createdAt: number;
@@ -101,6 +106,9 @@ export default function Billing() {
   const [senderPhone, setSenderPhone] = useState('');
   const [referenceId, setReferenceId] = useState('');
   const [notes, setNotes] = useState('');
+  const [proofImage, setProofImage] = useState('');
+  const proofInputRef = useRef<HTMLInputElement>(null);
+  const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
 
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -183,12 +191,14 @@ export default function Billing() {
           senderName: senderName.trim(),
           senderPhone: senderPhone.trim(),
           notes: notes.trim(),
+          ...(proofImage ? { proofImage } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Failed to submit payment proof.');
       setReferenceId('');
       setNotes('');
+      setProofImage('');
       toast.success('Payment reference submitted for verification!', {
         description: `Ref ${data.txRef} queued. Your plan activates once Indelible Technologies confirms receipt.`,
       });
@@ -488,6 +498,61 @@ export default function Billing() {
                 placeholder="Optional payment note (e.g. Paid via Airtel Money or Mo626 at 10:15)"
                 className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white"
               />
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl border border-dashed border-slate-300 bg-white">
+                <div className="flex items-center gap-3">
+                  {proofImage ? (
+                    <img
+                      src={proofImage}
+                      alt="Payment proof"
+                      className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-lg bg-slate-100 text-slate-400 flex items-center justify-center shrink-0">
+                      <Upload size={18} />
+                    </div>
+                  )}
+                  <div className="text-xs">
+                    <div className="font-bold text-slate-800">Upload Payment Proof Screenshot (Optional)</div>
+                    <div className="text-[11px] text-slate-500">Attach Airtel Money, Mpamba, NBS, or Mo626 receipt screenshot for faster approval.</div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    ref={proofInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file || !file.type.startsWith('image/')) return;
+                      const reader = new FileReader();
+                      reader.onload = async () => {
+                        const compressed = await compressDataUrl(String(reader.result || ''), 1000, 0.72);
+                        setProofImage(compressed);
+                      };
+                      reader.readAsDataURL(file);
+                      if (proofInputRef.current) proofInputRef.current.value = '';
+                    }}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => proofInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Upload size={13} /> {proofImage ? 'Change Image' : 'Attach Proof'}
+                  </button>
+                  {proofImage && (
+                    <button
+                      type="button"
+                      onClick={() => setProofImage('')}
+                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      title="Remove screenshot"
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+              </div>
               <button
                 type="submit"
                 disabled={submitBusy}
@@ -539,7 +604,18 @@ export default function Billing() {
                     <td className="p-3 capitalize">{p.packageId} ({p.billingCycle})</td>
                     <td className="p-3 font-bold">MK {Number(p.paidAmountMwk || p.expectedAmountMwk || 0).toLocaleString()}</td>
                     <td className="p-3">{p.channel || p.provider}</td>
-                    <td className="p-3 font-mono text-slate-700">{p.gatewayReference || '-'}</td>
+                    <td className="p-3 font-mono text-slate-700">
+                      <div>{p.gatewayReference || '-'}</div>
+                      {p.proofImage && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewProofUrl(p.proofImage || null)}
+                          className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                        >
+                          <Eye size={11} /> View Screenshot
+                        </button>
+                      )}
+                    </td>
                     <td className="p-3">
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                         p.status === 'VERIFIED'
@@ -606,6 +682,32 @@ export default function Billing() {
           </button>
         </form>
       </div>
+
+      {previewProofUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewProofUrl(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border max-w-lg w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-3.5 border-b flex items-center justify-between bg-slate-50">
+              <span className="font-bold text-xs text-slate-800">Submitted Payment Proof</span>
+              <button
+                type="button"
+                onClick={() => setPreviewProofUrl(null)}
+                className="p-1 rounded-lg hover:bg-slate-200 text-slate-600 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-4 bg-slate-950 flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img src={previewProofUrl} alt="Payment proof" className="max-w-full max-h-[68vh] rounded-lg object-contain" />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

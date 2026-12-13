@@ -6,13 +6,14 @@ import {
   CheckCircle2,
   CreditCard,
   DollarSign,
+  Eye,
   Image as ImageIcon,
   LifeBuoy,
   Package,
-  Shield,
   Trash2,
   Upload,
   User,
+  X,
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -64,6 +65,8 @@ interface OverviewResponse {
     gatewayReference?: string;
     senderName?: string;
     senderPhone?: string;
+    notes?: string;
+    proofImage?: string;
     status: string;
     createdAt: number;
   }>;
@@ -170,6 +173,11 @@ export default function SuperAdminDashboard() {
   const [logoDraft, setLogoDraft] = useState('');
   const [adminNameDraft, setAdminNameDraft] = useState(user?.name || 'Super Admin');
   const [adminPicDraft, setAdminPicDraft] = useState(user?.profilePic || '');
+  const [proofModal, setProofModal] = useState<{
+    businessName: string;
+    records: OverviewResponse['payments'];
+    activeIndex: number;
+  } | null>(null);
   const [accountsForm, setAccountsForm] = useState({
     airtelNumber: '',
     airtelName: 'Indelible Technologies',
@@ -268,6 +276,7 @@ export default function SuperAdminDashboard() {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Payment review failed.');
       toast.success(approve ? 'Manual payment approved and subscription activated.' : 'Payment rejected.');
+      setProofModal(null);
       await fetchOverview();
     } catch (err: any) {
       toast.error(err?.message || 'Action failed.');
@@ -406,25 +415,18 @@ export default function SuperAdminDashboard() {
     );
   });
 
+  const openBusinessProofs = (tenantId: string, businessName: string) => {
+    const records = (data?.payments || []).filter((p) => p.tenantId === tenantId);
+    const pendingIdx = records.findIndex((r) => r.status === 'PENDING_MANUAL');
+    setProofModal({
+      businessName,
+      records,
+      activeIndex: pendingIdx >= 0 ? pendingIdx : 0,
+    });
+  };
+
   return (
     <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-6 pb-24">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <img
-            src={platformLogoUrl || '/pwa-512x512.png'}
-            alt="MsikaFlo"
-            className="w-11 h-11 rounded-2xl object-contain bg-white border border-slate-200 p-1 shadow-xs shrink-0"
-          />
-          <div>
-            <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
-              <Shield className="text-emerald-600" size={20} /> MsikaFlo Super Admin
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500">
-              Platform tenant management, billing oversight, MRR analytics, branding &amp; profile.
-            </p>
-          </div>
-        </div>
-      </div>
 
       {data && (
         <>
@@ -535,7 +537,10 @@ export default function SuperAdminDashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredTenants.map((t) => (
+                    {filteredTenants.map((t) => {
+                      const tenantPayments = (data?.payments || []).filter((p) => p.tenantId === t.id);
+                      const pendingCountForTenant = tenantPayments.filter((p) => p.status === 'PENDING_MANUAL').length;
+                      return (
                       <tr key={t.id} className="hover:bg-slate-50">
                         <td className="p-3">
                           <div className="font-bold text-slate-900">{t.businessName}</div>
@@ -568,6 +573,23 @@ export default function SuperAdminDashboard() {
                           <div className="flex flex-wrap gap-1.5">
                             <button
                               type="button"
+                              onClick={() => openBusinessProofs(t.id, t.businessName)}
+                              className={`px-2.5 py-1 rounded-lg font-bold inline-flex items-center gap-1 cursor-pointer ${
+                                pendingCountForTenant > 0
+                                  ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700'
+                              }`}
+                            >
+                              <Eye size={12} />
+                              <span>View Payment Proof</span>
+                              {pendingCountForTenant > 0 && (
+                                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-600 text-white text-[9px]">
+                                  {pendingCountForTenant}
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
                               disabled={busyKey === t.id}
                               onClick={() => mutateTenant(t.id, { subscriptionStatus: 'active', extendDays: 30 })}
                               className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold cursor-pointer"
@@ -596,7 +618,8 @@ export default function SuperAdminDashboard() {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -647,26 +670,41 @@ export default function SuperAdminDashboard() {
                           </span>
                         </td>
                         <td className="p-3">
-                          {p.status === 'PENDING_MANUAL' && (
-                            <div className="flex gap-1.5">
-                              <button
-                                type="button"
-                                disabled={busyKey === p.txRef}
-                                onClick={() => reviewPayment(p.txRef, true)}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold flex items-center gap-1 cursor-pointer"
-                              >
-                                <CheckCircle2 size={12} /> Approve
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyKey === p.txRef}
-                                onClick={() => reviewPayment(p.txRef, false)}
-                                className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 font-bold flex items-center gap-1 cursor-pointer"
-                              >
-                                <XCircle size={12} /> Reject
-                              </button>
-                            </div>
-                          )}
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setProofModal({
+                                  businessName: p.businessName,
+                                  records: [p],
+                                  activeIndex: 0,
+                                })
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye size={12} /> View Proof
+                            </button>
+                            {p.status === 'PENDING_MANUAL' && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busyKey === p.txRef}
+                                  onClick={() => reviewPayment(p.txRef, true)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <CheckCircle2 size={12} /> Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyKey === p.txRef}
+                                  onClick={() => reviewPayment(p.txRef, false)}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 font-bold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <XCircle size={12} /> Reject
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1026,6 +1064,149 @@ export default function SuperAdminDashboard() {
           <span className="text-xs font-semibold tracking-wide text-slate-400">
             Loading dashboard...
           </span>
+        </div>
+      )}
+
+      {/* Payment Proof Viewer Modal */}
+      {proofModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setProofModal(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div>
+                <h3 className="font-black text-sm text-slate-900">
+                  Payment Proof — {proofModal.businessName}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {proofModal.records.length === 0
+                    ? 'No payment submissions yet'
+                    : `${proofModal.records.length} payment submission(s)`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProofModal(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {proofModal.records.length === 0 ? (
+              <div className="p-10 text-center text-xs text-slate-500 space-y-1">
+                <CreditCard size={28} className="mx-auto text-slate-300 mb-2" />
+                <p className="font-bold text-slate-700">No payment proof uploaded yet</p>
+                <p>When this business pays and submits a reference or receipt on Plan &amp; Billing, it will appear here.</p>
+              </div>
+            ) : (() => {
+              const current = proofModal.records[proofModal.activeIndex] || proofModal.records[0];
+              return (
+                <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+                  {proofModal.records.length > 1 && (
+                    <div className="flex flex-wrap gap-1.5 pb-2 border-b border-slate-100">
+                      {proofModal.records.map((rec, idx) => (
+                        <button
+                          key={rec.txRef}
+                          type="button"
+                          onClick={() => setProofModal((m) => (m ? { ...m, activeIndex: idx } : null))}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                            idx === proofModal.activeIndex
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          {rec.channel || rec.provider} &bull; {new Date(rec.createdAt).toLocaleDateString()}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                    <div>
+                      <div className="text-[10px] font-bold uppercase text-slate-400">Reference ID</div>
+                      <div className="font-mono font-bold text-slate-900 break-all">{current.gatewayReference || current.txRef}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-bold uppercase text-slate-400">Channel</div>
+                      <div className="font-bold text-slate-800">{current.channel || current.provider}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-bold uppercase text-slate-400">Amount &amp; Plan</div>
+                      <div className="font-bold text-slate-900">
+                        MK {Number(current.paidAmountMwk || current.expectedAmountMwk || 0).toLocaleString()} ({current.packageId})
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-bold uppercase text-slate-400">Sender</div>
+                      <div className="text-slate-700">{[current.senderName, current.senderPhone].filter(Boolean).join(' • ') || '-'}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-bold uppercase text-slate-400">Submitted</div>
+                      <div className="text-slate-700">{new Date(current.createdAt).toLocaleString()}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-bold uppercase text-slate-400">Status</div>
+                      <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        current.status === 'VERIFIED'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : current.status === 'PENDING_MANUAL' || current.status === 'PENDING'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-rose-100 text-rose-800'
+                      }`}>
+                        {current.status}
+                      </span>
+                    </div>
+                    {current.notes && (
+                      <div className="col-span-2 sm:col-span-3 pt-1 border-t border-slate-200">
+                        <span className="text-[10px] font-bold uppercase text-slate-400 mr-1.5">Notes:</span>
+                        <span className="text-slate-700">{current.notes}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {current.proofImage ? (
+                    <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-950 flex items-center justify-center p-2">
+                      <img
+                        src={current.proofImage}
+                        alt="Uploaded payment proof"
+                        className="max-w-full max-h-[45vh] object-contain rounded-lg"
+                      />
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-500">
+                      No image screenshot attached for this submission (reference ID only).
+                    </div>
+                  )}
+
+                  {current.status === 'PENDING_MANUAL' && (
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        disabled={busyKey === current.txRef}
+                        onClick={() => reviewPayment(current.txRef, false)}
+                        className="px-4 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <XCircle size={14} /> Reject Payment
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyKey === current.txRef}
+                        onClick={() => reviewPayment(current.txRef, true)}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <CheckCircle2 size={14} /> Approve &amp; Activate
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
         </div>
       )}
     </div>

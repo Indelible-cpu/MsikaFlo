@@ -992,9 +992,6 @@ export default function Layout() {
               <div className="flex items-center gap-2">
                 <h2 className="text-xl font-bold text-center leading-tight">MsikaFlo</h2>
               </div>
-              <span className="mt-1 text-[10px] uppercase tracking-wider font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-400/30 px-2.5 py-0.5 rounded-full">
-                Super Admin
-              </span>
             </>
           ) : (
             <>
@@ -1077,7 +1074,7 @@ export default function Layout() {
             </>
           )}
 
-          {hasFeature('storefrontEnabled') && (
+          {hasFeature('storefrontEnabled') && !isPlatformAdminOnly && (
             <>
               <Link to="/online-orders" className={navLinkClass('/online-orders')}>
                 <ShoppingBag size={20} /> 

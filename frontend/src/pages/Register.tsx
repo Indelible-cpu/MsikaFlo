@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Building2, CheckCircle2, Loader2, ShieldCheck, Store } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Loader2, ShieldCheck, Store } from 'lucide-react';
 import { toast } from 'sonner';
 import { SAAS_API_URL } from '../lib/tenantContext';
 import { usePlatformLogo } from '../lib/platformBranding';
@@ -110,17 +110,11 @@ export default function Register() {
             <ArrowLeft size={14} /> Back to Overview
           </Link>
           <div className="flex items-center gap-3">
-            {platformLogoUrl ? (
-              <img
-                src={platformLogoUrl}
-                alt="MsikaFlo"
-                className="w-11 h-11 rounded-2xl object-contain bg-white p-1 shadow-sm"
-              />
-            ) : (
-              <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center">
-                <Building2 size={24} />
-              </div>
-            )}
+            <img
+              src={platformLogoUrl || '/pwa-512x512.png'}
+              alt="MsikaFlo"
+              className="w-11 h-11 rounded-2xl object-contain bg-white p-1 shadow-sm"
+            />
             <div>
               <h1 className="text-xl sm:text-2xl font-black tracking-tight">Register Your Business</h1>
               <p className="text-xs sm:text-sm text-blue-100">Launch your isolated MsikaFlo workspace with a 14-day free trial.</p>
