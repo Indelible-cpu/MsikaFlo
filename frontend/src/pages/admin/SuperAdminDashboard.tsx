@@ -7,7 +7,6 @@ import {
   CreditCard,
   DollarSign,
   LifeBuoy,
-  Loader2,
   Package,
   RefreshCw,
   Shield,
@@ -725,8 +724,14 @@ export default function SuperAdminDashboard() {
       )}
 
       {!data && loading && (
-        <div className="flex items-center justify-center py-20 text-slate-500 gap-2 text-sm">
-          <Loader2 size={20} className="animate-spin" /> Loading platform telemetry...
+        <div className="flex flex-col items-center justify-center py-24 gap-4">
+          <div className="relative w-12 h-12">
+            <div className="absolute inset-0 rounded-full border-4 border-slate-200 dark:border-slate-800" />
+            <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-blue-600 border-r-emerald-500 animate-spin" />
+          </div>
+          <span className="text-xs font-semibold tracking-wide text-slate-400">
+            Loading dashboard...
+          </span>
         </div>
       )}
     </div>
