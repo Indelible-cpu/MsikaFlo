@@ -43,6 +43,7 @@ export default function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
   const tenantCtx = getTenantContext();
+  const isPlatformAdminOnly = IS_SAAS_ENABLED && !!user?.isSuperAdmin && !tenantCtx?.tenantId;
   const subBanner = getSubscriptionBannerState();
   const storefrontPath = IS_SAAS_ENABLED && tenantCtx?.slug ? `/s/${tenantCtx.slug}` : '/store';
 
@@ -271,6 +272,8 @@ export default function Layout() {
   }, []);
 
   useEffect(() => {
+    if (IS_SAAS_ENABLED && !tenantCtx?.tenantId) return;
+
     // Critical data — loads on mount
     loadSettings();
     loadProducts();
@@ -294,7 +297,7 @@ export default function Layout() {
     return () => {
       timers.forEach((t) => clearTimeout(t));
     };
-  }, [user?.id, user?.role]);
+  }, [user?.id, user?.role, tenantCtx?.tenantId]);
 
   // System Lock Logic
   useEffect(() => {
@@ -1036,13 +1039,17 @@ export default function Layout() {
           onKeyDown={handleNavKeyDown}
           className="flex-1 overflow-y-auto p-4 space-y-1.5 custom-scrollbar"
         >
-          <Link to="/" className={navLinkClass('/', true)}>
-            <LayoutDashboard size={20} /> <span>Dashboard</span>
-          </Link>
-          
-          <Link to="/pos" className={navLinkClass('/pos', true)}>
-            <ShoppingCart size={20} /> <span>POS</span>
-          </Link>
+          {!isPlatformAdminOnly && (
+            <>
+              <Link to="/" className={navLinkClass('/', true)}>
+                <LayoutDashboard size={20} /> <span>Dashboard</span>
+              </Link>
+              
+              <Link to="/pos" className={navLinkClass('/pos', true)}>
+                <ShoppingCart size={20} /> <span>POS</span>
+              </Link>
+            </>
+          )}
 
           {hasFeature('storefrontEnabled') && (
             <>
@@ -1072,50 +1079,54 @@ export default function Layout() {
             </>
           )}
 
-          <Link to="/product-finder" className={navLinkClass('/product-finder', true)}>
-            <Search size={20} /> <span>Find Product</span>
-          </Link>
-          
-          <Link to="/sales" className={navLinkClass('/sales')}>
-            <ClipboardList size={20} /> <span>Sales</span>
-          </Link>
-          
-          <Link to="/expenses" className={navLinkClass('/expenses')}>
-            <Receipt size={20} /> <span>Expenses</span>
-          </Link>
-
-          {isAdmin && (
+          {!isPlatformAdminOnly && (
             <>
-              <Link to="/inventory" className={navLinkClass('/inventory', true)}>
-                <Package size={20} /> <span>Inventory</span>
+              <Link to="/product-finder" className={navLinkClass('/product-finder', true)}>
+                <Search size={20} /> <span>Find Product</span>
               </Link>
-              {hasFeature('creditsEnabled') && (
-                <Link to="/credits" className={navLinkClass('/credits')}>
-                  <CreditCard size={20} /> <span>Credit Sales</span>
+              
+              <Link to="/sales" className={navLinkClass('/sales')}>
+                <ClipboardList size={20} /> <span>Sales</span>
+              </Link>
+              
+              <Link to="/expenses" className={navLinkClass('/expenses')}>
+                <Receipt size={20} /> <span>Expenses</span>
+              </Link>
+
+              {isAdmin && (
+                <>
+                  <Link to="/inventory" className={navLinkClass('/inventory', true)}>
+                    <Package size={20} /> <span>Inventory</span>
+                  </Link>
+                  {hasFeature('creditsEnabled') && (
+                    <Link to="/credits" className={navLinkClass('/credits')}>
+                      <CreditCard size={20} /> <span>Credit Sales</span>
+                    </Link>
+                  )}
+                  <Link to="/employees" className={navLinkClass('/employees')}>
+                    <Users size={20} /> <span>Employees & HR</span>
+                  </Link>
+                  <Link to="/reports" className={navLinkClass('/reports')}>
+                    <BarChart3 size={20} /> <span>Reports</span>
+                  </Link>
+                  <Link to="/order" className={navLinkClass('/order')}>
+                    <TrendingUp size={20} /> <span>Smart Order List</span>
+                  </Link>
+                  <Link to="/branches" className={navLinkClass('/branches')}>
+                    <GitBranch size={20} /> <span>Branches</span>
+                  </Link>
+                </>
+              )}
+
+              {IS_SAAS_ENABLED && isAdmin && (
+                <Link to="/billing" className={navLinkClass('/billing')}>
+                  <Sparkles size={20} className="text-amber-300" /> <span>Plan &amp; Billing</span>
                 </Link>
               )}
-              <Link to="/employees" className={navLinkClass('/employees')}>
-                <Users size={20} /> <span>Employees & HR</span>
-              </Link>
-              <Link to="/reports" className={navLinkClass('/reports')}>
-                <BarChart3 size={20} /> <span>Reports</span>
-              </Link>
-              <Link to="/order" className={navLinkClass('/order')}>
-                <TrendingUp size={20} /> <span>Smart Order List</span>
-              </Link>
-              <Link to="/branches" className={navLinkClass('/branches')}>
-                <GitBranch size={20} /> <span>Branches</span>
-              </Link>
             </>
           )}
 
-          {IS_SAAS_ENABLED && isAdmin && (
-            <Link to="/billing" className={navLinkClass('/billing')}>
-              <Sparkles size={20} className="text-amber-300" /> <span>Plan &amp; Billing</span>
-            </Link>
-          )}
-
-          {IS_SAAS_ENABLED && tenantCtx?.isSuperAdmin && (
+          {IS_SAAS_ENABLED && (tenantCtx?.isSuperAdmin || user?.isSuperAdmin) && (
             <Link to="/admin" className={navLinkClass('/admin')}>
               <Shield size={20} className="text-emerald-300" /> <span>Super Admin</span>
             </Link>
@@ -1125,9 +1136,13 @@ export default function Layout() {
         {/* User Profile & Footer Actions */}
         <div className="p-4 border-t border-blue-700/50 bg-blue-900/30 pb-safe md:pb-4 mt-auto">
           <div className="flex items-center justify-between mb-3 gap-2">
-            <Link to="/settings" className="flex items-center gap-3 p-2.5 rounded-lg hover:bg-blue-800 text-blue-100 transition font-medium flex-1">
-              <SettingsIcon size={20} /> <span>Settings</span>
-            </Link>
+            {!isPlatformAdminOnly ? (
+              <Link to="/settings" className="flex items-center gap-3 p-2.5 rounded-lg hover:bg-blue-800 text-blue-100 transition font-medium flex-1">
+                <SettingsIcon size={20} /> <span>Settings</span>
+              </Link>
+            ) : (
+              <div className="text-xs font-bold text-emerald-300 px-2">Platform Admin Mode</div>
+            )}
             <button
               onClick={toggleTheme}
               className="p-2.5 text-blue-200 hover:text-white hover:bg-blue-800 rounded-lg transition shrink-0 flex items-center justify-center"

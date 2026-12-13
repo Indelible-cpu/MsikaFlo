@@ -264,6 +264,7 @@ export default function Register() {
               <label className="block text-xs font-bold text-slate-700 mb-1">Password (min 8 chars) *</label>
               <input
                 type="password"
+                autoComplete="new-password"
                 required
                 minLength={8}
                 value={password}
@@ -275,6 +276,7 @@ export default function Register() {
               <label className="block text-xs font-bold text-slate-700 mb-1">Confirm Password *</label>
               <input
                 type="password"
+                autoComplete="new-password"
                 required
                 minLength={8}
                 value={confirmPassword}
