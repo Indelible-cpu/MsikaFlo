@@ -3,12 +3,14 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Building2, CheckCircle2, Loader2, ShieldCheck, Store } from 'lucide-react';
 import { toast } from 'sonner';
 import { SAAS_API_URL } from '../lib/tenantContext';
+import { usePlatformLogo } from '../lib/platformBranding';
 import { useAuthStore } from '../store/authStore';
 
 export default function Register() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { completeRegistrationLogin, refreshOfflineCachePassword } = useAuthStore();
+  const platformLogoUrl = usePlatformLogo();
 
   const initialPkg = (['basic', 'professional', 'enterprise'].includes(searchParams.get('package') || '')
     ? searchParams.get('package')
@@ -108,9 +110,17 @@ export default function Register() {
             <ArrowLeft size={14} /> Back to Overview
           </Link>
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center">
-              <Building2 size={24} />
-            </div>
+            {platformLogoUrl ? (
+              <img
+                src={platformLogoUrl}
+                alt="MsikaFlo"
+                className="w-11 h-11 rounded-2xl object-contain bg-white p-1 shadow-sm"
+              />
+            ) : (
+              <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center">
+                <Building2 size={24} />
+              </div>
+            )}
             <div>
               <h1 className="text-xl sm:text-2xl font-black tracking-tight">Register Your Business</h1>
               <p className="text-xs sm:text-sm text-blue-100">Launch your isolated MsikaFlo workspace with a 14-day free trial.</p>
@@ -193,11 +203,14 @@ export default function Register() {
                 className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm bg-white focus:ring-2 focus:ring-blue-600 outline-none"
               >
                 <option value="Retail & General">Retail &amp; General Shop</option>
+                <option value="Accessories">Accessories</option>
+                <option value="Electronics">Electronics</option>
                 <option value="Stationery & Printing">Stationery &amp; Printing</option>
-                <option value="Electronics & Phones">Electronics &amp; Phones</option>
+                <option value="Phones & Tech Repairs">Phones &amp; Tech Repairs</option>
                 <option value="Hardware & Auto">Hardware &amp; Auto Spares</option>
                 <option value="Pharmacy & Agrovet">Pharmacy &amp; Agrovet</option>
                 <option value="Boutique & Cosmetics">Boutique &amp; Cosmetics</option>
+                <option value="Other">Other Business</option>
               </select>
             </div>
           </div>

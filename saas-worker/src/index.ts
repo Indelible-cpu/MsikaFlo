@@ -340,10 +340,24 @@ export default {
         });
       }
 
-      // ── 2. Public Packages ──────────────────────────────────────────────────
+      // ── 2. Public Packages & Platform Branding ──────────────────────────────
+      if (url.pathname === '/v1/platform/branding' && request.method === 'GET') {
+        const brandingDoc = await fsGetDoc<{ logoUrl?: string; updatedAt?: number }>(env, 'platformConfig/branding').catch(() => null);
+        return jsonResponse(request, env, {
+          logoUrl: String(brandingDoc?.logoUrl || ''),
+          updatedAt: Number(brandingDoc?.updatedAt || 0),
+        });
+      }
+
       if (url.pathname === '/v1/packages' && request.method === 'GET') {
-        const packages = await getAllPackages(env);
-        return jsonResponse(request, env, { packages: packages.filter((p) => p.isActive) });
+        const [packages, brandingDoc] = await Promise.all([
+          getAllPackages(env),
+          fsGetDoc<{ logoUrl?: string }>(env, 'platformConfig/branding').catch(() => null),
+        ]);
+        return jsonResponse(request, env, {
+          packages: packages.filter((p) => p.isActive),
+          platformLogoUrl: String(brandingDoc?.logoUrl || ''),
+        });
       }
 
       // ── 3. Public Storefront Resolution (Hides costPrice!) ──────────────────
@@ -1048,13 +1062,15 @@ export default {
         }
 
         if (url.pathname === '/v1/admin/overview' && request.method === 'GET') {
-          const [tenants, payments, provLogs, tickets, packages, accountsDoc] = await Promise.all([
+          const [tenants, payments, provLogs, tickets, packages, accountsDoc, brandingDoc, profileDoc] = await Promise.all([
             fsListCollection<TenantRecord>(env, 'tenants', 500),
             fsListCollection<any>(env, 'payments', 500),
             fsListCollection<any>(env, 'provisioningLogs', 100),
             fsListCollection<any>(env, 'supportTickets', 200),
             getAllPackages(env),
             fsGetDoc<Record<string, any>>(env, 'platformConfig/billingAccounts').catch(() => null),
+            fsGetDoc<{ logoUrl?: string; updatedAt?: number }>(env, 'platformConfig/branding').catch(() => null),
+            fsGetDoc<{ name?: string; profilePic?: string; updatedAt?: number }>(env, `platformConfig/adminProfile_${caller.uid}`).catch(() => null),
           ]);
 
           const pkgMap = new Map(packages.map((p) => [p.id, p]));
@@ -1091,6 +1107,16 @@ export default {
             supportTickets: tickets.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 100),
             packages,
             billingAccounts: buildBillingAccountsList(env, accountsDoc),
+            branding: {
+              logoUrl: String(brandingDoc?.logoUrl || ''),
+              updatedAt: Number(brandingDoc?.updatedAt || 0),
+            },
+            adminProfile: {
+              uid: caller.uid,
+              email: caller.email,
+              name: String(profileDoc?.name || caller.email.split('@')[0] || 'Super Admin'),
+              profilePic: String(profileDoc?.profilePic || ''),
+            },
             billingAccountsConfig: accountsDoc || {
               airtelNumber: env.AIRTEL_MONEY_NUMBER || '',
               airtelName: env.AIRTEL_MONEY_NAME || 'Indelible Technologies',
@@ -1193,6 +1219,55 @@ export default {
             updatedAt: Date.now(),
           }, false);
           return jsonResponse(request, env, { ok: true });
+        }
+
+        if (url.pathname === '/v1/admin/branding' && request.method === 'PUT') {
+          const input = await readJsonBody<{ logoUrl?: string }>(request);
+          const logoUrl = String(input.logoUrl || '').trim();
+          if (logoUrl) {
+            const isValidUrl = logoUrl.startsWith('data:image/') || logoUrl.startsWith('https://');
+            if (!isValidUrl) {
+              return jsonResponse(request, env, { error: 'Logo must be a valid image upload or HTTPS URL.' }, 400);
+            }
+            if (logoUrl.length > 480000) {
+              return jsonResponse(request, env, { error: 'Logo payload too large. Please use a smaller image.' }, 400);
+            }
+          }
+          const updatedAt = Date.now();
+          await fsSetDoc(env, 'platformConfig/branding', {
+            logoUrl,
+            updatedBy: caller.email,
+            updatedAt,
+          }, false);
+          await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: 'ADMIN_BRANDING_UPDATE',
+            hasLogo: !!logoUrl,
+            timestamp: updatedAt,
+          }, false);
+          return jsonResponse(request, env, { ok: true, logoUrl, updatedAt });
+        }
+
+        if (url.pathname === '/v1/admin/profile' && request.method === 'PUT') {
+          const input = await readJsonBody<{ name?: string; profilePic?: string }>(request);
+          const existing = await fsGetDoc<{ name?: string; profilePic?: string }>(env, `platformConfig/adminProfile_${caller.uid}`).catch(() => null);
+          const nextName = input.name !== undefined ? String(input.name).trim() : (existing?.name || caller.email.split('@')[0] || 'Super Admin');
+          const nextPic = input.profilePic !== undefined ? String(input.profilePic).trim() : (existing?.profilePic || '');
+          if (nextPic && !nextPic.startsWith('data:image/') && !nextPic.startsWith('https://')) {
+            return jsonResponse(request, env, { error: 'Profile photo must be a valid image.' }, 400);
+          }
+          if (nextPic.length > 450000) {
+            return jsonResponse(request, env, { error: 'Profile photo too large.' }, 400);
+          }
+          const updatedAt = Date.now();
+          await fsSetDoc(env, `platformConfig/adminProfile_${caller.uid}`, {
+            uid: caller.uid,
+            email: caller.email,
+            name: nextName || 'Super Admin',
+            profilePic: nextPic,
+            updatedAt,
+          }, false);
+          return jsonResponse(request, env, { ok: true, name: nextName || 'Super Admin', profilePic: nextPic });
         }
 
         if (url.pathname.match(/^\/v1\/admin\/packages\/(basic|professional|enterprise)$/) && request.method === 'PUT') {

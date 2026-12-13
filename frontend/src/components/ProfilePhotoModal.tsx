@@ -2,7 +2,8 @@ import { useState, useRef, useEffect } from 'react';
 import { X, Camera, Upload, Trash2, Loader2, User, GitBranch, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../store/authStore';
-import { uploadTenantMedia } from '../services/mediaService';
+import { compressDataUrl, uploadTenantMedia } from '../services/mediaService';
+import { IS_SAAS_ENABLED } from '../lib/tenantContext';
 import MediaImage from './MediaImage';
 import CameraCaptureModal from './CameraCaptureModal';
 
@@ -49,7 +50,10 @@ export default function ProfilePhotoModal({ isOpen, onClose }: ProfilePhotoModal
     setIsUploading(true);
     setPreviewUrl(imageDataUrl);
     try {
-      const mediaRef = await uploadTenantMedia(imageDataUrl, 'profiles', `profile_${user.id}`, 320);
+      const isStandaloneSuperAdmin = IS_SAAS_ENABLED && user.isSuperAdmin && !user.tenantId;
+      const mediaRef = isStandaloneSuperAdmin
+        ? await compressDataUrl(imageDataUrl, 320, 0.72)
+        : await uploadTenantMedia(imageDataUrl, 'profiles', `profile_${user.id}`, 320);
       await updateProfile(user.name, mediaRef);
       setPreviewUrl(mediaRef);
       toast.success('Profile photo captured & updated!', { description: 'Synced across all your devices.' });
@@ -79,7 +83,10 @@ export default function ProfilePhotoModal({ isOpen, onClose }: ProfilePhotoModal
     try {
       const rawDataUrl = await fileToDataUrl(file);
       setPreviewUrl(rawDataUrl);
-      const mediaRef = await uploadTenantMedia(rawDataUrl, 'profiles', `profile_${user.id}`, 320);
+      const isStandaloneSuperAdmin = IS_SAAS_ENABLED && user.isSuperAdmin && !user.tenantId;
+      const mediaRef = isStandaloneSuperAdmin
+        ? await compressDataUrl(rawDataUrl, 320, 0.72)
+        : await uploadTenantMedia(rawDataUrl, 'profiles', `profile_${user.id}`, 320);
       await updateProfile(user.name, mediaRef);
       setPreviewUrl(mediaRef);
       toast.success('Profile picture updated!', { description: 'Your new photo is now active and synced.' });

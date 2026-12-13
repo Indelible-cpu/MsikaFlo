@@ -9,8 +9,10 @@ import { APP_VERSION } from '../utils/version';
 import { Fingerprint } from 'lucide-react';
 import { authenticateWithPasskey, passkeysAvailable, getDeviceBiometricInfo } from '../utils/passkeys';
 import { IS_SAAS_ENABLED } from '../lib/tenantContext';
+import { usePlatformLogo } from '../lib/platformBranding';
 
 export default function Login() {
+  const platformLogoUrl = usePlatformLogo();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -183,7 +185,7 @@ export default function Login() {
             <div className="w-20 h-20 sm:w-[88px] sm:h-[88px] rounded-full p-[2.5px] bg-gradient-to-tr from-cyan-400 via-blue-400 to-white shadow-[0_0_26px_rgba(56,189,248,0.5)] flex items-center justify-center relative">
               <div className="w-full h-full rounded-full overflow-hidden bg-white flex items-center justify-center p-1 shadow-inner">
                 <img 
-                  src="/pwa-512x512.png" 
+                  src={platformLogoUrl || '/pwa-512x512.png'} 
                   alt="MsikaFlo" 
                   className="w-full h-full object-contain" 
                 />

@@ -10,10 +10,10 @@ import {
   CreditCard,
   GitBranch,
   ArrowRight,
-  Sparkles,
   Smartphone,
 } from 'lucide-react';
 import { SAAS_API_URL } from '../lib/tenantContext';
+import { setCachedPlatformLogo, usePlatformLogo } from '../lib/platformBranding';
 
 interface PackageItem {
   id: 'basic' | 'professional' | 'enterprise';
@@ -110,6 +110,7 @@ const FALLBACK_PACKAGES: PackageItem[] = [
 export default function Landing() {
   const [packages, setPackages] = useState<PackageItem[]>(FALLBACK_PACKAGES);
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
+  const platformLogoUrl = usePlatformLogo();
 
   useEffect(() => {
     if (!SAAS_API_URL) return;
@@ -118,6 +119,9 @@ export default function Landing() {
       .then((data) => {
         if (data && Array.isArray(data.packages) && data.packages.length > 0) {
           setPackages(data.packages);
+        }
+        if (data && typeof data.platformLogoUrl === 'string') {
+          setCachedPlatformLogo(data.platformLogoUrl);
         }
       })
       .catch(() => {});
@@ -162,30 +166,26 @@ export default function Landing() {
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-white shadow-md">
-              M
-            </div>
-            <div>
-              <span className="font-black text-lg tracking-tight text-white">MsikaFlo</span>
-              <span className="hidden sm:inline-block ml-2 text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/30 font-bold">
-                Indelible Technologies
-              </span>
-            </div>
+            {platformLogoUrl ? (
+              <img
+                src={platformLogoUrl}
+                alt="MsikaFlo"
+                className="w-9 h-9 rounded-xl object-contain bg-white p-0.5 shadow-md"
+              />
+            ) : (
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-white shadow-md">
+                M
+              </div>
+            )}
+            <span className="font-black text-lg tracking-tight text-white">MsikaFlo</span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center">
             <Link
               to="/login"
-              className="px-4 py-2 text-xs sm:text-sm font-bold text-slate-200 hover:text-white transition"
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-bold shadow-lg shadow-blue-600/25 transition"
             >
               Sign In
-            </Link>
-            <Link
-              to="/register"
-              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-bold shadow-lg shadow-blue-600/25 transition flex items-center gap-1.5"
-            >
-              <span>Start Free Trial</span>
-              <ArrowRight size={15} />
             </Link>
           </div>
         </div>
@@ -195,10 +195,6 @@ export default function Landing() {
       <section className="relative overflow-hidden py-16 sm:py-24 px-4 sm:px-6">
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(37,99,235,0.22),_transparent_55%)] pointer-events-none" />
         <div className="max-w-5xl mx-auto text-center space-y-6 relative z-10">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
-            <Sparkles size={14} /> Built for Malawi Retail, Stationery, Pharmacies &amp; Tech Shops
-          </div>
-
           <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight text-white leading-tight">
             Run Your Entire Business From One{' '}
             <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400">
@@ -369,7 +365,7 @@ export default function Landing() {
           <span>&bull;</span>
           <Link to="/login" className="hover:text-white transition">Sign In</Link>
         </div>
-        <p>&copy; 2026 Indelible Technologies &bull; MsikaFlo SaaS Platform</p>
+        <p>&copy; 2026 MsikaFlo. All rights reserved. Powered by Indelible Technologies</p>
       </footer>
     </div>
   );

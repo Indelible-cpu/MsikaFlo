@@ -5,6 +5,7 @@ import { query, where, onSnapshot } from 'firebase/firestore';
 import { tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
 import { hasFeature, getSubscriptionBannerState } from '../lib/entitlements';
+import { usePlatformLogo } from '../lib/platformBranding';
 import MediaImage from './MediaImage';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -46,6 +47,7 @@ export default function Layout() {
   const isPlatformAdminOnly = IS_SAAS_ENABLED && !!user?.isSuperAdmin && !tenantCtx?.tenantId;
   const subBanner = getSubscriptionBannerState();
   const storefrontPath = IS_SAAS_ENABLED && tenantCtx?.slug ? `/s/${tenantCtx.slug}` : '/store';
+  const platformLogoUrl = usePlatformLogo();
 
   // Listen to pending online orders count in real time
   useEffect(() => {
@@ -721,49 +723,51 @@ export default function Layout() {
           </div>
         </div>
         <div className="flex items-center gap-3">
-           {/* Sync Status Badge & Action */}
-           <button
-             onClick={() => syncAll(true)}
-             disabled={isSyncing}
-             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold backdrop-blur-sm transition active:scale-95 cursor-pointer ${
-               pendingCount > 0
-                 ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40 hover:bg-amber-500/35 animate-pulse'
-                 : isOnline
-                   ? 'bg-black/20 text-green-200 border border-green-400/30'
-                   : 'bg-red-500/25 text-red-200 border border-red-400/40'
-             }`}
-             title={pendingCount > 0 ? `${pendingCount} offline record(s) pending. Tap to sync now.` : (isOnline ? 'All synced to cloud. Tap to force sync.' : 'Offline mode')}
-           >
-             {isSyncing ? (
-               <>
-                 <CloudUpload size={14} className="animate-spin text-amber-300 shrink-0" />
-                 <span className="text-amber-100 text-[11px] font-bold">Syncing...</span>
-               </>
-             ) : pendingCount > 0 ? (
-               <>
-                 <CloudUpload size={14} className="text-amber-300 shrink-0" />
-                 <span className="text-amber-100 text-[11px] font-bold">{pendingCount} Pending</span>
-               </>
-             ) : isOnline ? (
-               <>
-                 <Cloud size={14} className="text-green-300 shrink-0" />
-                 <span className="text-green-50 text-[11px]">Synced</span>
-               </>
-             ) : (
-               <>
-                 <CloudOff size={14} className="text-red-300 shrink-0" />
-                 <span className="text-red-100 text-[11px]">Offline</span>
-               </>
-             )}
-           </button>
+           {/* Sync Status Badge & Action (hidden on standalone Super Admin) */}
+           {!isPlatformAdminOnly && (
+             <>
+               <button
+                 onClick={() => syncAll(true)}
+                 disabled={isSyncing}
+                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold backdrop-blur-sm transition active:scale-95 cursor-pointer ${
+                   pendingCount > 0
+                     ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40 hover:bg-amber-500/35 animate-pulse'
+                     : isOnline
+                       ? 'bg-black/20 text-green-200 border border-green-400/30'
+                       : 'bg-red-500/25 text-red-200 border border-red-400/40'
+                 }`}
+                 title={pendingCount > 0 ? `${pendingCount} offline record(s) pending. Tap to sync now.` : (isOnline ? 'All synced to cloud. Tap to force sync.' : 'Offline mode')}
+               >
+                 {isSyncing ? (
+                   <>
+                     <CloudUpload size={14} className="animate-spin text-amber-300 shrink-0" />
+                     <span className="text-amber-100 text-[11px] font-bold">Syncing...</span>
+                   </>
+                 ) : pendingCount > 0 ? (
+                   <>
+                     <CloudUpload size={14} className="text-amber-300 shrink-0" />
+                     <span className="text-amber-100 text-[11px] font-bold">{pendingCount} Pending</span>
+                   </>
+                 ) : isOnline ? (
+                   <>
+                     <Cloud size={14} className="text-green-300 shrink-0" />
+                     <span className="text-green-50 text-[11px]">Synced</span>
+                   </>
+                 ) : (
+                   <>
+                     <CloudOff size={14} className="text-red-300 shrink-0" />
+                     <span className="text-red-100 text-[11px]">Offline</span>
+                   </>
+                 )}
+               </button>
 
-           <div className="relative" ref={mobileNotifRef}>
-             <button onClick={() => setShowNotifications(!showNotifications)} className="relative cursor-pointer p-1">
-               <Bell size={24} />
-               {notificationCount > 0 && (
-                 <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-bold w-[18px] h-[18px] rounded-full flex items-center justify-center border-2 border-[#004bb4]">{notificationCount}</span>
-               )}
-             </button>
+               <div className="relative" ref={mobileNotifRef}>
+                 <button onClick={() => setShowNotifications(!showNotifications)} className="relative cursor-pointer p-1">
+                   <Bell size={24} />
+                   {notificationCount > 0 && (
+                     <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-bold w-[18px] h-[18px] rounded-full flex items-center justify-center border-2 border-[#004bb4]">{notificationCount}</span>
+                   )}
+                 </button>
              {showNotifications && (
                <div className="absolute top-10 -right-12 sm:right-0 w-[90vw] max-w-[288px] sm:max-w-none sm:w-72 bg-white text-black shadow-xl rounded-lg border p-2 z-[100] text-sm max-h-80 overflow-y-auto">
                  <h3 className="font-bold border-b pb-2 mb-2 px-2">Notifications</h3>
@@ -851,6 +855,8 @@ export default function Layout() {
                </div>
              )}
            </div>
+             </>
+           )}
            <button
               type="button"
               onClick={() => setShowProfilePhotoModal(true)}
@@ -880,7 +886,8 @@ export default function Layout() {
       }`}>
         {/* Branding Area */}
         <div className="p-5 border-b border-blue-700/50 flex flex-col items-center pt-8 md:pt-5 relative">
-          <div className="hidden md:block absolute top-4 right-4" ref={desktopNotifRef}>
+          {!isPlatformAdminOnly && (
+            <div className="hidden md:block absolute top-4 right-4" ref={desktopNotifRef}>
               <button onClick={() => setShowNotifications(!showNotifications)} className="text-blue-200 hover:text-white transition relative p-1.5 rounded-lg hover:bg-white/10">
                 <Bell size={18} />
                 {notificationCount > 0 && (
@@ -974,63 +981,82 @@ export default function Layout() {
                  </div>
               )}
             </div>
-          {companyLogo ? (
-            <MediaImage src={companyLogo} alt={companyName} className="h-16 w-16 object-cover rounded-full overflow-hidden mb-3 shadow-md" />
-          ) : (
-            <div className="w-16 h-16 bg-white/20 rounded-full flex items-center justify-center mb-3 shadow-md">
-              <span className="text-2xl font-bold">{companyName.charAt(0)}</span>
-            </div>
           )}
-          <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold text-center leading-tight">{companyName}</h2>
-            {isOnline ? (
-              <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse shrink-0" title="Online"></div>
-            ) : (
-              <div className="w-2 h-2 bg-red-400 rounded-full shrink-0" title="Offline"></div>
-            )}
-          </div>
-
-          {/* Desktop Live Sync Status Widget */}
-          <div className="mt-3 w-full px-1">
-            <div className={`p-2 rounded-xl border flex items-center justify-between gap-2 text-xs backdrop-blur-sm transition ${
-              pendingCount > 0
-                ? 'bg-amber-950/40 border-amber-500/50 text-amber-200 shadow-sm'
-                : isOnline
-                  ? 'bg-blue-950/40 border-blue-500/30 text-blue-200'
-                  : 'bg-red-950/40 border-red-500/40 text-red-200'
-            }`}>
-              <div className="flex items-center gap-2 min-w-0">
-                {isSyncing ? (
-                  <CloudUpload size={16} className="animate-spin text-amber-300 shrink-0" />
-                ) : pendingCount > 0 ? (
-                  <CloudUpload size={16} className="animate-bounce text-amber-400 shrink-0" />
-                ) : isOnline ? (
-                  <Cloud size={16} className="text-green-400 shrink-0" />
-                ) : (
-                  <CloudOff size={16} className="text-red-400 shrink-0" />
-                )}
-                <div className="flex flex-col truncate">
-                  <span className="font-bold truncate text-[11px]">
-                    {isSyncing ? 'Syncing with cloud...' : (pendingCount > 0 ? `${pendingCount} Pending Sync` : (isOnline ? 'Cloud Synced' : 'Offline Mode'))}
-                  </span>
-                  <span className="text-[9px] opacity-75 truncate">
-                    {pendingCount > 0 ? 'Saved locally on device' : (isOnline ? 'Auto-sync active' : 'Will sync on reconnect')}
-                  </span>
+          {isPlatformAdminOnly ? (
+            <>
+              <img
+                src={platformLogoUrl || '/pwa-512x512.png'}
+                alt="MsikaFlo"
+                className="h-16 w-16 object-contain rounded-full bg-white p-1 mb-3 shadow-md"
+              />
+              <div className="flex items-center gap-2">
+                <h2 className="text-xl font-bold text-center leading-tight">MsikaFlo</h2>
+              </div>
+              <span className="mt-1 text-[10px] uppercase tracking-wider font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-400/30 px-2.5 py-0.5 rounded-full">
+                Super Admin
+              </span>
+            </>
+          ) : (
+            <>
+              {companyLogo ? (
+                <MediaImage src={companyLogo} alt={companyName} className="h-16 w-16 object-cover rounded-full overflow-hidden mb-3 shadow-md" />
+              ) : (
+                <div className="w-16 h-16 bg-white/20 rounded-full flex items-center justify-center mb-3 shadow-md">
+                  <span className="text-2xl font-bold">{companyName.charAt(0)}</span>
                 </div>
+              )}
+              <div className="flex items-center gap-2">
+                <h2 className="text-xl font-bold text-center leading-tight">{companyName}</h2>
+                {isOnline ? (
+                  <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse shrink-0" title="Online"></div>
+                ) : (
+                  <div className="w-2 h-2 bg-red-400 rounded-full shrink-0" title="Offline"></div>
+                )}
               </div>
 
-              {(pendingCount > 0 || !isOnline || isSyncing) && (
-                <button
-                  onClick={() => syncAll(true)}
-                  disabled={isSyncing}
-                  className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 active:scale-95 text-blue-950 font-black text-[10px] rounded-lg transition disabled:opacity-50 shrink-0 shadow-xs cursor-pointer"
-                  title="Force immediate synchronization with cloud"
-                >
-                  {isSyncing ? '...' : 'Sync'}
-                </button>
-              )}
-            </div>
-          </div>
+              {/* Desktop Live Sync Status Widget */}
+              <div className="mt-3 w-full px-1">
+                <div className={`p-2 rounded-xl border flex items-center justify-between gap-2 text-xs backdrop-blur-sm transition ${
+                  pendingCount > 0
+                    ? 'bg-amber-950/40 border-amber-500/50 text-amber-200 shadow-sm'
+                    : isOnline
+                      ? 'bg-blue-950/40 border-blue-500/30 text-blue-200'
+                      : 'bg-red-950/40 border-red-500/40 text-red-200'
+                }`}>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {isSyncing ? (
+                      <CloudUpload size={16} className="animate-spin text-amber-300 shrink-0" />
+                    ) : pendingCount > 0 ? (
+                      <CloudUpload size={16} className="animate-bounce text-amber-400 shrink-0" />
+                    ) : isOnline ? (
+                      <Cloud size={16} className="text-green-400 shrink-0" />
+                    ) : (
+                      <CloudOff size={16} className="text-red-400 shrink-0" />
+                    )}
+                    <div className="flex flex-col truncate">
+                      <span className="font-bold truncate text-[11px]">
+                        {isSyncing ? 'Syncing with cloud...' : (pendingCount > 0 ? `${pendingCount} Pending Sync` : (isOnline ? 'Cloud Synced' : 'Offline Mode'))}
+                      </span>
+                      <span className="text-[9px] opacity-75 truncate">
+                        {pendingCount > 0 ? 'Saved locally on device' : (isOnline ? 'Auto-sync active' : 'Will sync on reconnect')}
+                      </span>
+                    </div>
+                  </div>
+
+                  {(pendingCount > 0 || !isOnline || isSyncing) && (
+                    <button
+                      onClick={() => syncAll(true)}
+                      disabled={isSyncing}
+                      className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 active:scale-95 text-blue-950 font-black text-[10px] rounded-lg transition disabled:opacity-50 shrink-0 shadow-xs cursor-pointer"
+                      title="Force immediate synchronization with cloud"
+                    >
+                      {isSyncing ? '...' : 'Sync'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Navigation */}
@@ -1171,8 +1197,10 @@ export default function Layout() {
               </div>
               <div className="flex flex-col overflow-hidden">
                 <span className="font-bold text-sm truncate">{user?.name}</span>
-                <span className="text-xs text-blue-300 capitalize">{user?.role.toLowerCase()}</span>
-                {user?.branchName && (
+                <span className="text-xs text-blue-300 capitalize">
+                  {isPlatformAdminOnly ? 'Super Admin' : user?.role.toLowerCase()}
+                </span>
+                {user?.branchName && !isPlatformAdminOnly && (
                   <span className="text-[10px] text-blue-400 flex items-center gap-1 mt-0.5 truncate">
                     <GitBranch size={9} /> {user.branchName}
                   </span>
@@ -1184,7 +1212,9 @@ export default function Layout() {
             </button>
           </div>
           <div className="text-[10px] text-center text-white/90 font-normal tracking-wide pb-4 md:pb-0 mt-2 space-y-1">
-            <div>&copy; 2026 {companyName}. All rights reserved.</div>
+            <div>
+              &copy; 2026 {isPlatformAdminOnly ? 'MsikaFlo' : companyName}. All rights reserved.
+            </div>
             <div className="text-blue-300/80 flex items-center justify-center gap-1.5 font-mono text-[9.5px]">
               <span>MsikaFlo v{APP_VERSION}</span>
               <span>•</span>

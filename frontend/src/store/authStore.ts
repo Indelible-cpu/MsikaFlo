@@ -99,7 +99,7 @@ async function syncTenantSessionFromFirebaseUser(firebaseUser: import('firebase/
   if (!tenantId && isSuperAdmin) {
     const adminCtx: TenantSessionContext = {
       tenantId: '',
-      businessName: 'Indelible Technologies Platform',
+      businessName: 'MsikaFlo',
       slug: 'admin',
       packageId: 'enterprise',
       billingCycle: 'annual',
@@ -573,6 +573,31 @@ export const useAuthStore = create<AuthState>()(
       updateProfile: async (name, profilePic) => {
         const state = get();
         if (!state.user) return;
+        const isStandaloneSuperAdmin = IS_SAAS_ENABLED && state.user.isSuperAdmin && !state.user.tenantId;
+        if (isStandaloneSuperAdmin) {
+          if (SAAS_API_URL && auth.currentUser) {
+            const idToken = await auth.currentUser.getIdToken();
+            const res = await fetch(`${SAAS_API_URL}/v1/admin/profile`, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                name,
+                ...(profilePic !== undefined && { profilePic }),
+              }),
+            });
+            if (!res.ok) {
+              const errData = await res.json().catch(() => ({}));
+              throw new Error(errData.error || 'Could not update Super Admin profile.');
+            }
+          }
+          set((s) => ({
+            user: s.user ? { ...s.user, name, ...(profilePic !== undefined && { profilePic }) } : null,
+          }));
+          return;
+        }
         try {
           await updateDoc(tenantDoc('users', state.user.id), {
             name,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -6,15 +6,21 @@ import {
   CheckCircle2,
   CreditCard,
   DollarSign,
+  Image as ImageIcon,
   LifeBuoy,
   Package,
-  RefreshCw,
   Shield,
+  Trash2,
+  Upload,
+  User,
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { auth } from '../../lib/firebase';
 import { SAAS_API_URL, type PackageId, type SubscriptionStatus } from '../../lib/tenantContext';
+import { setCachedPlatformLogo, usePlatformLogo } from '../../lib/platformBranding';
+import { useAuthStore } from '../../store/authStore';
+import { compressDataUrl } from '../../services/mediaService';
 
 interface OverviewResponse {
   kpis: {
@@ -100,9 +106,56 @@ interface OverviewResponse {
     isActive: boolean;
     entitlements: Record<string, any>;
   }>;
+  branding?: {
+    logoUrl: string;
+    updatedAt: number;
+  };
+  adminProfile?: {
+    uid: string;
+    email: string;
+    name: string;
+    profilePic?: string;
+  };
 }
 
-type AdminTab = 'tenants' | 'payments' | 'packages' | 'accounts' | 'support' | 'logs';
+type AdminTab = 'tenants' | 'payments' | 'packages' | 'accounts' | 'branding' | 'support' | 'logs';
+
+function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected file.'));
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      const img = new window.Image();
+      img.onerror = () => resolve(rawUrl);
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const mime = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+        resolve(mime === 'image/jpeg' ? canvas.toDataURL('image/jpeg', 0.85) : canvas.toDataURL('image/png'));
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export default function SuperAdminDashboard() {
   const [data, setData] = useState<OverviewResponse | null>(null);
@@ -110,6 +163,13 @@ export default function SuperAdminDashboard() {
   const [activeTab, setActiveTab] = useState<AdminTab>('tenants');
   const [search, setSearch] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const platformLogoUrl = usePlatformLogo();
+  const { user, updateProfile } = useAuthStore();
+  const logoInputRef = useRef<HTMLInputElement>(null);
+  const adminAvatarInputRef = useRef<HTMLInputElement>(null);
+  const [logoDraft, setLogoDraft] = useState('');
+  const [adminNameDraft, setAdminNameDraft] = useState(user?.name || 'Super Admin');
+  const [adminPicDraft, setAdminPicDraft] = useState(user?.profilePic || '');
   const [accountsForm, setAccountsForm] = useState({
     airtelNumber: '',
     airtelName: 'Indelible Technologies',
@@ -134,6 +194,25 @@ export default function SuperAdminDashboard() {
       setData(json);
       if (json.billingAccountsConfig) {
         setAccountsForm((prev) => ({ ...prev, ...json.billingAccountsConfig }));
+      }
+      if (json.branding && typeof json.branding.logoUrl === 'string') {
+        setLogoDraft(json.branding.logoUrl);
+        setCachedPlatformLogo(json.branding.logoUrl);
+      }
+      if (json.adminProfile) {
+        const nextName = json.adminProfile.name || 'Super Admin';
+        const nextPic = json.adminProfile.profilePic || '';
+        setAdminNameDraft(nextName);
+        setAdminPicDraft(nextPic);
+        useAuthStore.setState((s) => ({
+          user: s.user
+            ? {
+                ...s.user,
+                name: nextName,
+                ...(nextPic ? { profilePic: nextPic } : {}),
+              }
+            : null,
+        }));
       }
     } catch (err: any) {
       toast.error(err?.message || 'Admin overview unavailable.');
@@ -244,6 +323,78 @@ export default function SuperAdminDashboard() {
     }
   };
 
+  const handleLogoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('Please select a PNG, JPEG, SVG, or WebP logo file.');
+      return;
+    }
+    try {
+      const resized = await resizeLogoPreserveTransparency(file, 360);
+      setLogoDraft(resized);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not process logo image.');
+    } finally {
+      if (logoInputRef.current) logoInputRef.current.value = '';
+    }
+  };
+
+  const saveBrandingLogo = async (nextUrl?: string) => {
+    if (!auth.currentUser) return;
+    const finalUrl = nextUrl !== undefined ? nextUrl : logoDraft;
+    setBusyKey('branding');
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/branding`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ logoUrl: finalUrl }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not save MsikaFlo logo.');
+      setLogoDraft(finalUrl);
+      setCachedPlatformLogo(finalUrl);
+      toast.success(finalUrl ? 'MsikaFlo platform logo updated across the system.' : 'MsikaFlo logo reset to default.');
+      await fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Logo update failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleAdminAvatarSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !file.type.startsWith('image/')) return;
+    try {
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const compressed = await compressDataUrl(String(reader.result || ''), 320, 0.72);
+        setAdminPicDraft(compressed);
+      };
+      reader.readAsDataURL(file);
+    } finally {
+      if (adminAvatarInputRef.current) adminAvatarInputRef.current.value = '';
+    }
+  };
+
+  const saveAdminProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusyKey('adminProfile');
+    try {
+      await updateProfile(adminNameDraft.trim() || 'Super Admin', adminPicDraft);
+      toast.success('Super Admin profile saved.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not update profile.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const filteredTenants = (data?.tenants || []).filter((t) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
@@ -258,23 +409,21 @@ export default function SuperAdminDashboard() {
   return (
     <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-6 pb-24">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
-            <Shield className="text-emerald-600" /> Indelible Technologies Super Admin
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500">
-            Platform tenant management, billing oversight, MRR analytics, and support queue.
-          </p>
+        <div className="flex items-center gap-3">
+          <img
+            src={platformLogoUrl || '/pwa-512x512.png'}
+            alt="MsikaFlo"
+            className="w-11 h-11 rounded-2xl object-contain bg-white border border-slate-200 p-1 shadow-xs shrink-0"
+          />
+          <div>
+            <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
+              <Shield className="text-emerald-600" size={20} /> MsikaFlo Super Admin
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500">
+              Platform tenant management, billing oversight, MRR analytics, branding &amp; profile.
+            </p>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={fetchOverview}
-          disabled={loading}
-          className="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-2 cursor-pointer self-start sm:self-auto"
-        >
-          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-          <span>Refresh Console</span>
-        </button>
       </div>
 
       {data && (
@@ -336,6 +485,7 @@ export default function SuperAdminDashboard() {
               { id: 'tenants', label: `Businesses (${data.tenants.length})`, icon: Building2 },
               { id: 'payments', label: `Payments (${data.payments.length})`, icon: CreditCard },
               { id: 'accounts', label: 'Receiving Accounts', icon: DollarSign },
+              { id: 'branding', label: 'MsikaFlo Logo & Profile', icon: ImageIcon },
               { id: 'packages', label: `Packages (${data.packages.length})`, icon: Package },
               { id: 'support', label: `Support (${data.kpis.openSupportTickets})`, icon: LifeBuoy },
               { id: 'logs', label: `Provisioning (${data.provisioningLogs.length})`, icon: AlertTriangle },
@@ -621,6 +771,150 @@ export default function SuperAdminDashboard() {
                 {busyKey === 'accounts' ? 'Saving...' : 'Save Receiving Accounts'}
               </button>
             </form>
+          )}
+
+          {/* MsikaFlo Logo & Super Admin Profile Tab */}
+          {activeTab === 'branding' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+                <div>
+                  <h3 className="font-black text-slate-900 text-sm flex items-center gap-2">
+                    <ImageIcon size={16} className="text-blue-600" /> MsikaFlo System Logo
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Displayed across the landing page, login screen, registration, and Super Admin portal so tenants recognize MsikaFlo.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div className="w-20 h-20 rounded-2xl bg-white border border-slate-200 flex items-center justify-center p-2 shadow-2xs shrink-0 overflow-hidden">
+                    <img
+                      src={logoDraft || platformLogoUrl || '/pwa-512x512.png'}
+                      alt="MsikaFlo Logo Preview"
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <input
+                      ref={logoInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleLogoFileSelect}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => logoInputRef.current?.click()}
+                      className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload size={14} /> Upload Logo Image
+                    </button>
+                    <p className="text-[11px] text-slate-500">
+                      Recommended: square PNG or WebP (transparent or clean background).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busyKey === 'branding'}
+                    onClick={() => saveBrandingLogo()}
+                    className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {busyKey === 'branding' ? 'Saving...' : 'Save MsikaFlo Logo'}
+                  </button>
+                  {(logoDraft || platformLogoUrl) && (
+                    <button
+                      type="button"
+                      disabled={busyKey === 'branding'}
+                      onClick={() => saveBrandingLogo('')}
+                      className="px-3.5 py-2.5 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 size={14} /> Reset to Default
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <form onSubmit={saveAdminProfile} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+                <div>
+                  <h3 className="font-black text-slate-900 text-sm flex items-center gap-2">
+                    <User size={16} className="text-emerald-600" /> Super Admin Profile
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Manage your MsikaFlo Super Admin identity and avatar.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div className="w-16 h-16 rounded-full bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
+                    {adminPicDraft ? (
+                      <img src={adminPicDraft} alt="Super Admin Avatar" className="w-full h-full object-cover" />
+                    ) : (
+                      <User size={26} className="text-slate-400" />
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    <input
+                      ref={adminAvatarInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleAdminAvatarSelect}
+                      className="hidden"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => adminAvatarInputRef.current?.click()}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Upload size={13} /> Change Photo
+                      </button>
+                      {adminPicDraft && (
+                        <button
+                          type="button"
+                          onClick={() => setAdminPicDraft('')}
+                          className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Display Name</label>
+                    <input
+                      type="text"
+                      required
+                      value={adminNameDraft}
+                      onChange={(e) => setAdminNameDraft(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Super Admin Email</label>
+                    <input
+                      type="email"
+                      readOnly
+                      value={data.adminProfile?.email || user?.email || ''}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-slate-50 text-slate-500"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busyKey === 'adminProfile'}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {busyKey === 'adminProfile' ? 'Saving...' : 'Save Super Admin Profile'}
+                </button>
+              </form>
+            </div>
           )}
 
           {/* Packages Tab */}
