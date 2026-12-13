@@ -1,128 +1,288 @@
 rules_version = '2';
 
+// Zero-downtime cutover Firestore Rules:
+// Supports BOTH strict multi-tenant `/tenants/{tenantId}/...` AND existing root collections
+// during the transition window so open legacy PWA tabs never fail before refreshing.
+// Once cutover is verified, replace this with `firestore.saas.rules` to close legacy root paths.
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Helper functions
+    // ── SaaS Multi-Tenant Helpers ─────────────────────────────────────────────
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    // BULLETPROOF FIX: Check if authenticated before trying to read the user's UID
-    function userRole() {
+    function isSuperAdmin() {
+      return isAuthenticated() && request.auth.token.isSuperAdmin == true;
+    }
+
+    function belongsToTenant(tenantId) {
+      return isAuthenticated() && request.auth.token.tenantId == tenantId;
+    }
+
+    function tenantData(tenantId) {
+      return get(/databases/$(database)/documents/tenants/$(tenantId)).data;
+    }
+
+    function isTenantUsable(tenantId) {
+      return exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+        tenantData(tenantId).subscriptionStatus in ['trial', 'active', 'grace'];
+    }
+
+    function tenantUserDoc(tenantId) {
+      return get(/databases/$(database)/documents/tenants/$(tenantId)/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveTenantMember(tenantId) {
+      return belongsToTenant(tenantId) &&
+        exists(/databases/$(database)/documents/tenants/$(tenantId)/users/$(request.auth.uid)) &&
+        tenantUserDoc(tenantId).isSuspended != true &&
+        tenantUserDoc(tenantId).isActive != false;
+    }
+
+    function tenantRole(tenantId) {
+      return isActiveTenantMember(tenantId) ? tenantUserDoc(tenantId).role : null;
+    }
+
+    function isTenantAdmin(tenantId) {
+      return isActiveTenantMember(tenantId) && (
+        request.auth.token.role == 'ADMIN' ||
+        tenantRole(tenantId) == 'ADMIN'
+      );
+    }
+
+    function isTenantManager(tenantId) {
+      return isActiveTenantMember(tenantId) && (
+        request.auth.token.role == 'MANAGER' ||
+        tenantRole(tenantId) == 'MANAGER'
+      );
+    }
+
+    // ── Control Plane Collections (Server-Written, Read-Restricted) ───────────
+    match /packages/{packageId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /storeSlugs/{slug} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /tenants/{tenantId} {
+      allow read: if belongsToTenant(tenantId) || isSuperAdmin();
+      allow write: if false;
+
+      match /settings/{docId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /users/{userId} {
+        allow read: if isTenantAdmin(tenantId) || (belongsToTenant(tenantId) && request.auth.uid == userId);
+        allow update: if (
+          isTenantAdmin(tenantId) && isTenantUsable(tenantId)
+        ) || (
+          belongsToTenant(tenantId) &&
+          request.auth.uid == userId &&
+          isTenantUsable(tenantId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'profilePic', 'lastActiveAt', 'fcmTokens', 'lastTokenUpdate',
+            'notificationPrefs', 'requiresPasswordChange', 'warnings'
+          ])
+        );
+        allow create, delete: if false;
+      }
+
+      match /users/{userId}/heldCarts/{cartId} {
+        allow read, write: if isActiveTenantMember(tenantId) && request.auth.uid == userId && isTenantUsable(tenantId);
+      }
+
+      match /products/{productId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow create, delete: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+        allow update: if isTenantUsable(tenantId) && (
+          isTenantAdmin(tenantId) ||
+          isTenantManager(tenantId) ||
+          (
+            isActiveTenantMember(tenantId) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock'])
+          )
+        );
+      }
+
+      match /media/{assetId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /sales/{saleId} {
+        allow read, create, update: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /expenses/{expenseId} {
+        allow read, create: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow update, delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /stationeryServices/{serviceId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+      }
+
+      match /employees/{employeeId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+
+        match /{subcollection=**} {
+          allow read: if isActiveTenantMember(tenantId);
+          allow write: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+        }
+      }
+
+      match /branches/{branchId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /auditLogs/{logId} {
+        allow read: if isTenantAdmin(tenantId);
+        allow create: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /passwordRequests/{requestId} {
+        allow read: if isTenantAdmin(tenantId) || (
+          isActiveTenantMember(tenantId) && resource.data.userId == request.auth.uid
+        );
+        allow create: if isActiveTenantMember(tenantId) &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.status == 'PENDING';
+        allow update, delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /onlineOrders/{orderId} {
+        allow read, update: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+        allow create: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /storefrontAnalytics/{docId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+    }
+
+    match /payments/{txRef} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.tenantId == request.auth.token.tenantId);
+      allow write: if false;
+    }
+
+    match /supportTickets/{ticketId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.tenantId == request.auth.token.tenantId);
+      allow write: if false;
+    }
+
+    // ── Legacy Root Transition Rules (Remove after cutover is verified) ───────
+    function legacyUserRole() {
       return isAuthenticated() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
         : null;
     }
-    
-    function isAdmin() {
+
+    function isLegacyAdmin() {
       return isAuthenticated() && (
         request.auth.token.email == 'admin@jefinvestment.com'
         || request.auth.token.email == 'jefinvestmentmw@gmail.com'
-        || userRole() == 'ADMIN'
+        || legacyUserRole() == 'ADMIN'
       );
     }
-    
-    function isManager() {
-      return isAuthenticated() && userRole() == 'MANAGER';
+
+    function isLegacyManager() {
+      return isAuthenticated() && legacyUserRole() == 'MANAGER';
     }
 
-    // Settings — Public read allowed so storefront can load company name, phone & banner
     match /settings/{docId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isLegacyAdmin();
     }
 
-    // Users
     match /users/{userId} {
       allow read: if isAuthenticated();
-      allow update: if request.auth.uid == userId || isAdmin();
-      allow create, delete: if isAdmin();
+      allow update: if request.auth.uid == userId || isLegacyAdmin();
+      allow create, delete: if isLegacyAdmin();
     }
 
-    // Products (Inventory) — Public read allowed so customers can browse catalog
+    match /users/{userId}/heldCarts/{cartId} {
+      allow read, write: if isAuthenticated() && request.auth.uid == userId;
+    }
+
     match /products/{productId} {
       allow read: if true;
-      allow create, delete: if isAdmin() || isManager();
-      allow update: if isAdmin() || isManager() ||
+      allow create, delete: if isLegacyAdmin() || isLegacyManager();
+      allow update: if isLegacyAdmin() || isLegacyManager() ||
         (
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock']) &&
           request.resource.data.stock < resource.data.stock
         );
     }
 
-    // Sales and Credits — allow read, create, update directly for zero-latency POS syncing & credit repayments
     match /sales/{saleId} {
       allow read, create, update: if true;
-      allow delete: if isAdmin();
+      allow delete: if isLegacyAdmin();
     }
 
-    // Expenses — allow create if authenticated OR valid expense structure
     match /expenses/{expenseId} {
       allow read: if isAuthenticated();
       allow create: if isAuthenticated() || (
         request.resource.data.amount is number &&
         request.resource.data.description is string
       );
-      allow update, delete: if isAdmin();
+      allow update, delete: if isLegacyAdmin();
     }
 
-    // Stationery Services — Public read allowed so printing/copying services appear in store
     match /stationeryServices/{serviceId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isLegacyAdmin();
     }
 
-    // Employees
     match /employees/{employeeId} {
       allow read: if isAuthenticated();
-      allow create, delete: if isAdmin() || isManager();
-      allow update: if isAdmin() || isManager();
+      allow create, delete, update: if isLegacyAdmin() || isLegacyManager();
 
-      // Subcollections: advanceHistory, salaryHistory
       match /{subcollection=**} {
         allow read: if isAuthenticated();
-        allow write: if isAdmin() || isManager();
+        allow write: if isLegacyAdmin() || isLegacyManager();
       }
     }
-    
-    // Held Carts (POS — per-user subcollection, cross-device sync)
-    match /users/{userId}/heldCarts/{cartId} {
-      allow read, write: if isAuthenticated() && request.auth.uid == userId;
-    }
 
-    // Audit Logs — added delete for admin (fixes Clear Logs on mobile)
     match /auditLogs/{logId} {
       allow read: if isAuthenticated();
       allow create: if true;
-      allow delete: if isAdmin();
+      allow delete: if isLegacyAdmin();
     }
 
-    // Password Change Requests (new password approval flow)
     match /passwordRequests/{requestId} {
-      allow read, update, delete: if isAdmin();
+      allow read, update, delete: if isLegacyAdmin();
       allow create, read, update: if isAuthenticated();
     }
-    
-    // Branches
+
     match /branches/{branchId} {
       allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      allow write: if isLegacyAdmin();
     }
-    
-    // Online Orders (WhatsApp Storefront) — Public customers can submit orders; staff can manage
+
     match /onlineOrders/{orderId} {
       allow create: if true;
       allow read, update, delete: if isAuthenticated();
     }
 
-    // Storefront Traffic & Visitor Analytics
     match /storefrontAnalytics/{docId} {
       allow read: if isAuthenticated();
       allow create, update: if true;
-      allow delete: if isAdmin();
+      allow delete: if isLegacyAdmin();
     }
 
-    // Fallback: Deny everything else
     match /{document=**} {
       allow read, write: if false;
     }

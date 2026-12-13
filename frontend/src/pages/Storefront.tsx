@@ -28,7 +28,7 @@ import { useStationeryStore } from '../store/stationeryStore';
 import type { Product } from '../store/cartStore';
 import { toast } from 'sonner';
 import { dispatchSalePushNotification } from '../utils/pushNotifications';
-import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext } from '../lib/tenantContext';
+import { DEFAULT_STORE_SLUG, IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext } from '../lib/tenantContext';
 import MediaImage from '../components/MediaImage';
 import {
   trackStorefrontVisit,
@@ -38,7 +38,7 @@ import {
 
 export default function Storefront() {
   const { slug: routeSlug } = useParams<{ slug?: string }>();
-  const activeSlug = (routeSlug || (!IS_SAAS_ENABLED ? '' : (getTenantContext()?.slug || ''))).trim().toLowerCase();
+  const activeSlug = (routeSlug || (!IS_SAAS_ENABLED ? '' : (getTenantContext()?.slug || DEFAULT_STORE_SLUG))).trim().toLowerCase();
   const isSaaSSlugMode = IS_SAAS_ENABLED && !!activeSlug;
   const storeSettings = useSettingsStore();
   const [remoteSettings, setRemoteSettings] = useState<Partial<typeof storeSettings> | null>(null);

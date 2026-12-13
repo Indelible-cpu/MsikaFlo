@@ -15,20 +15,44 @@ jobs:
         with:
           node-version: '24'
 
-      # Install dependencies and build the frontend
+      # Validate and deploy SaaS Cloudflare Worker against jefinvestment-e1fc1
+      - name: Validate SaaS Worker
+        working-directory: saas-worker
+        run: |
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm run typecheck
+          npm test
+
+      - name: Deploy SaaS Worker to Cloudflare Free Tier
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: saas-worker
+          secrets: |
+            FIREBASE_SERVICE_ACCOUNT_JSON
+            OFFLINE_LEASE_SECRET
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JEFINVESTMENT }}
+          OFFLINE_LEASE_SECRET: ${{ secrets.SAAS_OFFLINE_LEASE_SECRET }}
+
+      # Install dependencies and build the SaaS-enabled frontend
       - name: Install Dependencies & Build
         run: |
           cd frontend
-          echo "VITE_FIREBASE_API_KEY=AIzaSyDQx0Jq6BglTBel-IqXAA_lo8BWNMA3IjQ" >> .env
-          echo "VITE_FIREBASE_AUTH_DOMAIN=jefinvestment-e1fc1.firebaseapp.com" >> .env
-          echo "VITE_FIREBASE_PROJECT_ID=jefinvestment-e1fc1" >> .env
-          echo "VITE_FIREBASE_STORAGE_BUCKET=jefinvestment-e1fc1.firebasestorage.app" >> .env
-          echo "VITE_FIREBASE_MESSAGING_SENDER_ID=1088168942774" >> .env
-          echo "VITE_FIREBASE_APP_ID=1:1088168942774:web:dc5461bed599c344f3da17" >> .env
-          echo "VITE_FIREBASE_MEASUREMENT_ID=G-9J35QQ7V6C" >> .env
-          echo "VITE_RECAPTCHA_SITE_KEY=6Ld1VKctAAAAAKumuGcc_7c7M7kn_EE9evkv7Duo" >> .env
-          echo "VITE_API_URL=https://jef-erp-backend.dicksonpetroj1.workers.dev" >> .env
-          echo "VITE_PASSKEY_API_URL=https://msikaflo-passkeys.dicksonpetroj1.workers.dev" >> .env
+          echo "VITE_SAAS_ENABLED=true" > .env.production.local
+          echo "VITE_SAAS_API_URL=https://msikaflo-saas-api.dicksonpetroj1.workers.dev" >> .env.production.local
+          echo "VITE_DEFAULT_STORE_SLUG=jef-investment" >> .env.production.local
+          echo "VITE_FIREBASE_API_KEY=AIzaSyDQx0Jq6BglTBel-IqXAA_lo8BWNMA3IjQ" >> .env.production.local
+          echo "VITE_FIREBASE_AUTH_DOMAIN=jefinvestment-e1fc1.firebaseapp.com" >> .env.production.local
+          echo "VITE_FIREBASE_PROJECT_ID=jefinvestment-e1fc1" >> .env.production.local
+          echo "VITE_FIREBASE_STORAGE_BUCKET=jefinvestment-e1fc1.firebasestorage.app" >> .env.production.local
+          echo "VITE_FIREBASE_MESSAGING_SENDER_ID=1088168942774" >> .env.production.local
+          echo "VITE_FIREBASE_APP_ID=1:1088168942774:web:dc5461bed599c344f3da17" >> .env.production.local
+          echo "VITE_FIREBASE_MEASUREMENT_ID=G-9J35QQ7V6C" >> .env.production.local
+          echo "VITE_RECAPTCHA_SITE_KEY=6Ld1VKctAAAAAKumuGcc_7c7M7kn_EE9evkv7Duo" >> .env.production.local
+          echo "VITE_API_URL=https://jef-erp-backend.dicksonpetroj1.workers.dev" >> .env.production.local
+          echo "VITE_PASSKEY_API_URL=https://msikaflo-passkeys.dicksonpetroj1.workers.dev" >> .env.production.local
           npm install
           npm run build
 

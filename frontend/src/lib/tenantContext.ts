@@ -36,6 +36,7 @@ export interface TenantSessionContext {
 
 export const IS_SAAS_ENABLED = import.meta.env.VITE_SAAS_ENABLED === 'true';
 export const SAAS_API_URL = (import.meta.env.VITE_SAAS_API_URL || '').replace(/\/$/, '');
+export const DEFAULT_STORE_SLUG = (import.meta.env.VITE_DEFAULT_STORE_SLUG || '').trim().toLowerCase();
 
 const TENANT_STORAGE_KEY = 'msikaflo_tenant_context';
 const MAX_CLOCK_KEY = 'msikaflo_monotonic_clock';

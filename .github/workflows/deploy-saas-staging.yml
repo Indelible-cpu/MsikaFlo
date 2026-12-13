@@ -1,13 +1,6 @@
 name: Deploy SaaS Staging
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'saas-worker/**'
-      - 'firestore.saas.rules'
-      - '.github/workflows/deploy-saas-staging.yml'
   workflow_dispatch:
     inputs:
       saas_firebase_project_id:

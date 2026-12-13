@@ -8,7 +8,8 @@
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "npx tsx test-worker.mjs",
-    "bootstrap": "npx tsx scripts/bootstrap-platform.mjs"
+    "bootstrap": "npx tsx scripts/bootstrap-platform.mjs",
+    "migrate-tenant": "npx tsx scripts/migrate-legacy-to-tenant.mjs"
   },
   "dependencies": {
     "jose": "^6.1.0",

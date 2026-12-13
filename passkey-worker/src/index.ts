@@ -13,6 +13,7 @@ interface Env {
   EXPECTED_ORIGIN: string;
   FIREBASE_PROJECT_ID: string;
   FIREBASE_SERVICE_ACCOUNT_JSON: string;
+  DEFAULT_TENANT_ID?: string;
 }
 type Json = Record<string, unknown>;
 
@@ -431,7 +432,7 @@ export default {
           },
         });
         if (!verification.verified) return response(request, env, { error: 'Passkey verification failed.' }, 401);
-        const rowTenantId = typeof row.tenant_id === 'string' && row.tenant_id ? row.tenant_id : null;
+        const rowTenantId = (typeof row.tenant_id === 'string' && row.tenant_id ? row.tenant_id : env.DEFAULT_TENANT_ID) || null;
         const user = await readFirebaseUser(env, row.user_id, rowTenantId);
         if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
         if (!(await isTenantActiveForAuth(env, rowTenantId))) {
