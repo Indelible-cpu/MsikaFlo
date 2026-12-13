@@ -68,6 +68,7 @@ Every operational document lives strictly inside `/tenants/{tenantId}/`:
 | `storefrontAnalytics` | `overview` / `YYYY-MM-DD` | Daily & cumulative storefront visits, product clicks, and WhatsApp checkouts |
 | `auditLogs` | `{logId}` | Tenant operational & security audit trail |
 | `passwordRequests` | `{requestId}` | Staff password change requests (`PENDING`/`APPROVED`/`REJECTED`) |
+| `mraPayments` | `{paymentId}` | Optional monthly & annual Malawi Revenue Authority (MRA) tax payment logs (`year`, `month`, `taxType`, `amount`, `prnNumber`, `receiptNumber`) when `mraTaxEnabled` is turned on |
 
 ---
 

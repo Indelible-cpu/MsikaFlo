@@ -175,6 +175,11 @@ service cloud.firestore {
         allow read: if isActiveTenantMember(tenantId);
         allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
       }
+
+      match /mraPayments/{paymentId} {
+        allow read: if isTenantAdmin(tenantId);
+        allow create, update, delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
     }
 
     // Platform-only collections (payments, trialPhones, provisioningLogs, supportTickets, platformAuditLogs)

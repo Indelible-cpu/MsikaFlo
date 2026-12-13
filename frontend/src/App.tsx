@@ -27,6 +27,7 @@ const ChangePassword = lazy(() => import('./pages/ChangePassword'));
 const NotFound = lazy(() => import('./pages/NotFound'));
 const Order = lazy(() => import('./pages/Order'));
 const Branches = lazy(() => import('./pages/Branches'));
+const MraTaxTracker = lazy(() => import('./pages/MraTaxTracker'));
 const Storefront = lazy(() => import('./pages/Storefront'));
 const OnlineOrders = lazy(() => import('./pages/OnlineOrders'));
 const Landing = lazy(() => import('./pages/Landing'));
@@ -104,6 +105,7 @@ function App() {
                 <Route path="employees/:id/payslip" element={<EmployeePayslip />} />
                 <Route path="stationery-services" element={<StationeryServicesRedirect />} />
                 <Route path="reports" element={<Reports />} />
+                <Route path="mra-tax" element={<MraTaxTracker />} />
                 <Route path="branches" element={<Branches />} />
               </Route>
 

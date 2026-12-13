@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useBranchStore } from '../store/branchStore';
-import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, Sun, Moon, Laptop, Palette, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer, CreditCard } from 'lucide-react';
+import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, Sun, Moon, Laptop, Palette, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer, CreditCard, Landmark } from 'lucide-react';
 import { toast } from 'sonner';
 import { db, tenantCollection } from '../lib/firebase';
 import { getDocs, writeBatch } from 'firebase/firestore';
@@ -50,6 +50,7 @@ export default function Settings() {
     | 'storefront'
     | 'savings'
     | 'stationery'
+    | 'mraTax'
     | 'notifications'
     | 'users'
     | 'security'
@@ -62,7 +63,7 @@ export default function Settings() {
     const params = new URLSearchParams(window.location.search);
     const sec = params.get('section') as SettingsSectionId | null;
     const valid: SettingsSectionId[] = [
-      'profile', 'branding', 'storefront', 'savings', 'stationery', 'notifications', 'users', 'security', 'theme', 'updates', 'data', 'audit'
+      'profile', 'branding', 'storefront', 'savings', 'stationery', 'mraTax', 'notifications', 'users', 'security', 'theme', 'updates', 'data', 'audit'
     ];
     return sec && valid.includes(sec) ? sec : null;
   });
@@ -741,6 +742,16 @@ export default function Settings() {
           iconBg: 'bg-blue-50 text-blue-600 border border-blue-100',
           badge: settings.stationeryServicesEnabled !== false ? 'Enabled' : 'Disabled',
           badgeColor: settings.stationeryServicesEnabled !== false ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold' : 'bg-gray-100 text-gray-600',
+          visible: isAdmin,
+        },
+        {
+          id: 'mraTax',
+          title: 'MRA Tax Payment Tracking',
+          description: 'Track monthly & annual MRA tax remittances',
+          icon: <Landmark size={20} className="text-amber-600" />,
+          iconBg: 'bg-amber-50 text-amber-600 border border-amber-100',
+          badge: settings.mraTaxEnabled === true ? 'Enabled' : 'Disabled',
+          badgeColor: settings.mraTaxEnabled === true ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold' : 'bg-gray-100 text-gray-600',
           visible: isAdmin,
         },
       ],
@@ -1596,6 +1607,89 @@ export default function Settings() {
                 <p className="text-[11px] text-blue-800 pt-1">
                   Existing configured services and past sales history remain safely preserved if you re-enable this later.
                 </p>
+              </div>
+            </div>
+          </div>
+        );
+
+      case 'mraTax':
+        if (!isAdmin) return null;
+        return (
+          <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
+            <div className="bg-gradient-to-r from-amber-50 via-orange-50 to-yellow-50 p-4 border-b font-bold text-gray-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-amber-900">
+                <Landmark size={20} className="text-amber-600" />
+                <span>MRA Tax Payment Tracking (Annual &amp; Monthly)</span>
+              </div>
+              <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                settings.mraTaxEnabled === true
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : 'bg-gray-100 text-gray-600 border-gray-200'
+              }`}>
+                {settings.mraTaxEnabled === true ? 'Enabled' : 'Disabled'}
+              </span>
+            </div>
+
+            <div className="p-6 space-y-5">
+              <div className="flex items-center justify-between p-4 rounded-xl border bg-gray-50/50 gap-4">
+                <div className="space-y-1">
+                  <div className="text-sm font-bold text-gray-800">Enable MRA Tax Payment Tracker</div>
+                  <div className="text-xs text-gray-500 max-w-xl leading-relaxed">
+                    Turn this on if your business files VAT, PAYE, Turnover Tax, Provisional Tax, or Withholding Tax with the Malawi Revenue Authority (MRA). Tracks monthly payment history and builds an annual MRA compliance statement.
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={settings.mraTaxEnabled === true}
+                    onChange={async (e) => {
+                      const enabled = e.target.checked;
+                      await updateSettings({ mraTaxEnabled: enabled });
+                      toast.success(
+                        enabled
+                          ? 'MRA Tax Tracker enabled — now visible in the Admin sidebar.'
+                          : 'MRA Tax Tracker disabled and hidden from navigation.'
+                      );
+                    }}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600"></div>
+                </label>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border bg-white">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wide text-gray-500">Registered TPIN</div>
+                  <div className="text-sm font-mono font-bold text-gray-900 mt-0.5">
+                    {settings.taxNumber || 'Not configured yet'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection('branding')}
+                    className="px-3 py-1.5 text-xs font-semibold border rounded-lg hover:bg-gray-50 cursor-pointer"
+                  >
+                    {settings.taxNumber ? 'Edit TPIN' : 'Add TPIN'}
+                  </button>
+                  {settings.mraTaxEnabled === true && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/mra-tax')}
+                      className="px-3 py-1.5 text-xs font-bold bg-amber-600 text-white rounded-lg hover:bg-amber-700 cursor-pointer"
+                    >
+                      Open MRA Tracker
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 text-xs text-amber-950 space-y-1.5">
+                <div className="font-bold text-amber-900">What happens when disabled?</div>
+                <ul className="list-disc pl-4 space-y-1 text-amber-900/90">
+                  <li><strong>Navigation:</strong> Hides <em>MRA Tax Tracker</em> from the sidebar so businesses without MRA tax obligations see a cleaner menu.</li>
+                  <li><strong>Data Safety:</strong> Any previously logged MRA payments and PRN receipts remain safely preserved if you re-enable tracking later.</li>
+                </ul>
               </div>
             </div>
           </div>

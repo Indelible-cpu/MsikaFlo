@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Shield, Sparkles } from 'lucide-react';
+import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Shield, Sparkles, Landmark } from 'lucide-react';
 import { query, where, onSnapshot } from 'firebase/firestore';
 import { tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
@@ -21,7 +21,7 @@ import ProfilePhotoModal from './ProfilePhotoModal';
 export default function Layout() {
 
   const { user, logout, loadProfile, unlockTemporarily, passwordRequests, loadPasswordRequests } = useAuthStore();
-  const { companyName, companyLogo, loadSettings, autoLockEnabled, workTimeStart, workTimeEnd, idleLockMinutes, currency } = useSettingsStore();
+  const { companyName, companyLogo, loadSettings, autoLockEnabled, workTimeStart, workTimeEnd, idleLockMinutes, currency, mraTaxEnabled } = useSettingsStore();
 
   // Use fine-grained selectors — subscribes only to what Layout needs,
   // so a sale or stock change doesn't re-render the entire sidebar
@@ -1109,6 +1109,11 @@ export default function Layout() {
                   <Link to="/reports" className={navLinkClass('/reports')}>
                     <BarChart3 size={20} /> <span>Reports</span>
                   </Link>
+                  {mraTaxEnabled === true && (
+                    <Link to="/mra-tax" className={navLinkClass('/mra-tax')}>
+                      <Landmark size={20} /> <span>MRA Tax Tracker</span>
+                    </Link>
+                  )}
                   <Link to="/order" className={navLinkClass('/order')}>
                     <TrendingUp size={20} /> <span>Smart Order List</span>
                   </Link>

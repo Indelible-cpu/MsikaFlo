@@ -46,7 +46,8 @@ MsikaFlo runs without paid relational servers or Cloud Storage egress fees by co
   ├── onlineOrders/{orderId}
   ├── storefrontAnalytics/{overview|YYYY-MM-DD}
   ├── auditLogs/{logId}
-  └── passwordRequests/{requestId}
+  ├── passwordRequests/{requestId}
+  └── mraPayments/{paymentId}       (optional MRA annual/monthly tax ledger)
 ```
 
 ### Security Enforcement (`firestore.rules`)

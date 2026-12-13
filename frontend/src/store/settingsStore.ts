@@ -38,6 +38,7 @@ export interface CompanySettings {
   dailySavingsPurpose?: string;
   servingReminderMinutes?: number;
   stationeryServicesEnabled?: boolean;
+  mraTaxEnabled?: boolean;
   updateSettings: (settings: Partial<CompanySettings>) => Promise<void>;
   loadSettings: () => Promise<void>;
 }
@@ -82,6 +83,7 @@ export const useSettingsStore = create<CompanySettings>()(
       dailySavingsPurpose: 'Business Reserve & Emergency Fund',
       servingReminderMinutes: 10,
       stationeryServicesEnabled: true,
+      mraTaxEnabled: false,
       updateSettings: async (newSettings) => {
         set((state) => ({ ...state, ...newSettings }));
         try {
