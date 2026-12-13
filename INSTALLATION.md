@@ -1,10 +1,10 @@
 # Installation & Development Guide
 
-This document covers local setup, environment configuration, and development commands for **MsikaFlo**.
+This document covers local setup, environment configuration, and development commands for **MsikaFlo** (Frontend PWA + SaaS Worker + Passkey Worker).
 
 > **Developer:** Indelible Technologies — [indelibletechnologiesmw@gmail.com](mailto:indelibletechnologiesmw@gmail.com)  
-> **Repository:** [github.com/Indelible-cpu/Jefinvestment](https://github.com/Indelible-cpu/Jefinvestment)  
-> **Last updated:** 13 October 2026
+> **Repository:** [github.com/Indelible-cpu/MsikaFlo](https://github.com/Indelible-cpu/MsikaFlo)  
+> **Last updated:** 13 December 2026
 
 ---
 
@@ -12,158 +12,90 @@ This document covers local setup, environment configuration, and development com
 
 | Requirement | Version | Notes |
 |---|---|---|
-| **Node.js** | 24.x (LTS) | CI/CD pipeline uses Node 24; do not use Node < 18 |
-| **npm** | 10.x+ | Bundled with Node 24 |
-| **Firebase CLI** | Latest | `npm install -g firebase-tools` (only needed for rule deployment) |
-| **Git** | Any recent | For cloning and version control |
-
-> **Note:** The GitHub Actions CI runner uses Node 24. Using the same version locally avoids dependency resolution differences.
+| **Node.js** | 24.x (LTS) | CI/CD pipeline (`firebase-deploy.yml`) uses Node 24 |
+| **npm** | 10.x+ | Bundled with Node |
+| **Firebase CLI** | `15.34.0` | Only needed for manual Hosting / Firestore Rules deploys |
+| **Wrangler CLI** | `3.x` | Installed inside `saas-worker` & `passkey-worker` devDependencies |
+| **Git** | Any recent | Version control |
 
 ---
 
 ## 1. Clone the Repository
 
 ```bash
-git clone https://github.com/Indelible-cpu/Jefinvestment.git
-cd Jefinvestment
+git clone https://github.com/Indelible-cpu/MsikaFlo.git
+cd MsikaFlo
 ```
 
 ---
 
 ## 2. Install Dependencies
 
-```bash
-cd frontend
-npm install
-```
+Install each subsystem independently:
 
-This installs the full dependency tree including:
-- React 19, TypeScript 5, Vite 6
-- Tailwind CSS 4
-- Firebase 12 (Auth, Firestore, Storage, Messaging)
-- Zustand 5
-- TensorFlow.js + MobileNet (AI Product Finder)
-- `vite-plugin-pwa` + Workbox (PWA + offline support)
-- Lucide React (icons)
+```bash
+npm --prefix frontend install
+npm --prefix saas-worker install
+npm --prefix passkey-worker install
+```
 
 ---
 
-## 3. Configure Environment Variables
+## 3. Configure Environment Variables (`frontend/.env.local`)
 
-Create a `.env` file inside `frontend/`:
+Copy `frontend/.env.example` to `frontend/.env.local` and populate your Firebase project values:
 
 ```env
+VITE_SAAS_ENABLED=true
+VITE_SAAS_API_URL=https://msikaflo-saas-api.dicksonpetroj1.workers.dev
+VITE_PASSKEY_API_URL=https://msikaflo-passkeys.dicksonpetroj1.workers.dev
+VITE_DEFAULT_STORE_SLUG=jef-investment
+
 VITE_FIREBASE_API_KEY=your_api_key
-VITE_FIREBASE_AUTH_DOMAIN=your_auth_domain
-VITE_FIREBASE_PROJECT_ID=your_project_id
-VITE_FIREBASE_STORAGE_BUCKET=your_storage_bucket
+VITE_FIREBASE_AUTH_DOMAIN=jefinvestment-e1fc1.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=jefinvestment-e1fc1
+VITE_FIREBASE_STORAGE_BUCKET=jefinvestment-e1fc1.firebasestorage.app
 VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id
 VITE_FIREBASE_APP_ID=your_app_id
 VITE_FIREBASE_MEASUREMENT_ID=your_measurement_id
 ```
 
-> Copy `frontend/.env.example` as a starting template.
-
-| Variable | Description |
-|---|---|
-| `VITE_FIREBASE_API_KEY` | Firebase Web API Key |
-| `VITE_FIREBASE_AUTH_DOMAIN` | Firebase Auth domain |
-| `VITE_FIREBASE_PROJECT_ID` | Firestore project ID |
-| `VITE_FIREBASE_STORAGE_BUCKET` | Firebase Storage bucket |
-| `VITE_FIREBASE_MESSAGING_SENDER_ID` | FCM sender ID (push notifications) |
-| `VITE_FIREBASE_APP_ID` | Firebase App ID |
-| `VITE_FIREBASE_MEASUREMENT_ID` | Google Analytics Measurement ID _(optional)_ |
-
-> **Never commit `.env` to version control.** It is listed in `.gitignore` by default.
+> **Never commit `.env.local` or Firebase Admin SDK `.json` keys to Git.**
 
 ---
 
-## 4. Start the Development Server
+## 4. Run Local Development & Checks
 
+### Frontend PWA
 ```bash
-npm run dev
+npm --prefix frontend run dev      # http://localhost:5173
+npm --prefix frontend run build    # TypeScript check (tsc -b) + Vite production build
 ```
 
-- Launches Vite dev server at `http://localhost:5173`
-- Hot Module Replacement (HMR) enabled
-- PWA Service Worker active in development mode (Workbox injects)
-- All Firebase services connect live (ensure `.env` is configured)
-
----
-
-## 5. TypeScript Type Check
-
-Run the TypeScript compiler in no-emit mode:
-
+### SaaS Control-Plane Worker (`saas-worker`)
 ```bash
-npx tsc -b
+npm --prefix saas-worker run typecheck
+npm --prefix saas-worker test
+npm --prefix saas-worker run dev   # Local Wrangler dev server
 ```
 
-This checks for type errors without producing output files. The CI pipeline runs this check automatically on every push to `main`.
-
----
-
-## 6. Production Build
-
+### Biometric Passkey Worker (`passkey-worker`)
 ```bash
-npm run build
+npm --prefix passkey-worker run typecheck
+npm --prefix passkey-worker test
+npm --prefix passkey-worker run dev
 ```
 
-Outputs an optimised production bundle to `frontend/dist/`:
-- JS and CSS are minified and code-split
-- Workbox generates `sw.js` with 57 pre-cached assets (including `cosmic-bg.webp`)
-- PWA manifest is injected
-- Build artefacts are ready for Firebase Hosting deployment
-
 ---
 
-## 7. Preview the Production Build Locally
+## 5. Platform Bootstrap & Legacy Migration Scripts (`saas-worker/scripts/`)
+
+For initializing default subscription packages or granting Super Admin claims on a project:
 
 ```bash
-npm run preview
+# Seed packages/{basic,professional,enterprise}, assign Super Admin claim, update billing accounts
+node saas-worker/scripts/bootstrap-platform.mjs --service-account path/to/service-account.json --super-admin indelibletechnologiesmw@gmail.com
+
+# Copy legacy root collections non-destructively into /tenants/<tenantId>/...
+node saas-worker/scripts/migrate-legacy-to-tenant.mjs --service-account path/to/service-account.json --tenant-id jef-investment --apply
 ```
-
-Serves the `dist/` folder locally at `http://localhost:4173` — useful for verifying the production build before deployment.
-
----
-
-## 8. Deploy Firestore Security Rules
-
-To publish `firestore.rules` to Firebase:
-
-```bash
-firebase deploy --only firestore:rules
-```
-
-Alternatively, paste the contents of `firestore.rules` directly into the **Rules** tab of the [Firebase Console](https://console.firebase.google.com) and click **Publish**.
-
----
-
-## 9. Key Source Files
-
-| Path | Description |
-|---|---|
-| `frontend/src/main.tsx` | Application entry point |
-| `frontend/src/App.tsx` | Root component, router, auth guard |
-| `frontend/src/pages/Login.tsx` | Login page (premium cosmic UI) |
-| `frontend/src/stores/authStore.ts` | Firebase Auth + offline credential caching |
-| `frontend/src/stores/cartStore.ts` | POS cart, products, barcode scanner |
-| `frontend/src/stores/dataStore.ts` | Sales, expenses, employees, branches, orders |
-| `frontend/src/stores/settingsStore.ts` | Global settings, company info |
-| `frontend/vite.config.ts` | Vite + PWA + Workbox configuration |
-| `frontend/public/cosmic-bg.webp` | Login page background (52 KB optimised WebP) |
-| `firestore.rules` | Firestore security rules |
-| `.github/workflows/deploy.yml` | CI/CD pipeline (GitHub Actions) |
-
----
-
-## 10. Troubleshooting
-
-| Problem | Solution |
-|---|---|
-| `firebase: command not found` | Run `npm install -g firebase-tools` |
-| `vite: command not found` | Run `npm install` inside `frontend/` |
-| Build fails on TypeScript errors | Run `npx tsc -b` to see full error list |
-| PWA not updating on device | Hard-refresh (Ctrl+Shift+R) or clear site data in Chrome |
-| Firebase auth errors | Verify `.env` variables are set correctly |
-| `VITE_FIREBASE_MEASUREMENT_ID` missing | Add to `.env`; optional but prevents console warnings |

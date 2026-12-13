@@ -1,23 +1,24 @@
 # System Architecture Blueprint
-## MsikaFlo — Technical Architecture & Engineering Design
+## MsikaFlo — Multi-Tenant Technical Architecture & Engineering Design
 
-**System Reference:** ARCH-MSIKAFLO-2026-V2.5  
-**Version:** 2.5.1  
+**System Reference:** ARCH-MSIKAFLO-2026-V3.0  
+**Version:** 3.0.0  
 **Developer:** Indelible Technologies  
 **Jurisdiction:** Republic of Malawi  
-**Date:** November 2026  
+**Date:** 13 December 2026
 
 ---
 
 ## 1. Executive Summary & Design Principles
 
-MsikaFlo is architected as an **offline-first, edge-assisted, single-page application (SPA) and Progressive Web App (PWA)** designed to provide uninterrupted retail operations across variable network conditions.
+MsikaFlo is architected as a **multi-tenant, offline-first, edge-assisted Progressive Web App (PWA)** running entirely on **Firebase Spark Free Tier** + **Cloudflare Workers Free Tier**.
 
-### Core Architectural Tenets:
-1. **Zero-Latency Local Execution:** Every transaction, barcode lookup, and state transition occurs locally in memory and browser storage first before propagating to cloud persistence.
-2. **Stateless Edge Security:** Biometric passkey cryptographic challenges are offloaded to Cloudflare Workers and D1 SQLite edge clusters to protect core databases.
-3. **Decoupled Presentation Layer:** Engineered using **React 19**, **Vite 6**, and **Tailwind CSS v4** with standalone atomic components and CSS variables for high-speed rendering.
-4. **Resilient Data Dual-Pipeline:** High-volume operational data resides in Firestore document structures with offline cache, while historical and relational reporting interfaces with PostgreSQL/Prisma architectures.
+### Core Architectural Tenets
+1. **Path-Isolated Multi-Tenancy:** Every business operates strictly inside `/tenants/{tenantId}/...` governed by server-stamped Firebase Auth Custom Claims (`tenantId`, `role`, `isSuperAdmin`).
+2. **Zero-Cost Control Plane (`saas-worker`):** Tenant provisioning, plan entitlements, external payment reference approval, public stripped storefronts, daily expiry checks, and 7-day offline lease signing run in a stateless Cloudflare Worker (`msikaflo-saas-api`).
+3. **Offline-First Resilience with Bounded Leases:** Terminals execute transactions offline against Firestore `persistentLocalCache`, IndexedDB, and Zustand stores while verifying a server-signed **7-day HMAC offline lease** (`/v1/tenant/lease`).
+4. **Zero-Egress Media (`mediaService.ts`):** Product images, company logos, and employee photos are compressed client-side to WebP, cached locally in IndexedDB (`msikaflo-media-v1`), and lazy-loaded from `/tenants/{tenantId}/media/{assetId}` without Firebase Storage Blaze fees.
+5. **Isolated Biometric Passkeys (`passkey-worker`):** WebAuthn / FIDO2 cryptographic challenges and public keys run in `msikaflo-passkeys` + Cloudflare D1 SQLite scoped by `tenant_id`.
 
 ---
 
@@ -25,130 +26,52 @@ MsikaFlo is architected as an **offline-first, edge-assisted, single-page applic
 
 ```mermaid
 graph TB
-    subgraph Client Tier [Progressive Web App - Browser / Tablet / Terminal]
-        UI[React 19 + Tailwind CSS v4 Layer]
-        Router[React Router DOM v7]
-        State[Zustand 5 State Stores]
-        Worker[Workbox Service Worker - Cache-First]
-        LocalDB[(IndexedDB 'idb' + Encrypted LocalStorage)]
-        
-        UI --> Router
-        Router --> State
-        State <--> LocalDB
-        Worker <--> UI
+    subgraph ClientTier ["Client Browser / PWA (https://msikaflo.web.app)"]
+        UI["React 19 + Tailwind CSS v4"]
+        Router["React Router DOM v7 (/welcome, /register, /billing, /admin, /s/:slug)"]
+        Stores["Zustand 5 Stores + Entitlements Guard"]
+        SW["Workbox Service Worker (58 precache entries)"]
+        LocalDB[("Firestore Persistent Cache + IndexedDB media/sync queue")]
+        UI --> Router --> Stores <--> LocalDB
+        SW <--> UI
     end
 
-    subgraph Edge CDN & Worker Tier [Cloudflare / Firebase Edge]
-        HostingCDN[Firebase Hosting Global CDN]
-        PasskeyWorker[Cloudflare Edge Worker - WebAuthn]
-        EdgeD1[(Cloudflare D1 SQLite Edge DB)]
-        
-        PasskeyWorker <--> EdgeD1
+    subgraph EdgeWorkers ["Cloudflare Free Tier"]
+        SaaSWorker["saas-worker (msikaflo-saas-api)\nAuth Claims, Billing, Storefront, Cron"]
+        PasskeyWorker["passkey-worker (msikaflo-passkeys)\nFIDO2 / WebAuthn"]
+        D1[("Cloudflare D1 SQLite\npasskeys & challenges")]
+        PasskeyWorker <--> D1
     end
 
-    subgraph Cloud Persistence Tier [Google Cloud & Firebase]
-        FirebaseAuth[Firebase Auth 12]
-        Firestore[(Firebase Firestore Cloud DB)]
-        Storage[(Firebase Cloud Storage - Media/Receipts)]
-        FCM[Firebase Cloud Messaging - Push Alerts]
+    subgraph FirebaseTier ["Google Firebase Spark Free Tier (jefinvestment-e1fc1)"]
+        Hosting["Firebase Hosting CDN"]
+        Auth["Firebase Auth (Custom Claims: tenantId, role, isSuperAdmin)"]
+        Firestore[("Cloud Firestore\nControl Plane + /tenants/{tenantId}/...")]
+        FCM["Firebase Cloud Messaging (Push Alerts)"]
     end
 
-    subgraph External & Messaging Subsystem
-        SMTP[Gmail SMTP / Resend Email Engine]
-        WhatsApp[WhatsApp API / Deep Link Dispatcher]
-    end
-
-    ClientApp -->|HTTP/2 Static Assets| HostingCDN
-    ClientApp -->|WebAuthn FIDO2 RPC| PasskeyWorker
-    ClientApp -->|Auth Tokens / Sessions| FirebaseAuth
-    State <-->|Offline Queue & WebSocket Sync| Firestore
-    ClientApp -->|Product Images| Storage
-    ClientApp -->|Push Registration| FCM
-    ClientApp -->|Orders & Invoices| WhatsApp
-    ClientApp -->|EOD Reports & Alerts| SMTP
+    UI -->|Static PWA Assets| Hosting
+    Stores -->|ID Token + REST| SaaSWorker
+    SaaSWorker -->|Admin REST API / Custom Claims| Auth
+    SaaSWorker -->|Control Plane + Payments + Tenant Provisioning| Firestore
+    UI -->|WebAuthn RPC| PasskeyWorker
+    PasskeyWorker -->|Custom Token + User Check| Auth
+    Stores <-->|Real-Time Tenant Listeners| Firestore
+    SaaSWorker -->|FCM v1 Push| FCM
 ```
 
 ---
 
-## 3. Component Hierarchy & Directory Architecture
+## 3. Control Plane vs Tenant Data Plane
 
-The client application follows strict functional domain decomposition:
-
-```
-frontend/src/
-├── components/          # Reusable UI widgets and presentation primitives
-│   ├── ui/              # Buttons, inputs, modals, toasts, badge primitives
-│   ├── Navigation.tsx   # Sidebar, desktop rail, and mobile drawer
-│   ├── Header.tsx       # Quick-stats, branch switcher, and user avatar
-│   ├── ProtectedRoute.tsx # Multi-role access control gateway
-│   └── ReceiptPrinter.tsx # Thermal receipt canvas and printing layout
-├── context/             # Global dependency injection providers (Auth, Theme)
-├── hooks/               # Custom lifecycle and hardware hooks
-│   ├── useNetwork.ts    # Browser online/offline event listener
-│   ├── useBarcode.ts    # Keyboard wedge and camera scanner driver
-│   └── useBiometrics.ts # WebAuthn authenticator detection and handshake
-├── pages/               # Top-level routed views
-│   ├── Dashboard.tsx    # Executive KPI overview and live charts
-│   ├── POS.tsx          # High-speed point of sale interface
-│   ├── Inventory.tsx    # SKU management and stock-in/out ledger
-│   ├── Stationery.tsx   # Print-shop unit-costing and production formulas
-│   ├── Storefront.tsx   # WhatsApp customer storefront
-│   ├── Employees.tsx    # Attendance, advances, and payroll roster
-│   ├── Expenses.tsx     # OPEX logging and daily cash disbursements
-│   └── Settings.tsx     # Hardware preferences, passkeys, and branch setup
-├── services/            # Infrastructure bridges
-│   ├── firebase.ts      # Firebase app initialization and Firestore instance
-│   ├── offlineSync.ts   # IndexedDB transactional queue worker
-│   └── passkeyClient.ts # WebAuthn browser API wrapper
-└── stores/              # Zustand state slices
-    ├── authStore.ts     # Session token, user metadata, role
-    ├── cartStore.ts     # Current POS transaction basket
-    └── syncStore.ts     # Offline queue depth and sync state
-```
+- **Control Plane (root collections, worker-written):** `packages`, `storeSlugs`, `tenants`, `payments`, `supportTickets`, `platformConfig`, `trialPhones`, `provisioningLogs`, `platformAuditLogs`.
+- **Tenant Data Plane (`/tenants/{tenantId}/...`):** `settings`, `users`, `products`, `media`, `sales`, `expenses`, `stationeryServices`, `employees`, `branches`, `onlineOrders`, `storefrontAnalytics`, `auditLogs`, `passwordRequests`.
 
 ---
 
-## 4. Build & Deployment Optimization
+## 4. Subscription & Entitlement Flow
 
-The production build pipeline leverages **Vite 6** with strict compilation flags:
-
-```typescript
-// vite.config.ts configuration architecture
-export default defineConfig({
-  plugins: [
-    react(),
-    tailwindcss(),
-    VitePWA({
-      registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'background.webp'],
-      manifest: {
-        name: 'MsikaFlo ERP',
-        short_name: 'MsikaFlo',
-        theme_color: '#0f172a',
-        background_color: '#020617',
-        display: 'standalone',
-        orientation: 'portrait-primary'
-      },
-      workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,webp}'],
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/firestore\.googleapis\.com\/.*/i,
-            handler: 'NetworkFirst',
-            options: { cacheName: 'firestore-cache' }
-          }
-        ]
-      }
-    })
-  ]
-});
-```
-
----
-
-## 5. Email & Notification Subsystem
-
-MsikaFlo employs a hybrid notification architecture:
-1. **Administrative Alerts & EOD Dispatches:** Handled via SMTP integration (configured in environment secrets with standard TLS on port 587) and Cloudflare Workers dispatchers.
-2. **Push Notifications:** Firebase Cloud Messaging (FCM) delivers urgent low-stock warnings, system lock announcements, and offline sync failure alerts to manager devices.
-3. **Customer Commerce Messages:** WhatsApp Universal URI schemes (`https://wa.me/<number>?text=<encoded_receipt>`) dispatch rich order summaries directly to customer phones without recurring SMS gateway fees.
+1. A new business signs up via `/register`, invoking `POST /v1/auth/register-tenant` on `saas-worker` for a 14-day trial (`trial` status, max 50 trial products).
+2. `frontend/src/lib/tenantContext.ts` + `frontend/src/lib/entitlements.ts` enforce active package limits (`maxBranches`, `maxUsers`, `maxProducts`, `maxEmployees`) and module toggles (`creditsEnabled`, `payrollEnabled`, `stationeryEnabled`, `storefrontEnabled`, `passkeysEnabled`, `aiFinderEnabled`).
+3. Customers renew externally via **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (NBM / Mo626)** on `/billing`; Indelible Super Admin approves references in `/admin` to activate or extend the tenant period.
+4. A daily Cloudflare Cron trigger (`0 6 * * *`) moves overdue trials/subscriptions into `grace` and then `suspended`.

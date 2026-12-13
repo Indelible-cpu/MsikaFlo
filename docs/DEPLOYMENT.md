@@ -1,88 +1,65 @@
 # Production Deployment Operations Guide
-## MsikaFlo — CI/CD Automation & CDN Infrastructure
+## MsikaFlo — CI/CD Automation, Firebase Hosting & Cloudflare Workers
 
-**Document Reference:** DEP-MSIKAFLO-2026-V2.5  
-**Version:** 2.5.1  
+**Document Reference:** DEP-MSIKAFLO-2026-V3.0  
+**Version:** 3.0.0  
 **Developer:** Indelible Technologies  
-**Target Environments:** Firebase Hosting CDN, Cloudflare Edge, Vercel Mirror  
-**Date:** November 2026  
+**Target Environments:** Firebase Hosting (`jefinvestment-e1fc1`), Cloudflare Workers (`saas-worker` & `passkey-worker`)  
+**Date:** 13 December 2026
 
 ---
 
 ## 1. Deployment Architecture Overview
 
-MsikaFlo employs an automated continuous integration and continuous deployment (CI/CD) pipeline backed by **GitHub Actions** and deployed to Google Cloud **Firebase Hosting** with global CDN edge delivery.
-
 ```mermaid
 flowchart LR
-    Developer[Developer Push to main] --> GH[GitHub Actions CI/CD Pipeline]
-    GH --> Check[Typecheck & Lint]
-    Check --> Build[Vite 6 Production Build]
-    Build --> Firebase[Firebase Hosting Edge CDN]
-    Build -.-> VercelMirror[Vercel Secondary Backup Mirror]
-    GH --> EdgeWorker[Cloudflare Wrangler Passkey Worker]
+    Developer["Push to main"] --> GH["GitHub Actions CI/CD"]
+    GH --> WorkerCheck["saas-worker: typecheck + 6 tests"]
+    WorkerCheck --> DeploySaaS["Deploy saas-worker (Cloudflare)"]
+    DeploySaaS --> BuildFE["Vite 6 + SaaS Frontend Build"]
+    BuildFE --> Firebase["Firebase Hosting + Firestore Rules (jefinvestment-e1fc1)"]
+    GH -->|passkey-worker/**| PasskeyCheck["passkey-worker: typecheck + 7 tests"]
+    PasskeyCheck --> DeployPasskey["Deploy passkey-worker (Cloudflare)"]
 ```
 
 ---
 
-## 2. GitHub Actions CI/CD Pipeline Configuration
+## 2. GitHub Actions CI/CD Pipelines
 
-Automated builds and deployments are governed by `.github/workflows/firebase-deploy.yml` (and `firebase-hosting-merge.yml`).
+### 2.1 Primary Pipeline (`.github/workflows/firebase-deploy.yml`)
+1. Runs on every push to `main` on `ubuntu-latest` with Node.js 24.
+2. Runs `npm run typecheck` and `npm test` inside `saas-worker/`.
+3. Deploys `saas-worker` via `cloudflare/wrangler-action@v3` with secrets `FIREBASE_SERVICE_ACCOUNT_JSON` and `OFFLINE_LEASE_SECRET`.
+4. Writes `.env.production.local` in `frontend/` (`VITE_SAAS_ENABLED=true`, `VITE_SAAS_API_URL`, `VITE_PASSKEY_API_URL`, `VITE_DEFAULT_STORE_SLUG=jef-investment`, and `VITE_FIREBASE_*`), runs `npm install && npm run build`.
+5. Deploys `frontend/dist` and `firestore.rules` to `jefinvestment-e1fc1` via `firebase-tools@15.34.0`.
 
-### 2.1 Workflow Pipeline Specification:
-1. **Runner Environment:** Ubuntu 24.04 LTS (`ubuntu-latest`) configured with Node.js 24 LTS.
-2. **Frontend Build:**
-   - Injects production environment variables (`VITE_FIREBASE_*`, `VITE_PASSKEY_API_URL`, etc.).
-   - Runs `npm install` and `npm run build` inside `frontend/`.
-   - Generates production static assets and Workbox PWA service worker in `frontend/dist/`.
-3. **Authentication:** Decodes the `FIREBASE_SERVICE_ACCOUNT` GCP secret and sets `GOOGLE_APPLICATION_CREDENTIALS`.
-4. **Deploy Execution:** Executes `firebase deploy --only hosting` pinned to target `msikaflo` / `jefinvestment-e1fc1`.
-5. **Security Rules Synchronization:** Automatically deploys `firestore.rules` and `storage.rules`.
+### 2.2 Passkey Worker Pipeline (`.github/workflows/deploy-passkey-worker.yml`)
+Runs automatically on changes inside `passkey-worker/**`: validates TypeScript + 7 tests, runs D1 migrations (when `Account.D1` permission is attached to token), and deploys `msikaflo-passkeys`.
 
 ---
 
 ## 3. GitHub Repository Secrets Reference
 
-The following secrets must be populated under **Repository Settings → Secrets and variables → Actions**:
-
-| Secret Key | Domain / Purpose | Example Value |
-|---|---|---|
-| `FIREBASE_SERVICE_ACCOUNT_JEFINVESTMENT` | GCP Service Account JSON key | `{"type": "service_account", "project_id": ...}` |
-| `CLOUDFLARE_API_TOKEN` | Edge Worker Deployment Token | `cf_tok_xxxxxxxxxxxxxxxxxxxxxxxx` |
-| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Organization Account ID | `4f8c9b2a1e0d3c5f7a6b8c9d0e1f2a3b` |
-| `DATABASE_URL` | PostgreSQL Connection Pooler URL | `postgresql://user:pass@host/db?sslmode=require` |
-| `JWT_SECRET` | Edge Token Signing Key | `64-character-hex-random-string` |
+| Secret Key | Purpose |
+|---|---|
+| `FIREBASE_SERVICE_ACCOUNT_JEFINVESTMENT` | Service account JSON for `jefinvestment-e1fc1` (Hosting/Rules deploy + `saas-worker` Admin access) |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token for Workers deployment |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Account ID |
+| `SAAS_OFFLINE_LEASE_SECRET` | Random secret signing 7-day offline lease JWTs in `saas-worker` |
+| `DATABASE_URL` / `JWT_SECRET` / `VITE_API_BASE_URL` | Legacy workflow secrets retained for compatibility |
 
 ---
 
-## 4. Manual Deployment via Firebase CLI
-
-If deploying hotfixes directly from an authorized administrative workstation:
+## 4. Manual CLI Fallback
 
 ```bash
-# 1. Build frontend artifacts
-cd frontend
-npm install
-npm run build
-cd ..
+# Build & deploy frontend + strict multi-tenant Firestore rules
+npm --prefix frontend run build
+firebase deploy --only hosting,firestore:rules --project jefinvestment-e1fc1
 
-# 2. Authenticate with Firebase
-firebase login
-
-# 3. Test locally with Firebase Emulator
-firebase emulators:start --only hosting
-
-# 4. Deploy live to production
-firebase deploy --only hosting --project jefinvestment-e1fc1
+# Deploy Cloudflare Workers manually
+npm --prefix saas-worker run deploy
+npm --prefix passkey-worker run deploy
 ```
 
----
-
-## 5. Vercel Secondary Deployment Mirror
-
-For high-availability redundancy, MsikaFlo maintains configuration for zero-downtime failover to Vercel:
-1. Connect the GitHub repository to Vercel.
-2. Set Root Directory to `frontend`.
-3. Framework Preset: **Vite**.
-4. Configure mirrored environment variables identical to `.env.example`.
-5. Production branch: `main` automatically triggers mirror preview and production builds.
+> **Windows IPv6 Note:** If Node CLI tools experience TLS timeouts on Windows IPv6 networks, run Node with `--dns-result-order=ipv4first` or an IPv4 socket wrapper.

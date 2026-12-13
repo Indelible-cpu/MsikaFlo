@@ -44,8 +44,8 @@ Password authentication and offline login capabilities remain fully intact and o
    - Relational storage for public credentials (`passkeys` table) and short-lived challenges (`challenges` table).
    - Never stores biometrics, raw private keys, or passwords.
 4. **Firebase Integration**:
-   - Verifies user account status (`isActive`, `isSuspended`) against Firestore `users/{uid}` before token generation.
-   - Exchanges custom token with `signInWithCustomToken()`, preserving existing roles, Firestore rules, and session state.
+   - Verifies user account status (`isActive`, `isSuspended`) against tenant-scoped Firestore (`/tenants/{tenantId}/users/{uid}`) before token generation.
+   - Exchanges custom token with `signInWithCustomToken()`, stamping `tenantId`, `role`, and `isSuperAdmin` claims cleanly into the Firebase Auth session.
 
 ---
 
@@ -65,15 +65,18 @@ Password authentication and offline login capabilities remain fully intact and o
 │   └── package.json
 ├── passkey-worker/
 │   ├── src/
-│   │   └── index.ts                   # Worker endpoints, rate limiter & WebAuthn logic
+│   │   └── index.ts                   # Worker endpoints, rate limiter, tenant resolution & WebAuthn logic
 │   ├── migrations/
-│   │   └── 0001_initial.sql           # D1 database schema
+│   │   ├── 0001_initial.sql           # Initial passkeys & challenges schema
+│   │   ├── 0002_multi_tenant.sql      # Adds tenant_id & idx_passkeys_tenant_user index
+│   │   └── 0003_backfill_legacy_tenant.sql # Stamps DEFAULT_TENANT_ID on legacy passkeys
 │   ├── test-worker.mjs                # Automated unit and security test suite
 │   ├── package.json                   # Worker dependencies and npm scripts
 │   ├── tsconfig.json                  # Strict TypeScript configuration
-│   └── wrangler.jsonc                 # Worker configuration & D1 binding
+│   └── wrangler.jsonc                 # Worker configuration, DEFAULT_TENANT_ID & D1 binding
 └── .github/workflows/
-    └── passkey-feature-check.yml      # CI check for build, typecheck, and tests
+    ├── passkey-feature-check.yml      # CI check for build, typecheck, and tests
+    └── deploy-passkey-worker.yml      # Automated CI deployment for passkey-worker
 ```
 
 ---
@@ -95,7 +98,7 @@ Password authentication and offline login capabilities remain fully intact and o
    - Untrusted origins are rejected immediately with HTTP 403 `{"error":"Origin not allowed."}`.
    - Dynamic WebAuthn RP resolution:
      - Local dev (`localhost`, `127.0.0.1`) uses `rpId: 'localhost'`.
-     - Production uses `rpId: 'jefinvestment-e1fc1.web.app'`.
+     - Production uses `rpId: 'msikaflo.web.app'` (`EXPECTED_ORIGIN: https://msikaflo.web.app`).
 4. **Account Status Verification**:
    - Before issuing custom tokens, Firestore is queried to confirm `isActive !== false` and `isSuspended !== true`.
    - Deactivated or suspended accounts are rejected with HTTP 403.

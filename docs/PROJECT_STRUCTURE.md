@@ -1,105 +1,101 @@
 # Codebase & Project Filesystem Structure
 ## MsikaFlo — Guided Walkthrough of Directories & Modules
 
-**Document Reference:** STR-MSIKAFLO-2026-V2.5  
-**Version:** 2.5.1  
+**Document Reference:** STR-MSIKAFLO-2026-V3.0  
+**Version:** 3.0.0  
 **Developer:** Indelible Technologies  
-**Date:** November 2026  
+**Date:** 13 December 2026
 
 ---
 
 ## 1. Top-Level Repository Overview
 
-```
+```text
 c:\MsikaFlo\
-├── .github/                 # GitHub Actions CI/CD workflows and automation scripts
-├── docs/                    # Standardized technical and operational documentation
-├── frontend/                # Client Progressive Web App (React 19 + TypeScript + Vite)
-├── passkey-worker/          # Cloudflare Edge Worker for FIDO2/WebAuthn biometrics
-├── .env.example             # Clean environment variable template
-├── .firebaserc              # Firebase project and hosting target aliases
-├── firebase.json            # Firebase Hosting rewrites, headers, and rules mapping
-├── firestore.indexes.json   # Composite index definitions for Firestore queries
-├── firestore.rules          # Security rules governing collection reads and writes
-├── storage.rules            # Firebase Storage security policies for user uploads
-├── CHANGELOG.md             # Semantic version history (Keep a Changelog standard)
-├── LICENSE                  # Enterprise proprietary software license agreement
-├── package.json             # Workspace-level package manifest
-└── README.md                # Primary repository gateway and quickstart
+├── .github/workflows/       # GitHub Actions CI/CD pipelines
+├── docs/                    # Engineering, operations, and compliance documentation
+├── frontend/                # Client PWA (React 19 + TypeScript 5 + Vite 6)
+├── saas-worker/             # Cloudflare Worker: SaaS control plane, billing, cron & storefront API
+├── passkey-worker/          # Cloudflare Worker + D1: FIDO2/WebAuthn multi-tenant biometrics
+├── .env.example             # Root environment reference
+├── .firebaserc              # Firebase project alias (jefinvestment-e1fc1)
+├── firebase.json            # Firebase Hosting, Firestore rules/indexes & Storage config
+├── firestore.rules          # Strict multi-tenant security rules (/tenants/{tenantId}/...)
+├── firestore.indexes.json   # Firestore composite index definitions
+├── storage.rules            # Firebase Storage security rules
+├── CHANGELOG.md             # Keep a Changelog version history
+├── LICENSE                  # Proprietary license agreement (Indelible Technologies)
+├── package.json             # Root npm helper scripts
+└── README.md                # Primary repository overview
 ```
 
 ---
 
-## 2. `.github/workflows/` — Automation & CI/CD Pipelines
+## 2. `.github/workflows/` — CI/CD Pipelines
 
-- `firebase-deploy.yml`: Primary automated pipeline deploying `frontend/dist/` to Firebase Hosting on merge to `main`.
-- `passkey-feature-check.yml`: Automated testing and linting of the Cloudflare passkey worker.
-- `deploy-backend.yml`: Automated Cloudflare Wrangler deployment pipeline for backend microservices.
-- `run-migration.yml`: Automated Prisma schema push and database seeding runner.
-
----
-
-## 3. `docs/` — Engineering & Operational Documentation
-
-- [docs/SRS.md](file:///C:/MsikaFlo/docs/SRS.md): ISO/IEC/IEEE 29148 & IEEE 830 functional requirements, personas, data dictionary, and RTM.
-- [docs/ADMIN_GUIDE.md](file:///C:/MsikaFlo/docs/ADMIN_GUIDE.md): Operations manual for internal staff, order processing, and newsletter dispatches.
-- [docs/TESTING.md](file:///C:/MsikaFlo/docs/TESTING.md): 10 end-to-end test cases and Lighthouse performance targets.
-- [docs/DATABASE.md](file:///C:/MsikaFlo/docs/DATABASE.md): PostgreSQL/Prisma connection pooling, models, migrations, and Firestore collections.
-- [docs/DISASTER_RECOVERY.md](file:///C:/MsikaFlo/docs/DISASTER_RECOVERY.md): Severity tiers, rollback procedures, failover, and RCA templates.
-- [docs/ARCHITECTURE.md](file:///C:/MsikaFlo/docs/ARCHITECTURE.md): System technical blueprint, component hierarchy, and PWA design.
-- [docs/DEPLOYMENT.md](file:///C:/MsikaFlo/docs/DEPLOYMENT.md): Step-by-step operations guide for Firebase Hosting and Vercel mirror.
-- [docs/API.md](file:///C:/MsikaFlo/docs/API.md): REST endpoints, edge handlers, Bearer token security, and cURL examples.
-- [docs/PROJECT_STRUCTURE.md](file:///C:/MsikaFlo/docs/PROJECT_STRUCTURE.md): Filesystem directory guide across all subsystems.
-- [docs/CONTRIBUTING.md](file:///C:/MsikaFlo/docs/CONTRIBUTING.md): Branching strategy, Conventional Commits, and PR review workflow.
-- [docs/SECURITY.md](file:///C:/MsikaFlo/docs/SECURITY.md): Vulnerability disclosure, credential hygiene, and parameterized protection.
+- `firebase-deploy.yml`: Validates & deploys `saas-worker`, builds SaaS-enabled `frontend/`, and deploys Hosting + `firestore.rules` to `jefinvestment-e1fc1`.
+- `deploy-passkey-worker.yml`: Validates, migrates D1 (when permitted), and deploys `msikaflo-passkeys`.
+- `passkey-feature-check.yml`: Validation checks for biometric passkeys.
+- `deploy-frontend.yml` / `deploy-backend.yml` / `run-migration.yml`: Legacy Cloudflare Pages mirror & pre-SaaS workflow definitions.
 
 ---
 
-## 4. `frontend/` — Client Progressive Web App
+## 3. `saas-worker/` — SaaS Control Plane Worker
 
-```
-frontend/
-├── public/                  # Static static assets copied directly to dist/
-│   ├── favicon.ico          # Application favicon
-│   ├── icons/               # PWA maskable icons (192x192, 512x512)
-│   └── background.webp      # Cosmic background asset preloaded in <head>
+```text
+saas-worker/
+├── scripts/
+│   ├── bootstrap-platform.mjs       # Seeds packages, Super Admin claims, and billing config
+│   └── migrate-legacy-to-tenant.mjs # Non-destructive root -> /tenants/{tenantId} migration
 ├── src/
-│   ├── components/          # Reusable React UI presentation components
-│   │   ├── Navigation.tsx   # Responsive desktop rail and mobile drawer
-│   │   ├── Header.tsx       # Live status, branch selector, and user avatar
-│   │   ├── ReceiptPrinter.tsx # Thermal canvas layout for receipt generation
-│   │   └── ProtectedRoute.tsx # Multi-role access control gateway
-│   ├── context/             # Global dependency injection providers (Auth, Theme)
-│   ├── hooks/               # Custom hardware and network hooks (useNetwork, useBarcode)
-│   ├── pages/               # Top-level view controllers
-│   │   ├── POS.tsx          # Point of Sale high-speed cash register
-│   │   ├── Dashboard.tsx    # Live KPI revenue and sales analytics
-│   │   ├── Inventory.tsx    # Stock ledger and SKU catalog
-│   │   ├── Stationery.tsx   # Print manufacturing costing formulas
-│   │   ├── Storefront.tsx   # Public customer storefront with WhatsApp checkout
-│   │   ├── Employees.tsx    # HR attendance and payroll advance ledger
-│   │   ├── Expenses.tsx     # OPEX cash outflow register
-│   │   └── Settings.tsx     # Hardware and biometric passkey management
-│   ├── services/            # Infrastructure bridges (Firebase, IndexedDB, WebAuthn)
-│   ├── stores/              # Zustand 5 persistent state stores
-│   ├── index.css            # Tailwind CSS v4 styling rules and custom variables
-│   └── main.tsx             # Root React 19 entrypoint mounting to DOM
-├── index.html               # Main HTML entrypoint with preconnect hints
-├── package.json             # Frontend dependency manifest
-├── tsconfig.json            # Strict TypeScript compiler options
-└── vite.config.ts           # Vite 6 configuration + Workbox PWA plugin
+│   ├── firebaseAdmin.ts             # Service Account JWT auth & Firestore/Auth REST bridge
+│   ├── index.ts                     # Hono-free Worker router, CORS, endpoints & daily Cron
+│   ├── lease.ts                     # 7-day HMAC offline entitlement lease signer/verifier
+│   ├── packages.ts                  # Basic / Professional / Enterprise pricing & quotas
+│   ├── payments.ts                  # External channels (Airtel, Mpamba, NBS, NBM) & billing math
+│   └── types.ts                     # Shared TypeScript interfaces & Env bindings
+├── test-worker.mjs                  # Automated security & contract tests (6/6)
+└── wrangler.jsonc                   # Worker config, daily cron ("0 6 * * *") & runtime vars
 ```
 
 ---
 
-## 5. `passkey-worker/` — Cloudflare Edge Biometrics
+## 4. `passkey-worker/` — Multi-Tenant Biometrics
 
-```
+```text
 passkey-worker/
-├── migrations/              # Cloudflare D1 SQL schema migrations
-│   └── 0001_create_passkeys.sql # Passkey credentials and challenge storage
-├── src/
-│   └── index.ts             # WebAuthn assertion/attestation verification engine
-├── wrangler.jsonc           # Cloudflare Worker configuration and D1 database binding
-└── package.json             # Worker dependencies (@simplewebauthn/server, etc.)
+├── migrations/
+│   ├── 0001_initial.sql             # Initial passkeys & challenges tables
+│   ├── 0002_multi_tenant.sql        # Adds tenant_id & idx_passkeys_tenant_user index
+│   └── 0003_backfill_legacy_tenant.sql
+├── src/index.ts                     # WebAuthn registration/auth endpoints & rate limiting
+├── test-worker.mjs                  # Automated WebAuthn unit/security tests (7/7)
+└── wrangler.jsonc                   # Worker config, DEFAULT_TENANT_ID & D1 PASSKEYS_DB binding
+```
+
+---
+
+## 5. `frontend/src/` — Client Progressive Web App
+
+```text
+frontend/src/
+├── components/              # Layout, ProtectedRoute, BarcodeScanner, CameraCaptureModal, CameraOcrModal,
+│                            # MediaImage, ProfilePhotoModal, ReceiptPreviewModal, ShopMapModal, AuditLogs,
+│                            # StorefrontAnalyticsWidget
+├── hooks/                   # useSyncEngine, useImageEmbedding, useEmbeddingPrewarm
+├── lib/                     # firebase.ts (tenantCollection/tenantDoc), tenantContext.ts, entitlements.ts
+├── pages/
+│   ├── admin/SuperAdminDashboard.tsx # Indelible Technologies platform console (/admin)
+│   ├── Landing.tsx          # Public SaaS landing page (/welcome)
+│   ├── Register.tsx         # Tenant onboarding & 14-day trial registration (/register)
+│   ├── Billing.tsx          # External Malawi payments submission & plan view (/billing)
+│   ├── Storefront.tsx       # Public WhatsApp storefront (/s/:slug, /store, /shop)
+│   ├── POS.tsx, Sales.tsx, Inventory.tsx, StationeryServices.tsx, CreditManagement.tsx,
+│   │   Expenses.tsx, OnlineOrders.tsx, Employees.tsx, EmployeeProfile.tsx, EmployeeHistory.tsx,
+│   │   EmployeePayslip.tsx, Branches.tsx, Reports.tsx, ProductFinder.tsx, Settings.tsx, Login.tsx
+├── services/                # mediaService.ts (WebP + IndexedDB zero-egress), storefrontAnalytics.ts
+├── store/                   # authStore, cartStore, dataStore, settingsStore, branchStore,
+│                            # stationeryStore, auditStore, syncQueueStore, storefrontCartStore, themeStore
+└── utils/                   # passkeys.ts, pushNotifications.ts, profitUtils.ts, invoiceNumber.ts,
+                             # pwaUpdate.ts, version.ts
 ```

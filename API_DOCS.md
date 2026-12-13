@@ -1,273 +1,83 @@
 # API & Realtime Data Architecture
 
-**MsikaFlo** operates on a fully serverless architecture powered by **Firebase Authentication**, **Google Cloud Firestore**, **Firebase Storage**, **Firebase Cloud Messaging (FCM)**, and **Zustand** state management stores.
+**MsikaFlo** combines **Cloudflare Workers** (`saas-worker` & `passkey-worker`) with tenant-scoped **Firebase Firestore** listeners (`onSnapshot`) and **Firebase Auth Custom Claims**.
 
 > **Developer:** Indelible Technologies — [indelibletechnologiesmw@gmail.com](mailto:indelibletechnologiesmw@gmail.com)  
-> **Last updated:** 31 October 2026
+> **SaaS API URL:** `https://msikaflo-saas-api.dicksonpetroj1.workers.dev`  
+> **Passkey API URL:** `https://msikaflo-passkeys.dicksonpetroj1.workers.dev`  
+> **Last updated:** 13 December 2026
 
 ---
 
-## 1. Authentication Service (`authStore.ts` & `passkeys.ts`)
+## 1. SaaS Control-Plane API (`saas-worker`)
 
-### Standard Sign In
-```ts
-signInWithEmailAndPassword(auth, email, password)
-```
+All authenticated calls supply a Firebase Auth ID Token (`Authorization: Bearer <firebase_id_token>`), verified via Google public JWKS certificates inside `saas-worker`.
 
-### Biometric & Passkey Microservice (`https://msikaflo-passkeys.dicksonpetroj1.workers.dev`)
-The biometric passkey system operates as an isolated Cloudflare Worker with a dedicated D1 SQLite database (`msikaflo-passkeys`):
-
-| Method | Endpoint | Description | Auth Required |
-|---|---|---|---|
-| `POST` | `/v1/auth/options` | Generates WebAuthn authentication challenge for a given email | No (rate limited) |
-| `POST` | `/v1/auth/verify` | Verifies cryptographic assertion signature and returns Firebase Custom Token | No (rate limited) |
-| `POST` | `/v1/register/options` | Generates WebAuthn registration options for logged-in user | Yes (Firebase ID Token) |
-| `POST` | `/v1/register/verify` | Verifies attestation and saves credential public key to D1 | Yes (Firebase ID Token) |
-| `GET` | `/v1/credentials` | Lists user's registered devices and passkeys | Yes (Firebase ID Token) |
-| `DELETE` | `/v1/credentials/:id` | Removes a registered passkey credential | Yes (Firebase ID Token) |
-| `GET` | `/health` | Microservice liveness and status check | No |
-
-```ts
-// Authenticate with hardware biometric
-const customToken = await authenticateWithPasskey(email);
-await useAuthStore.getState().passkeyLogin(customToken);
-```
-
-### Password Persistence
-| Mode | Firebase Persistence | Behaviour |
+### Public & Onboarding Routes
+| Method | Endpoint | Description |
 |---|---|---|
-| Remember Me **ON** | `browserLocalPersistence` | Session survives browser close; email pre-filled on next visit |
-| Remember Me **OFF** | `browserSessionPersistence` | Session ends on browser close; form fields reset on logout |
+| `GET` | `/health` | Service liveness & project ID check |
+| `GET` | `/v1/packages` | Returns active subscription packages (`basic`, `professional`, `enterprise`) |
+| `POST` | `/v1/auth/register-tenant` | Provisions new tenant workspace, owner Firebase Auth user, custom claims, trial period, and `storeSlugs` entry |
+| `GET` | `/v1/storefront/:slug` | Public business catalog (returns active products **without wholesale `costPrice`**) |
+| `GET` | `/v1/storefront/:slug/media/:assetId` | Publicly resolves a storefront product image/logo WebP asset |
+| `POST` | `/v1/storefront/:slug/orders` | Submits a customer WhatsApp/storefront order into `/tenants/{tenantId}/onlineOrders` |
+| `POST` | `/v1/storefront/:slug/analytics` | Records storefront view, product view, WhatsApp click, or order event |
 
-### Self-Service Password Reset
-```ts
-sendPasswordResetEmail(auth, email)
-```
-Triggered from the **Forgot Password** screen. Firebase sends an official password-reset email to the user's registered address. No Admin action required.
+### Tenant Member & Admin Routes (Firebase ID Token Required)
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/v1/tenant/lease` | Signs a 7-day HMAC offline entitlement lease JWT for the authenticated tenant |
+| `POST` | `/v1/tenant/users` | Creates staff account (`ADMIN`/`MANAGER`/`CASHIER`) within plan `maxUsers` quota and stamps custom claims |
+| `PATCH` | `/v1/tenant/users/:uid` | Updates staff role, branch assignment, or active/suspended state |
+| `POST` | `/v1/tenant/users/:uid/reset-password` | Resets a staff member's Firebase Auth password (Tenant Admin only) |
+| `DELETE` | `/v1/tenant/users/:uid` | Deletes staff user from Auth and `/tenants/{tenantId}/users` |
+| `POST` | `/v1/notify` | Dispatches FCM push notifications to active tokens inside the caller's tenant |
+| `GET` | `/v1/billing/accounts` | Lists Indelible external payment channels (**Airtel Money**, **TNM Mpamba**, **NBS Bank**, **NBM / Mo626**) |
+| `POST` | `/v1/billing/manual-payment` | Submits an external payment reference (`txRef`) for Super Admin review |
+| `GET` | `/v1/billing/history` | Lists the caller tenant's payment submissions and statuses |
+| `POST` | `/v1/media/upload` | Optional R2 media upload endpoint (when R2 binding is enabled) |
+| `GET` | `/v1/media/:key` | Reads uploaded R2 object when R2 binding is active |
+| `POST` | `/v1/support/tickets` | Submits a support request from the tenant workspace |
 
-### Offline Credential Caching
-On successful login the `authStore` stores a SHA-256 hash of the user's password in `localStorage`. When `navigator.onLine === false`, the login form verifies the entered password against this hash to authenticate offline without a Firebase round-trip. The hash is never transmitted over the network.
-
-### Sign Out & Listener Cleanup
-```ts
-signOut(auth)  // → triggers unsubscribeAllListeners()
-```
-Cleanly terminates all background Firestore `onSnapshot` subscriptions before the session ends.
-
-### Real-Time Profile Listener
-```ts
-onSnapshot(doc(db, 'users', uid))
-```
-Keeps the logged-in user's role, branch, and profile picture updated in real time across all open sessions.
-
----
-
-## 2. Product & Inventory (`cartStore.ts`)
-
-```ts
-// Listen to full product catalogue
-onSnapshot(collection(db, 'products'))
-
-// Decrement stock on sale
-updateDoc(doc(db, 'products', id), { stock: increment(-qty) })
-
-// Listen to user's held carts
-onSnapshot(collection(db, 'users', userId, 'heldCarts'))
-
-// Save a held cart
-setDoc(doc(db, 'users', userId, 'heldCarts', cartId), cartData)
-
-// Delete a held cart on resume
-deleteDoc(doc(db, 'users', userId, 'heldCarts', cartId))
-```
-
-### AI Product Finder (TensorFlow.js + MobileNet)
-The AI Product Scanner uses `@tensorflow/tfjs` with the MobileNet model to identify products from camera images. The top-3 predicted labels are matched against the product catalogue in `cartStore`. No external API call is made — inference runs entirely on-device.
-
-### Barcode Scanner
-The barcode scanner reads a product's `barcode` field in the `products` collection. On a successful scan, the matching product is added directly to the active POS cart.
+### Indelible Super Admin Routes (`isSuperAdmin: true` Custom Claim Required)
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/v1/admin/overview` | Platform summary: tenant counts, MRR estimate, pending external payments, and support tickets |
+| `PATCH` | `/v1/admin/tenants/:tenantId` | Updates tenant status (`trial`, `active`, `grace`, `suspended`), package, or `currentPeriodEnd` extension |
+| `POST` | `/v1/admin/payments/:txRef/review` | Approves or rejects a pending external payment; extends subscription period by 30d or 365d on approval |
+| `PUT` | `/v1/admin/billing-accounts` | Updates receiving Airtel Money, TNM Mpamba, NBS, and NBM account numbers/names |
+| `PUT` | `/v1/admin/packages/:packageId` | Updates pricing or limits for `basic`, `professional`, or `enterprise` |
+| `PATCH` | `/v1/admin/support/:ticketId` | Updates support ticket status and Super Admin response note |
 
 ---
 
-## 3. Sales & Transactions (`dataStore.ts`)
+## 2. Biometric & Passkey Microservice (`passkey-worker`)
 
-```ts
-// Listen to all sales (most recent first)
-onSnapshot(query(collection(db, 'sales'), orderBy('createdAt', 'desc')))
-
-// Listen to outstanding credit sales
-onSnapshot(query(collection(db, 'sales'), where('isCredit', '==', true)))
-
-// Process a new sale (atomic batch)
-const batch = writeBatch(db)
-batch.set(doc(collection(db, 'sales')), saleData)        // write sale record
-// for each item: decrement product stock
-batch.update(doc(db, 'products', item.productId), { stock: increment(-item.qty) })
-await batch.commit()
-
-// Record a credit repayment
-updateDoc(doc(db, 'sales', saleId), { creditPaid: increment(amount) })
-```
+| Method | Endpoint | Auth Required | Description |
+|---|---|---|---|
+| `GET` | `/health` | No | Worker health & RP/D1 status |
+| `POST` | `/v1/auth/options` | No (rate limited) | Generates WebAuthn challenge for user email (scoped by `tenant_id` / `DEFAULT_TENANT_ID`) |
+| `POST` | `/v1/auth/verify` | No (rate limited) | Verifies FIDO2 signature and returns a Firebase Custom Token |
+| `POST` | `/v1/register/options` | Yes (ID Token) | Generates WebAuthn registration options for authenticated staff |
+| `POST` | `/v1/register/verify` | Yes (ID Token) | Verifies attestation and stores credential public key in Cloudflare D1 |
+| `GET` | `/v1/credentials` | Yes (ID Token) | Lists registered passkeys for the caller's `tenant_id` + `user_id` |
+| `DELETE` | `/v1/credentials/:id` | Yes (ID Token) | Deletes a passkey owned by the caller |
 
 ---
 
-## 4. Expenses (`dataStore.ts`)
+## 3. Tenant-Scoped Firestore Realtime Data (`frontend/src/lib/firebase.ts`)
 
-```ts
-onSnapshot(query(collection(db, 'expenses'), orderBy('createdAt', 'desc')))
-addDoc(collection(db, 'expenses'), expenseData)
-```
-
----
-
-## 5. Branches (`dataStore.ts`)
-
-```ts
-// Listen to all branches
-onSnapshot(collection(db, 'branches'))
-
-// Add a new branch
-addDoc(collection(db, 'branches'), branchData)
-
-// Update branch details
-updateDoc(doc(db, 'branches', branchId), updates)
-
-// Deactivate a branch
-updateDoc(doc(db, 'branches', branchId), { isActive: false })
-```
-
----
-
-## 6. Online Orders (`dataStore.ts`)
-
-Orders submitted via the public Online Storefront (`/store` route, accessible without login).
-
-```ts
-// Submit an order (public — no auth required, Firestore rules allow write)
-addDoc(collection(db, 'onlineOrders'), orderData)
-
-// Listen to all incoming orders (Admin/Manager)
-onSnapshot(query(collection(db, 'onlineOrders'), orderBy('createdAt', 'desc')))
-
-// Update order status
-updateDoc(doc(db, 'onlineOrders', orderId), { status: 'processing' | 'completed' | 'cancelled' })
-```
-
----
-
-## 7. Password Reset Requests (`dataStore.ts`)
-
-For users who cannot use self-service password reset (e.g. no email access).
-
-```ts
-// Submit a request (user)
-addDoc(collection(db, 'passwordRequests'), {
-  userId, userName, userEmail, reason,
-  status: 'pending',
-  requestedAt: Date.now()
-})
-
-// Listen to all pending requests (Admin only)
-onSnapshot(query(
-  collection(db, 'passwordRequests'),
-  where('status', '==', 'pending')
-))
-
-// Resolve a request (Admin)
-updateDoc(doc(db, 'passwordRequests', requestId), {
-  status: 'approved' | 'rejected',
-  resolvedAt: Date.now(),
-  resolvedBy: adminName
-})
-```
-
----
-
-## 8. Stationery Services (`stationeryStore.ts`)
-
-```ts
-onSnapshot(collection(db, 'stationeryServices'))
-addDoc(collection(db, 'stationeryServices'), serviceData)
-updateDoc(doc(db, 'stationeryServices', id), updates)
-deleteDoc(doc(db, 'stationeryServices', id))
-```
-
----
-
-## 9. Employees (`dataStore.ts`)
-
-```ts
-// Listen to all employees
-onSnapshot(collection(db, 'employees'))
-
-// Listen to an employee's payslip history
-onSnapshot(collection(db, 'employees', employeeId, 'payslips'))
-
-// Issue a payslip
-addDoc(collection(db, 'employees', employeeId, 'payslips'), payslipData)
-```
-
----
-
-## 10. Settings & Audit Logs
-
-```ts
-// Global settings (single document)
-onSnapshot(doc(db, 'settings', 'global'))
-updateDoc(doc(db, 'settings', 'global'), updates)
-
-// Audit logs (most recent 100 entries)
-onSnapshot(query(
-  collection(db, 'auditLogs'),
-  orderBy('timestamp', 'desc'),
-  limit(100)
-))
-
-// Write an audit entry
-addDoc(collection(db, 'auditLogs'), {
-  action, details, user, userId,
-  timestamp: Date.now()
-})
-```
-
----
-
-## 11. Firebase Storage
-
-```ts
-import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage'
-
-// Upload employee photo
-const storageRef = ref(storage, `employees/${employeeId}/photo.jpg`)
-await uploadBytes(storageRef, file)
-const photoUrl = await getDownloadURL(storageRef)
-
-// Upload product image
-const productRef = ref(storage, `products/${productId}/image.jpg`)
-await uploadBytes(productRef, file)
-```
-
----
-
-## 12. Firebase Cloud Messaging (FCM)
-
-FCM push notifications are delivered to Admin/Manager devices for:
-
-| Event | Topic / Token |
-|---|---|
-| New online order received | Admin FCM token |
-| Product stock below reorder level | Manager FCM token |
-| Password reset request submitted | Admin FCM token |
-
-FCM tokens are registered on login via the `messaging` Firebase SDK and stored in the user's `users/{uid}` document.
-
----
-
-## 13. Error Handling
-
-All Firestore write operations are wrapped in `try/catch`. On failure:
-
-1. The transaction is saved to the **local pending queue** in `localStorage`.
-2. A toast alert notifies the user that the operation is queued offline.
-3. The Dashboard **Pending Syncs** counter increments.
-4. On next `window.online` event, all queued operations are retried automatically.
+Client Zustand stores resolve all operational collections dynamically via `tenantCollection(name)` and `tenantDoc(name, id)`:
+- `/tenants/{tenantId}/products`
+- `/tenants/{tenantId}/sales`
+- `/tenants/{tenantId}/expenses`
+- `/tenants/{tenantId}/employees` (including attendance/advances/payslips subcollections)
+- `/tenants/{tenantId}/branches`
+- `/tenants/{tenantId}/stationeryServices`
+- `/tenants/{tenantId}/onlineOrders`
+- `/tenants/{tenantId}/storefrontAnalytics`
+- `/tenants/{tenantId}/media`
+- `/tenants/{tenantId}/settings/general`
+- `/tenants/{tenantId}/users/{uid}` and `/tenants/{tenantId}/users/{uid}/heldCarts/{cartId}`
+- `/tenants/{tenantId}/auditLogs` & `/tenants/{tenantId}/passwordRequests`

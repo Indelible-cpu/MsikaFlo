@@ -1,88 +1,66 @@
-# Deployment Guide — GitHub Actions & Firebase Hosting
+# Deployment Guide — GitHub Actions, Firebase Hosting & Cloudflare Workers
 
-**MsikaFlo** is continuously built and automatically deployed to **Firebase Hosting** using **GitHub Actions**.
+**MsikaFlo** deploys automatically on push to `main` via **GitHub Actions**, hosting the frontend PWA + Firestore Rules on **Firebase (`jefinvestment-e1fc1`)** and the control-plane & passkey APIs on **Cloudflare Workers Free Tier**.
 
 > **Developer:** Indelible Technologies — [indelibletechnologiesmw@gmail.com](mailto:indelibletechnologiesmw@gmail.com)  
-> **Repository:** [github.com/Indelible-cpu/Jefinvestment](https://github.com/Indelible-cpu/Jefinvestment)  
-> **Last updated:** 13 October 2026
+> **Repository:** [github.com/Indelible-cpu/MsikaFlo](https://github.com/Indelible-cpu/MsikaFlo)  
+> **Production URL:** [https://msikaflo.web.app](https://msikaflo.web.app)  
+> **Last updated:** 13 December 2026
 
 ---
 
-## 1. Automated CI/CD Pipeline (GitHub Actions)
+## 1. Automated CI/CD Pipelines (GitHub Actions)
 
-Continuous Integration & Deployment is configured in `.github/workflows/deploy.yml`.
+### Primary Production Pipeline (`.github/workflows/firebase-deploy.yml`)
+Triggered on every push to `main`:
+1. **Validate `saas-worker`:** Installs dependencies, runs `npm run typecheck` and `npm test` (6/6 tests).
+2. **Deploy `saas-worker`:** Deploys `msikaflo-saas-api` to Cloudflare Workers Free Tier via `cloudflare/wrangler-action@v3` with secrets `FIREBASE_SERVICE_ACCOUNT_JSON` and `OFFLINE_LEASE_SECRET`.
+3. **Build SaaS Frontend (`frontend/`):** Generates `.env.production.local` with `VITE_SAAS_ENABLED=true`, `VITE_SAAS_API_URL`, `VITE_PASSKEY_API_URL`, `VITE_DEFAULT_STORE_SLUG=jef-investment`, and Firebase client config, then runs `npm install && npm run build`.
+4. **Deploy Firebase Hosting & Rules:** Uses `firebase-tools@15.34.0` to deploy `frontend/dist` and `firestore.rules` to project `jefinvestment-e1fc1`.
 
-### Workflow Pipeline:
-1. **Trigger:** Push to the `main` branch.
-2. **Virtual Environment:** Ubuntu runner (`ubuntu-latest`) configured with Node.js 24 LTS.
-3. **Dependency Installation:** `npm ci` inside `frontend/`.
-4. **Type Checking:** Runs `npx tsc --noEmit` to verify strict TypeScript safety across all components and stores.
-5. **Production Build:** Executes `npm run build` (Vite 6 + Tailwind CSS 4 + Workbox PWA service worker injection).
-6. **Deploy to Firebase:** Deploys production artefacts in `frontend/dist/` to **Firebase Hosting**.
+### Passkey Worker Pipeline (`.github/workflows/deploy-passkey-worker.yml`)
+Triggered on pushes touching `passkey-worker/**`:
+1. Validates dependencies, `npm run typecheck`, and `npm test` (7/7 tests).
+2. Applies D1 migrations (`passkey-worker/migrations/*.sql`) when token permissions allow (`continue-on-error: true` — can also be executed in Cloudflare D1 Console).
+3. Deploys `msikaflo-passkeys` via `wrangler deploy`.
 
 ---
 
 ## 2. GitHub Repository Secrets
 
-The following GitHub Repository Secrets must be configured in **Settings → Secrets and variables → Actions** on GitHub:
+Configure these under **GitHub → Settings → Secrets and variables → Actions**:
 
 | Secret Name | Purpose |
 |---|---|
-| `VITE_FIREBASE_API_KEY` | Firebase Web API Key |
-| `VITE_FIREBASE_AUTH_DOMAIN` | Firebase Authentication domain |
-| `VITE_FIREBASE_PROJECT_ID` | Google Cloud / Firestore Project ID |
-| `VITE_FIREBASE_STORAGE_BUCKET` | Firebase Cloud Storage bucket |
-| `VITE_FIREBASE_MESSAGING_SENDER_ID` | FCM Messaging sender ID |
-| `VITE_FIREBASE_APP_ID` | Firebase Web App ID |
-| `VITE_FIREBASE_MEASUREMENT_ID` | Optional Google Analytics Measurement ID |
-| `FIREBASE_SERVICE_ACCOUNT` | GCP Service Account JSON key with Hosting deployer permissions |
+| `FIREBASE_SERVICE_ACCOUNT_JEFINVESTMENT` | Service account JSON for `jefinvestment-e1fc1` (used by Hosting deploy & `saas-worker`) |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API token for Workers deployments |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Account ID |
+| `SAAS_OFFLINE_LEASE_SECRET` | Secret key signing 7-day offline subscription lease JWTs in `saas-worker` |
+| `DATABASE_URL` / `JWT_SECRET` / `VITE_API_BASE_URL` | Legacy backend/Pages workflow secrets (if retained) |
 
 ---
 
-## 3. Manual Deployment (CLI Fallback)
+## 3. Manual CLI Fallback
 
-If deployment via GitHub Actions is unavailable, deploy directly via the terminal:
-
-### Step 1: Install Firebase CLI
+### Deploy Frontend Hosting & Strict Firestore Rules
 ```bash
-npm install -g firebase-tools
+npm --prefix frontend run build
+firebase deploy --only hosting,firestore:rules --project jefinvestment-e1fc1
 ```
 
-### Step 2: Authenticate with Firebase
+### Deploy Workers Manually
 ```bash
-firebase login
+npm --prefix saas-worker run deploy
+npm --prefix passkey-worker run deploy
 ```
 
-### Step 3: Build the Production Frontend
-```bash
-cd frontend
-npm run build
-```
-
-### Step 4: Deploy Hosting & Security Rules
-```bash
-firebase deploy --only hosting
-firebase deploy --only firestore:rules
-```
+> **Note:** On `firestore.rules` changes, if the CI service account lacks Cloud Datastore Owner role, publish [firestore.rules](file:///C:/MsikaFlo/firestore.rules) directly from **Firebase Console → Firestore Database → Rules** or via `firebase login` + `firebase deploy --only firestore:rules --project jefinvestment-e1fc1`.
 
 ---
 
-## 4. Deploying Firestore Security Rules
+## 4. Post-Deployment Verification Checklist
 
-To ensure access controls match latest roles and collection structures:
-```bash
-firebase deploy --only firestore:rules
-```
-
-Alternatively, copy the exact contents of [firestore.rules](file:///c:/MsikaFlo/firestore.rules) into the **Rules** tab of your **Firebase Console** and click **Publish**.
-
----
-
-## 5. Post-Deployment Verification Checklist
-
-After a new release is deployed:
-1. Open the production URL in Google Chrome on mobile and desktop.
-2. Verify the PWA installs cleanly and registers the service worker (`sw.js`).
-3. Ensure the transparent cosmic login screen displays crisp assets with the pre-cached `cosmic-bg.webp`.
-4. Perform an end-to-end POS test sale and check offline queuing by toggling Airplane mode.
-5. Verify live synchronization resumes once network connectivity is restored.
+1. `GET https://msikaflo-saas-api.dicksonpetroj1.workers.dev/health` returns `200 {"ok":true}`.
+2. `GET https://msikaflo-saas-api.dicksonpetroj1.workers.dev/v1/storefront/jef-investment` returns `200` with products and **without** `costPrice`.
+3. `https://msikaflo.web.app` loads landing (`/welcome` for guests), `/s/jef-investment`, `/login`, `/admin` (Super Admin), and `/billing`.
+4. Verify Workbox service worker updates cleanly and offline POS queuing resumes sync upon reconnection.

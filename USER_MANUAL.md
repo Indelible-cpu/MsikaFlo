@@ -1,17 +1,18 @@
-# User Manual — MsikaFlo Business Management System
+# User Manual — MsikaFlo Multi-Tenant Business Platform
 
-Welcome to the **MsikaFlo** official user guide. MsikaFlo is a full-featured cloud-connected business management platform covering Point of Sale (POS), inventory management, stationery costing, staff management, financial tracking, online orders, branch management, and security controls.
+Welcome to the **MsikaFlo** official user guide. MsikaFlo is a multi-tenant, cloud-connected, offline-first business management platform covering Point of Sale (POS), inventory management, stationery costing, staff & payroll management, credit tracking, online storefronts, multi-branch management, and subscription billing.
 
 Built and maintained by **Indelible Technologies**.
 
 > **Developer:** Indelible Technologies — [indelibletechnologiesmw@gmail.com](mailto:indelibletechnologiesmw@gmail.com)  
 > **Jurisdiction:** Republic of Malawi  
-> **Version:** 2.5.0 (Enterprise Biometric Release)  
-> **Last updated:** 31 October 2026
+> **Version:** 3.0.0 (Multi-Tenant Free-Tier SaaS Release)  
+> **Last updated:** 13 December 2026
 
 ---
 
 ## Table of Contents
+0. [Business Registration, Plans & Subscription Billing](#0-business-registration-plans--subscription-billing)
 1. [Logging In & Biometric Security](#1-logging-in--biometric-security)
 2. [Dashboard Overview](#2-dashboard-overview)
 3. [Point of Sale (POS)](#3-point-of-sale-pos)
@@ -24,6 +25,22 @@ Built and maintained by **Indelible Technologies**.
 10. [Settings, Security & User Management](#10-settings-security--user-management)
 11. [Offline Mode & Auto-Sync](#11-offline-mode--auto-sync)
 12. [PWA Installation](#12-pwa-installation)
+
+---
+
+## 0. Business Registration, Plans & Subscription Billing
+
+### Starting a 14-Day Free Trial
+1. Visit [https://msikaflo.web.app](https://msikaflo.web.app) (`/welcome`) and click **Start 14-Day Free Trial** (`/register`).
+2. Choose your package (**Basic** — MK 10,000/mo, **Professional** — MK 20,000/mo, or **Enterprise** — MK 40,000/mo) and monthly or annual billing (2 months free on annual).
+3. Enter your business name, storefront URL slug (`/s/your-business`), owner email, phone number, and password.
+4. MsikaFlo automatically provisions your isolated workspace and signs you in immediately.
+
+### Renewing or Upgrading via External Payment (`/billing`)
+1. Open **Billing & Subscription** (`/billing` — always accessible even if a subscription enters grace or suspended state).
+2. Review Indelible Technologies' active receiving accounts for **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (NBM / Mo626)**.
+3. Complete your payment externally using your mobile money app or bank app, then submit the **Transaction / Reference ID**, payer number/account, plan, and billing cycle in MsikaFlo.
+4. Once Indelible Super Admin verifies and approves the payment, your workspace automatically activates/extends for 30 days (monthly) or 365 days (annual).
 
 ---
 
@@ -172,9 +189,8 @@ Accessible to **Admins**:
 ## 9. Online Storefront & Orders
 
 ### Public Storefront
-- Accessible at `/store` or `/shop` — no login required.
-- Customers can browse the product catalog and place orders.
-- Designed for WhatsApp Commerce integration.
+- Accessible at `/s/:your-business-slug` (and `/store` or `/shop` for the default storefront) — no login required.
+- Customers browse active items safely (wholesale cost prices are stripped on the server) and send orders directly to your WhatsApp or storefront order queue.
 
 ### Online Orders Management
 - Admins and Managers can view and process all incoming online orders from the **Online Orders** module.
