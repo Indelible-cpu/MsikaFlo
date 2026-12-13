@@ -3,6 +3,8 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import Layout from './components/Layout'
 import ProtectedRoute from './components/ProtectedRoute'
 import { useSettingsStore } from './store/settingsStore'
+import { useAuthStore } from './store/authStore'
+import { IS_SAAS_ENABLED } from './lib/tenantContext'
 
 // Route-level code splitting — each page is only loaded when visited
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -27,6 +29,26 @@ const Order = lazy(() => import('./pages/Order'));
 const Branches = lazy(() => import('./pages/Branches'));
 const Storefront = lazy(() => import('./pages/Storefront'));
 const OnlineOrders = lazy(() => import('./pages/OnlineOrders'));
+const Landing = lazy(() => import('./pages/Landing'));
+const Register = lazy(() => import('./pages/Register'));
+const Billing = lazy(() => import('./pages/Billing'));
+const SuperAdminDashboard = lazy(() => import('./pages/admin/SuperAdminDashboard'));
+
+const RootEntry = () => {
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  if (IS_SAAS_ENABLED && !isAuthenticated) {
+    return <Landing />;
+  }
+  return <ProtectedRoute />;
+};
+
+const IndexDispatcher = () => {
+  const user = useAuthStore((s) => s.user);
+  if (IS_SAAS_ENABLED && user?.isSuperAdmin && !user?.tenantId) {
+    return <Navigate to="/admin" replace />;
+  }
+  return <Dashboard />;
+};
 
 const StationeryServicesRedirect = () => {
   const stationeryEnabled = useSettingsStore((s) => s.stationeryServicesEnabled !== false);
@@ -47,20 +69,35 @@ function App() {
     <BrowserRouter>
       <Suspense fallback={<PageLoader />}>
         <Routes>
+          <Route path="/welcome" element={<Landing />} />
+          <Route path="/register" element={<Register />} />
           <Route path="/login" element={<Login />} />
           <Route path="/change-password" element={<ChangePassword />} />
           <Route path="/terms" element={<TermsOfService />} />
           <Route path="/privacy" element={<PrivacyPolicy />} />
           {/* Public Customer Storefront (WhatsApp Commerce) */}
+          <Route path="/s/:slug" element={<Storefront />} />
           <Route path="/store" element={<Storefront />} />
           <Route path="/shop" element={<Storefront />} />
           
-          <Route path="/" element={<ProtectedRoute />}>
+          <Route path="/" element={<RootEntry />}>
             <Route element={<Layout />}>
+              {/* Billing stays reachable when subscription is suspended */}
+              <Route element={<ProtectedRoute allowWhenSuspended />}>
+                <Route path="billing" element={<Billing />} />
+              </Route>
+
+              {/* Indelible Technologies Super Admin Console */}
+              <Route element={<ProtectedRoute requireSuperAdmin allowWhenSuspended />}>
+                <Route path="admin" element={<SuperAdminDashboard />} />
+              </Route>
+
               {/* Admin only routes */}
               <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
                 <Route path="inventory" element={<Inventory />} />
-                <Route path="credits" element={<CreditManagement />} />
+                <Route element={<ProtectedRoute allowedRoles={['ADMIN']} requiredFeature="creditsEnabled" />}>
+                  <Route path="credits" element={<CreditManagement />} />
+                </Route>
                 <Route path="employees" element={<Employees />} />
                 <Route path="employees/:id" element={<EmployeeProfile />} />
                 <Route path="employees/:id/history" element={<EmployeeHistory />} />
@@ -71,9 +108,11 @@ function App() {
               </Route>
 
               {/* Shared routes (Admin + Cashier) */}
-              <Route index element={<Dashboard />} />
+              <Route index element={<IndexDispatcher />} />
               <Route path="pos" element={<POS />} />
-              <Route path="online-orders" element={<OnlineOrders />} />
+              <Route element={<ProtectedRoute requiredFeature="storefrontEnabled" />}>
+                <Route path="online-orders" element={<OnlineOrders />} />
+              </Route>
               <Route path="sales" element={<Sales />} />
               <Route path="expenses" element={<Expenses />} />
               <Route path="order" element={<Order />} />

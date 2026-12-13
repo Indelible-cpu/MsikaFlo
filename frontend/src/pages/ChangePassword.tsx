@@ -4,8 +4,8 @@ import { useAuthStore } from '../store/authStore';
 import { toast } from 'sonner';
 import { ShieldCheck, Eye, EyeOff, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { updatePassword } from 'firebase/auth';
-import { auth, db } from '../lib/firebase';
-import { onSnapshot, doc } from 'firebase/firestore';
+import { onSnapshot } from 'firebase/firestore';
+import { auth, tenantDoc } from '../lib/firebase';
 
 export default function ChangePassword() {
   const { user, submitPasswordRequest, clearPasswordChangeFlag, refreshOfflineCachePassword } = useAuthStore();
@@ -28,7 +28,7 @@ export default function ChangePassword() {
 
   useEffect(() => {
     if (!requestId) return;
-    const unsub = onSnapshot(doc(db, 'passwordRequests', requestId), async (docSnap) => {
+    const unsub = onSnapshot(tenantDoc('passwordRequests', requestId), async (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
         setStatus(data.status);

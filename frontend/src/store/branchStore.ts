@@ -1,13 +1,13 @@
 import { create } from 'zustand';
 import {
-  collection,
-  doc,
   setDoc,
   onSnapshot,
   addDoc,
   deleteDoc,
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { tenantCollection, tenantDoc } from '../lib/firebase';
+import { getActiveTenantId } from '../lib/tenantContext';
+import { getLimit, isWithinLimit } from '../lib/entitlements';
 import { registerListener } from './authStore';
 
 export interface Branch {
@@ -29,13 +29,23 @@ interface BranchState {
   deleteBranch: (id: string) => Promise<void>;
 }
 
-export const useBranchStore = create<BranchState>()((set) => ({
+let currentBranchesUnsub: (() => void) | null = null;
+let currentBranchesTenant: string | null = null;
+
+export const useBranchStore = create<BranchState>()((set, get) => ({
   branches: [],
   isLoading: false,
 
   loadBranches: async () => {
+    const tenantKey = getActiveTenantId() || 'legacy';
+    if (currentBranchesUnsub && currentBranchesTenant === tenantKey) return;
+    if (currentBranchesUnsub) {
+      try { currentBranchesUnsub(); } catch {}
+      currentBranchesUnsub = null;
+    }
+    currentBranchesTenant = tenantKey;
     set({ isLoading: true });
-    const q = collection(db, 'branches');
+    const q = tenantCollection('branches');
     const unsub = onSnapshot(q, (snapshot) => {
       const mapped: Branch[] = snapshot.docs.map((d) => {
         const data = d.data();
@@ -55,11 +65,23 @@ export const useBranchStore = create<BranchState>()((set) => ({
       console.warn('Failed to load branches', err);
       set({ isLoading: false });
     });
-    registerListener(unsub);
+    const wrappedUnsub = () => {
+      if (currentBranchesUnsub === wrappedUnsub) {
+        currentBranchesUnsub = null;
+        currentBranchesTenant = null;
+      }
+      unsub();
+    };
+    currentBranchesUnsub = wrappedUnsub;
+    registerListener(wrappedUnsub);
   },
 
   addBranch: async (branch) => {
-    await addDoc(collection(db, 'branches'), {
+    const existingCount = Math.max(1, get().branches.length);
+    if (!isWithinLimit('maxBranches', existingCount)) {
+      throw new Error(`Branch limit reached (${getLimit('maxBranches')}) for your current plan. Upgrade to add more branches.`);
+    }
+    await addDoc(tenantCollection('branches'), {
       ...branch,
       isActive: true,
       createdAt: Date.now(),
@@ -67,10 +89,10 @@ export const useBranchStore = create<BranchState>()((set) => ({
   },
 
   updateBranch: async (id, data) => {
-    await setDoc(doc(db, 'branches', id), data, { merge: true });
+    await setDoc(tenantDoc('branches', id), data, { merge: true });
   },
 
   deleteBranch: async (id) => {
-    await deleteDoc(doc(db, 'branches', id));
+    await deleteDoc(tenantDoc('branches', id));
   },
 }));

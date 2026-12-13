@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank } from 'lucide-react';
-import { collection, query, where, onSnapshot } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Shield, Sparkles } from 'lucide-react';
+import { query, where, onSnapshot } from 'firebase/firestore';
+import { tenantCollection } from '../lib/firebase';
+import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
+import { hasFeature, getSubscriptionBannerState } from '../lib/entitlements';
+import MediaImage from './MediaImage';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useSaleStore, useCreditStore, useExpenseStore, useEmployeeStore } from '../store/dataStore';
@@ -39,11 +42,16 @@ export default function Layout() {
   const [pendingOnlineOrdersCount, setPendingOnlineOrdersCount] = useState(0);
   const location = useLocation();
   const navigate = useNavigate();
+  const tenantCtx = getTenantContext();
+  const subBanner = getSubscriptionBannerState();
+  const storefrontPath = IS_SAAS_ENABLED && tenantCtx?.slug ? `/s/${tenantCtx.slug}` : '/store';
 
   // Listen to pending online orders count in real time
   useEffect(() => {
+    if (IS_SAAS_ENABLED && !tenantCtx?.tenantId) return;
+    if (!hasFeature('storefrontEnabled')) return;
     try {
-      const q = query(collection(db, 'onlineOrders'), where('status', '==', 'PENDING'));
+      const q = query(tenantCollection('onlineOrders'), where('status', '==', 'PENDING'));
       const unsub = onSnapshot(q, (snap) => {
         setPendingOnlineOrdersCount(snap.docs.length);
       }, (err) => {
@@ -53,11 +61,12 @@ export default function Layout() {
     } catch (e) {
       console.warn('Error setting up online orders count', e);
     }
-  }, []);
+  }, [tenantCtx?.tenantId]);
 
   // Real-time in-app notifications for authorized managers & admins (when Staff Portal is open)
   useEffect(() => {
     if (!user || user.role === 'CASHIER') return;
+    if (IS_SAAS_ENABLED && !tenantCtx?.tenantId) return;
 
     const sessionStart = Date.now();
     const seenSaleIds = new Set<string>();
@@ -65,7 +74,7 @@ export default function Layout() {
 
     // 1. Sales listener
     const salesQ = query(
-      collection(db, 'sales'),
+      tenantCollection('sales'),
       where('createdAt', '>=', sessionStart)
     );
 
@@ -87,7 +96,7 @@ export default function Layout() {
           if (prefs && prefs.notifyCashierSales === false) return;
 
           const amountFormatted = Number(sale.total || 0).toLocaleString();
-          const notifTitle = `🔔 New Sale — ${companyName || 'JEF Investment'}`;
+          const notifTitle = `🔔 New Sale — ${companyName || 'MsikaFlo'}`;
           const notifBody = `Cashier: ${sale.cashier || 'Staff'}\nSale #: ${sale.invoiceNumber || 'INV'}\nAmount: ${currency || 'MWK'} ${amountFormatted}\nPayment: ${sale.paymentMethod || 'Cash'}`;
 
           // 1. In-app toast for when user is looking at the screen
@@ -123,7 +132,7 @@ export default function Layout() {
 
     // 2. Online orders listener
     const ordersQ = query(
-      collection(db, 'onlineOrders'),
+      tenantCollection('onlineOrders'),
       where('createdAt', '>=', sessionStart)
     );
 
@@ -704,7 +713,7 @@ export default function Layout() {
               )}
             </div>
             <div className="animate-float-lr mt-0.5">
-              <p className="text-sm text-blue-100 whitespace-nowrap">{greeting}, {user?.name?.split(' ').at(-1) || 'Jef'} 👋</p>
+              <p className="text-sm text-blue-100 whitespace-nowrap">{greeting}, {user?.name?.split(' ').at(-1) || 'Team'} 👋</p>
             </div>
           </div>
         </div>
@@ -846,7 +855,7 @@ export default function Layout() {
               title="Click to view or change profile photo"
             >
              {user?.profilePic ? (
-               <img src={user.profilePic} alt="Profile" className="w-full h-full object-cover" />
+               <MediaImage src={user.profilePic} alt="Profile" className="w-full h-full object-cover" />
              ) : (
                <User size={22} />
              )}
@@ -963,7 +972,7 @@ export default function Layout() {
               )}
             </div>
           {companyLogo ? (
-            <img src={companyLogo} alt={companyName} className="h-16 w-16 object-cover rounded-full overflow-hidden mb-3 shadow-md" />
+            <MediaImage src={companyLogo} alt={companyName} className="h-16 w-16 object-cover rounded-full overflow-hidden mb-3 shadow-md" />
           ) : (
             <div className="w-16 h-16 bg-white/20 rounded-full flex items-center justify-center mb-3 shadow-md">
               <span className="text-2xl font-bold">{companyName.charAt(0)}</span>
@@ -1035,29 +1044,33 @@ export default function Layout() {
             <ShoppingCart size={20} /> <span>POS</span>
           </Link>
 
-          <Link to="/online-orders" className={navLinkClass('/online-orders')}>
-            <ShoppingBag size={20} /> 
-            <span className="flex-1">Online Purchases</span>
-            {pendingOnlineOrdersCount > 0 && (
-              <span className="bg-amber-400 text-slate-950 font-black text-[10px] px-2 py-0.5 rounded-full shadow-xs animate-pulse">
-                {pendingOnlineOrdersCount}
-              </span>
-            )}
-          </Link>
+          {hasFeature('storefrontEnabled') && (
+            <>
+              <Link to="/online-orders" className={navLinkClass('/online-orders')}>
+                <ShoppingBag size={20} /> 
+                <span className="flex-1">Online Purchases</span>
+                {pendingOnlineOrdersCount > 0 && (
+                  <span className="bg-amber-400 text-slate-950 font-black text-[10px] px-2 py-0.5 rounded-full shadow-xs animate-pulse">
+                    {pendingOnlineOrdersCount}
+                  </span>
+                )}
+              </Link>
 
-          <a
-            href="/store"
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center justify-between p-2.5 rounded-xl bg-blue-800/40 hover:bg-blue-700/60 text-blue-100 hover:text-white transition text-xs font-bold border border-blue-500/30 my-2 shadow-xs group"
-            title="Open customer-facing WhatsApp storefront in a new tab"
-          >
-            <span className="flex items-center gap-2">
-              <Store size={16} className="text-emerald-400 group-hover:scale-110 transition" />
-              <span>View Storefront</span>
-            </span>
-            <ExternalLink size={13} className="text-blue-300" />
-          </a>
+              <a
+                href={storefrontPath}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center justify-between p-2.5 rounded-xl bg-blue-800/40 hover:bg-blue-700/60 text-blue-100 hover:text-white transition text-xs font-bold border border-blue-500/30 my-2 shadow-xs group"
+                title="Open customer-facing WhatsApp storefront in a new tab"
+              >
+                <span className="flex items-center gap-2">
+                  <Store size={16} className="text-emerald-400 group-hover:scale-110 transition" />
+                  <span>View Storefront</span>
+                </span>
+                <ExternalLink size={13} className="text-blue-300" />
+              </a>
+            </>
+          )}
 
           <Link to="/product-finder" className={navLinkClass('/product-finder', true)}>
             <Search size={20} /> <span>Find Product</span>
@@ -1076,9 +1089,11 @@ export default function Layout() {
               <Link to="/inventory" className={navLinkClass('/inventory', true)}>
                 <Package size={20} /> <span>Inventory</span>
               </Link>
-              <Link to="/credits" className={navLinkClass('/credits')}>
-                <CreditCard size={20} /> <span>Credit Sales</span>
-              </Link>
+              {hasFeature('creditsEnabled') && (
+                <Link to="/credits" className={navLinkClass('/credits')}>
+                  <CreditCard size={20} /> <span>Credit Sales</span>
+                </Link>
+              )}
               <Link to="/employees" className={navLinkClass('/employees')}>
                 <Users size={20} /> <span>Employees & HR</span>
               </Link>
@@ -1092,6 +1107,18 @@ export default function Layout() {
                 <GitBranch size={20} /> <span>Branches</span>
               </Link>
             </>
+          )}
+
+          {IS_SAAS_ENABLED && isAdmin && (
+            <Link to="/billing" className={navLinkClass('/billing')}>
+              <Sparkles size={20} className="text-amber-300" /> <span>Plan &amp; Billing</span>
+            </Link>
+          )}
+
+          {IS_SAAS_ENABLED && tenantCtx?.isSuperAdmin && (
+            <Link to="/admin" className={navLinkClass('/admin')}>
+              <Shield size={20} className="text-emerald-300" /> <span>Super Admin</span>
+            </Link>
           )}
         </nav>
 
@@ -1117,7 +1144,7 @@ export default function Layout() {
             >
               <div className="hidden md:flex w-8 h-8 bg-white rounded-full items-center justify-center text-[#004bb4] overflow-hidden shadow-sm shrink-0 group-hover:ring-2 group-hover:ring-blue-400 transition">
                 {user?.profilePic ? (
-                  <img src={user.profilePic} alt="Profile" className="w-full h-full object-cover" />
+                  <MediaImage src={user.profilePic} alt="Profile" className="w-full h-full object-cover" />
                 ) : (
                   <User size={18} />
                 )}
@@ -1148,6 +1175,29 @@ export default function Layout() {
       </aside>
       
       <main className="flex-1 overflow-auto bg-gray-50 pt-24 md:pt-0 pb-16 md:pb-0 h-full w-full">
+        {IS_SAAS_ENABLED && (subBanner.isTrial || subBanner.isGrace) && !subBanner.isBlocked && (
+          <div className={`px-4 py-2 text-xs font-bold flex items-center justify-between gap-2 ${
+            subBanner.isGrace
+              ? 'bg-rose-600 text-white'
+              : 'bg-amber-50 text-amber-900 border-b border-amber-200'
+          }`}>
+            <span className="truncate">
+              {subBanner.isGrace
+                ? `Subscription grace period: ${subBanner.daysRemaining} day(s) remaining before suspension.`
+                : `Free Trial (${tenantCtx?.packageId?.toUpperCase() || 'TRIAL'}): ${subBanner.daysRemaining} day(s) left.`}
+            </span>
+            <Link
+              to="/billing"
+              className={`px-3 py-1 rounded-lg shrink-0 font-bold transition ${
+                subBanner.isGrace
+                  ? 'bg-white text-rose-700 hover:bg-rose-50'
+                  : 'bg-amber-900 text-white hover:bg-amber-950'
+              }`}
+            >
+              Manage Plan
+            </Link>
+          </div>
+        )}
         <Outlet />
       </main>
 

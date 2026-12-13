@@ -1,16 +1,15 @@
 import { create } from 'zustand';
 import {
-  doc,
   setDoc,
   updateDoc,
   getDocFromServer,
   increment,
   arrayUnion,
 } from 'firebase/firestore';
-import { auth, db, firebaseConfig, nudgeFirestoreNetwork } from '../lib/firebase';
+import { auth, firebaseConfig, nudgeFirestoreNetwork, tenantDoc } from '../lib/firebase';
+import { tenantDocPath, tenantStorageKey } from '../lib/tenantContext';
 import { toast } from 'sonner';
 
-// ─── Storage Keys ─────────────────────────────────────────────────────────────
 const OFFLINE_SALES_STORAGE_KEY = 'msikaflo_offline_sales_backup';
 const OFFLINE_OPS_STORAGE_KEY = 'msikaflo_offline_ops_queue';
 
@@ -56,10 +55,9 @@ export type OfflineOp =
       createdAt: number;
     };
 
-// ─── Backup Readers & Writers (Synchronous, Crash-Safe) ──────────────────────
 export const getOfflineSalesBackup = (): EmergencySaleBackup[] => {
   try {
-    const data = localStorage.getItem(OFFLINE_SALES_STORAGE_KEY);
+    const data = localStorage.getItem(tenantStorageKey(OFFLINE_SALES_STORAGE_KEY));
     const parsed = data ? JSON.parse(data) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch (e) {
@@ -72,7 +70,7 @@ export const saveSaleToOfflineBackup = (saleId: string, saleData: any) => {
   try {
     const list = getOfflineSalesBackup().filter((s) => s.id !== saleId);
     list.push({ ...saleData, id: saleId, backupAt: Date.now() });
-    localStorage.setItem(OFFLINE_SALES_STORAGE_KEY, JSON.stringify(list));
+    localStorage.setItem(tenantStorageKey(OFFLINE_SALES_STORAGE_KEY), JSON.stringify(list));
     useSyncQueueStore.getState().recalculatePending();
   } catch (e) {
     console.error('Failed to save offline sale backup:', e);
@@ -84,7 +82,7 @@ export const removeSalesFromOfflineBackup = (saleIds: string[]) => {
     if (!saleIds || saleIds.length === 0) return;
     const removeSet = new Set(saleIds);
     const list = getOfflineSalesBackup().filter((s) => !removeSet.has(s.id));
-    localStorage.setItem(OFFLINE_SALES_STORAGE_KEY, JSON.stringify(list));
+    localStorage.setItem(tenantStorageKey(OFFLINE_SALES_STORAGE_KEY), JSON.stringify(list));
     useSyncQueueStore.getState().recalculatePending();
   } catch (e) {
     console.error('Failed to remove offline sales backup:', e);
@@ -97,7 +95,7 @@ export const removeSaleFromOfflineBackup = (saleId: string) => {
 
 export const getOfflineOps = (): OfflineOp[] => {
   try {
-    const raw = localStorage.getItem(OFFLINE_OPS_STORAGE_KEY);
+    const raw = localStorage.getItem(tenantStorageKey(OFFLINE_OPS_STORAGE_KEY));
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -109,7 +107,7 @@ export const enqueueOfflineOp = (op: OfflineOp) => {
   try {
     const list = getOfflineOps().filter((item) => item.id !== op.id);
     list.push(op);
-    localStorage.setItem(OFFLINE_OPS_STORAGE_KEY, JSON.stringify(list));
+    localStorage.setItem(tenantStorageKey(OFFLINE_OPS_STORAGE_KEY), JSON.stringify(list));
     useSyncQueueStore.getState().recalculatePending();
   } catch (e) {
     console.error('Failed to enqueue offline operation:', e);
@@ -121,14 +119,13 @@ export const removeOfflineOps = (opIds: string[]) => {
     if (!opIds || opIds.length === 0) return;
     const removeSet = new Set(opIds);
     const list = getOfflineOps().filter((op) => !removeSet.has(op.id));
-    localStorage.setItem(OFFLINE_OPS_STORAGE_KEY, JSON.stringify(list));
+    localStorage.setItem(tenantStorageKey(OFFLINE_OPS_STORAGE_KEY), JSON.stringify(list));
     useSyncQueueStore.getState().recalculatePending();
   } catch (e) {
     console.error('Failed to remove offline operations:', e);
   }
 };
 
-// ─── Firestore REST API Fallback (Bypasses Stalled WebChannel Streams) ────────
 function toFirestoreValue(val: any): Record<string, any> {
   if (val === null || val === undefined) return { nullValue: null };
   if (typeof val === 'boolean') return { booleanValue: val };
@@ -171,11 +168,12 @@ async function firestoreRestUpsert(
   collectionName: string,
   docId: string,
   data: Record<string, any>,
-  options: { keepalive?: boolean; timeoutMs?: number } = {}
+  options: { keepalive?: boolean; timeoutMs?: number } = {},
 ): Promise<boolean> {
   const { keepalive = false, timeoutMs = 8000 } = options;
   const projectId = firebaseConfig.projectId;
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${collectionName}/${encodeURIComponent(docId)}`;
+  const fullPath = tenantDocPath(collectionName, encodeURIComponent(docId));
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${fullPath}`;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -187,7 +185,7 @@ async function firestoreRestUpsert(
       if (token) headers['Authorization'] = `Bearer ${token}`;
     }
   } catch {
-    // Proceed without auth header if token fetch fails (sales rules allow unauthenticated create/update)
+    // Proceed cleanly
   }
 
   const body = JSON.stringify({
@@ -225,7 +223,6 @@ async function firestoreRestUpsert(
   }
 }
 
-// ─── Real Network Reachability Probe ──────────────────────────────────────────
 function probeUrl(url: string, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     const controller = new AbortController();
@@ -256,8 +253,6 @@ export const checkRealConnectivity = async (): Promise<boolean> => {
     return false;
   }
 
-  // Race two independent endpoints so if one is slow/blocked the other succeeds,
-  // but NEVER lie and return navigator.onLine when BOTH fail.
   return new Promise<boolean>((resolve) => {
     let settled = false;
     let remaining = 2;
@@ -282,7 +277,6 @@ export const checkRealConnectivity = async (): Promise<boolean> => {
   });
 };
 
-// ─── Timeout Helper ───────────────────────────────────────────────────────────
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`TIMEOUT:${label}`)), ms);
@@ -298,7 +292,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-// ─── Sync Store ───────────────────────────────────────────────────────────────
 export interface SyncResult {
   success: boolean;
   syncedCount: number;
@@ -323,13 +316,11 @@ interface SyncQueueState {
   syncAll: (force?: boolean) => Promise<SyncResult>;
   flushOnPageHide: (forceAll?: boolean) => void;
 
-  // Backward compatibility
   enqueue: (request: any) => void;
   dequeue: (id: string) => void;
   clearQueue: () => void;
 }
 
-// Track sales currently being uploaded by syncSaleNow so syncAll doesn't double-write
 const inFlightSaleUploads = new Map<string, number>();
 let activeSyncPromise: Promise<SyncResult> | null = null;
 let pendingFollowUpForce = false;
@@ -341,11 +332,10 @@ function cleanSalePayload(sale: any): Record<string, any> {
 
 async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success: boolean; error?: string }> {
   const cleanData = cleanSalePayload(sale);
-  const saleRef = doc(db, 'sales', sale.id);
+  const saleRef = tenantDoc('sales', sale.id);
 
   inFlightSaleUploads.set(sale.id, Date.now());
   try {
-    // Path A: Firestore SDK write with strict 7s timeout so stalled WebChannel never hangs forever
     await withTimeout(setDoc(saleRef, cleanData, { merge: true }), 7000, 'setDoc');
     return { id: sale.id, success: true };
   } catch (sdkErr: any) {
@@ -356,7 +346,6 @@ async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success:
       return { id: sale.id, success: false, error: msg };
     }
 
-    // Path B: Direct Firestore REST API fallback (works on flaky mobile data / stalled WebChannel)
     console.warn(`Firestore SDK write stalled/failed for sale ${sale.id} (${msg}); trying REST fallback...`);
     const restOk = await firestoreRestUpsert('sales', sale.id, cleanData, { timeoutMs: 8000 });
     if (restOk) {
@@ -371,7 +360,7 @@ async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success:
 async function flushOfflineOp(op: OfflineOp): Promise<boolean> {
   try {
     if (op.type === 'EXPENSE_CREATE') {
-      const expRef = doc(db, 'expenses', op.docId);
+      const expRef = tenantDoc('expenses', op.docId);
       try {
         await withTimeout(setDoc(expRef, op.payload, { merge: true }), 7000, 'expense');
         return true;
@@ -382,18 +371,17 @@ async function flushOfflineOp(op: OfflineOp): Promise<boolean> {
     }
 
     if (op.type === 'CREDIT_REPAYMENT') {
-      const saleRef = doc(db, 'sales', op.saleId);
-      // Idempotency check: verify whether this repaymentId was already committed
+      const saleRef = tenantDoc('sales', op.saleId);
       try {
         const snap = await withTimeout(getDocFromServer(saleRef), 6000, 'repay-check');
         if (snap.exists()) {
           const reps = snap.data()?.repayments;
           if (Array.isArray(reps) && reps.some((r: any) => r?.id === op.repaymentId)) {
-            return true; // Already applied on server!
+            return true;
           }
         }
       } catch {
-        // Proceed with updateDoc if server check timed out
+        // Proceed with updateDoc
       }
 
       await withTimeout(
@@ -402,21 +390,21 @@ async function flushOfflineOp(op: OfflineOp): Promise<boolean> {
           repayments: arrayUnion(op.repaymentPayload),
         }),
         7000,
-        'repay-update'
+        'repay-update',
       );
       return true;
     }
 
     if (op.type === 'SALE_STATUS_UPDATE') {
-      const saleRef = doc(db, 'sales', op.saleId);
+      const saleRef = tenantDoc('sales', op.saleId);
       await withTimeout(updateDoc(saleRef, { status: op.status }), 7000, 'sale-status');
       if (Array.isArray(op.stockAdjustments)) {
         for (const adj of op.stockAdjustments) {
           if (adj.productId && adj.delta !== 0) {
             await withTimeout(
-              updateDoc(doc(db, 'products', adj.productId), { stock: increment(adj.delta) }),
+              updateDoc(tenantDoc('products', adj.productId), { stock: increment(adj.delta) }),
               5000,
-              'status-stock'
+              'status-stock',
             ).catch(() => {});
           }
         }
@@ -478,7 +466,6 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
     });
   },
 
-  // Fast single-sale upload fired immediately after checkout (no 3.5s ping delay!)
   syncSaleNow: async (saleId: string) => {
     const backup = getOfflineSalesBackup().find((s) => s.id === saleId);
     if (!backup) return true;
@@ -489,7 +476,7 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
       const { useSaleStore } = await import('./dataStore');
       useSaleStore.setState((prev) => ({
         sales: prev.sales.map((s) =>
-          s.id === saleId ? { ...s, syncStatus: 'synced' as const } : s
+          s.id === saleId ? { ...s, syncStatus: 'synced' as const } : s,
         ),
       }));
       set({ isOnline: true, lastSyncedAt: Date.now(), syncError: null, consecutiveFailures: 0 });
@@ -511,14 +498,12 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
           return !startedAt || now - startedAt > 5000;
         });
 
-    // Browser keepalive fetch payload limit is 64KB per request; send up to 8 newest pending sales
     for (const sale of candidates.slice(-8)) {
       firestoreRestUpsert('sales', sale.id, cleanSalePayload(sale), { keepalive: true });
     }
   },
 
   syncAll: async (force = false): Promise<SyncResult> => {
-    // Single-flight lock: never allow concurrent overlapping syncAll runs
     if (activeSyncPromise) {
       if (force) pendingFollowUpForce = true;
       return activeSyncPromise;
@@ -550,14 +535,12 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
           return { success: false, syncedCount: 0, error: 'No internet connection' };
         }
 
-        // Nudge Firestore transport if we just recovered from offline or manual sync was clicked
         if (wasOffline || force) {
           nudgeFirestoreNetwork(false).catch(() => {});
         }
 
         let syncedCount = 0;
 
-        // Step 1: Collect pending sales from localStorage backup & in-memory pending state
         const { useSaleStore } = await import('./dataStore');
         const inMemorySales = useSaleStore.getState().sales;
         const localBackup = getOfflineSalesBackup();
@@ -573,7 +556,6 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
           }
         }
 
-        // Skip sales currently mid-upload (<10s old) to avoid duplicate concurrent writes
         const now = Date.now();
         const pendingList = Array.from(allPendingMap.values()).filter((s) => {
           const startedAt = inFlightSaleUploads.get(s.id);
@@ -583,7 +565,6 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
         let hadFailures = false;
 
         if (pendingList.length > 0) {
-          // Process in bounded batches of 5 to avoid saturating weak 2G/3G links
           const confirmedIds: string[] = [];
           const batchSize = 5;
           for (let i = 0; i < pendingList.length; i += batchSize) {
@@ -604,13 +585,12 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
             const flushedSet = new Set(confirmedIds);
             useSaleStore.setState((prev) => ({
               sales: prev.sales.map((s) =>
-                flushedSet.has(s.id) ? { ...s, syncStatus: 'synced' as const } : s
+                flushedSet.has(s.id) ? { ...s, syncStatus: 'synced' as const } : s,
               ),
             }));
           }
         }
 
-        // Step 2: Flush queued offline operations (expenses, credit repayments, sale status updates)
         const pendingOps = getOfflineOps().sort((a, b) => a.createdAt - b.createdAt);
         if (pendingOps.length > 0) {
           const completedOpIds: string[] = [];
@@ -628,7 +608,6 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
           }
         }
 
-        // Step 3: Pull fresh server state on manual sync or offline->online recovery
         if (force || wasOffline) {
           useSaleStore.getState().refreshFromServer().catch(() => {});
         }
@@ -706,8 +685,8 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
 
   clearQueue: () => {
     try {
-      localStorage.removeItem(OFFLINE_SALES_STORAGE_KEY);
-      localStorage.removeItem(OFFLINE_OPS_STORAGE_KEY);
+      localStorage.removeItem(tenantStorageKey(OFFLINE_SALES_STORAGE_KEY));
+      localStorage.removeItem(tenantStorageKey(OFFLINE_OPS_STORAGE_KEY));
     } catch {
       // Ignore
     }

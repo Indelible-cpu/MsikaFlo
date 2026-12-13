@@ -54,7 +54,6 @@ function isAllowedOrigin(origin: string | null, env: Env): boolean {
   if (origin === env.EXPECTED_ORIGIN) return true;
   if (origin === 'https://msikaflo.web.app' || origin === 'https://msikaflo.firebaseapp.com') return true;
   if (origin === 'https://jefinvestment-e1fc1.web.app' || origin === 'https://jefinvestment-e1fc1.firebaseapp.com') return true;
-  // Local development / staging origins
   if (
     origin === 'http://localhost:5173' ||
     origin === 'http://127.0.0.1:5173' ||
@@ -64,7 +63,6 @@ function isAllowedOrigin(origin: string | null, env: Env): boolean {
   ) {
     return true;
   }
-  // Firebase Hosting preview channels for this project
   if ((origin.startsWith(`https://${env.FIREBASE_PROJECT_ID}--`) || origin.startsWith('https://msikaflo--')) && origin.endsWith('.web.app')) {
     return true;
   }
@@ -149,7 +147,9 @@ async function verifyFirebaseIdToken(request: Request, env: Env) {
   if (typeof payload.sub !== 'string' || !payload.sub || typeof payload.email !== 'string') {
     throw new Error('Invalid Firebase account token.');
   }
-  return { uid: payload.sub, email: payload.email };
+  const tenantId = typeof payload.tenantId === 'string' && payload.tenantId ? payload.tenantId : null;
+  const role = typeof payload.role === 'string' && payload.role ? payload.role : null;
+  return { uid: payload.sub, email: payload.email, tenantId, role };
 }
 
 function parseServiceAccount(raw: string): { client_email: string; private_key: string; project_id: string } {
@@ -211,9 +211,12 @@ async function serviceAccount(env: Env) {
   return { accessToken: tokenBody.access_token, account };
 }
 
-async function readFirebaseUser(env: Env, uid: string): Promise<Json> {
+async function readFirebaseUser(env: Env, uid: string, tenantId: string | null = null): Promise<Json> {
   const { accessToken } = await serviceAccount(env);
-  const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
+  const docPath = tenantId
+    ? `tenants/${encodeURIComponent(tenantId)}/users/${encodeURIComponent(uid)}`
+    : `users/${encodeURIComponent(uid)}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${docPath}`;
   const result = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
   if (result.status === 404) throw new Error('MsikaFlo account not found.');
   if (!result.ok) throw new Error('Unable to verify MsikaFlo account status.');
@@ -223,10 +226,25 @@ async function readFirebaseUser(env: Env, uid: string): Promise<Json> {
   return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decode(value)]));
 }
 
-async function createFirebaseCustomToken(env: Env, uid: string): Promise<string> {
+async function isTenantActiveForAuth(env: Env, tenantId: string | null): Promise<boolean> {
+  if (!tenantId) return true;
+  const { accessToken } = await serviceAccount(env);
+  const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/tenants/${encodeURIComponent(tenantId)}`;
+  const result = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (!result.ok) return false;
+  const doc = await result.json() as { fields?: Record<string, any> };
+  const status = doc.fields?.subscriptionStatus?.stringValue || '';
+  return status !== 'suspended';
+}
+
+async function createFirebaseCustomToken(env: Env, uid: string, claims?: Record<string, unknown>): Promise<string> {
   const { account } = await serviceAccount(env);
   const key = await importPKCS8(account.private_key, 'RS256');
-  return new SignJWT({ uid })
+  const payload: Record<string, unknown> = { uid };
+  if (claims && Object.keys(claims).length > 0) {
+    payload.claims = claims;
+  }
+  return new SignJWT(payload)
     .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
     .setIssuer(account.client_email)
     .setSubject(account.client_email)
@@ -238,7 +256,6 @@ async function createFirebaseCustomToken(env: Env, uid: string): Promise<string>
 
 async function saveChallenge(env: Env, challenge: string, purpose: string, userId: string | null, webauthnUserId: string | null = null) {
   const id = randomId();
-  // Automatically purge stale challenges older than 10 minutes to protect D1 storage
   try {
     await env.PASSKEYS_DB.prepare(
       'DELETE FROM challenges WHERE created_at < ?',
@@ -254,8 +271,6 @@ async function saveChallenge(env: Env, challenge: string, purpose: string, userI
 }
 
 async function takeChallenge(env: Env, id: string, purpose: string, userId: string | null) {
-  // A single DELETE ... RETURNING statement makes each challenge single-use even
-  // when two verification requests arrive concurrently.
   const row = await env.PASSKEYS_DB.prepare(
     'DELETE FROM challenges WHERE challenge_id = ? AND purpose = ? AND user_id IS ? AND created_at >= ? RETURNING challenge, user_id, webauthn_user_id',
   ).bind(id, purpose, userId, now() - 300).first<{
@@ -300,8 +315,11 @@ export default {
         if (!checkRateLimit(`uid:reg_opt:${identity.uid}`, 10, 60)) {
           return response(request, env, { error: 'Too many registration requests. Please wait a minute.' }, 429);
         }
-        const user = await readFirebaseUser(env, identity.uid);
+        const user = await readFirebaseUser(env, identity.uid, identity.tenantId);
         if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
+        if (!(await isTenantActiveForAuth(env, identity.tenantId))) {
+          return response(request, env, { error: 'Your business subscription is suspended.' }, 403);
+        }
         const existing = await getUserPasskeys(env, identity.uid);
         const options = await generateRegistrationOptions({
           rpName: env.RP_NAME,
@@ -329,7 +347,7 @@ export default {
         if (!checkRateLimit(`uid:reg_ver:${identity.uid}`, 10, 60)) {
           return response(request, env, { error: 'Too many registration verification attempts. Please wait a minute.' }, 429);
         }
-        const user = await readFirebaseUser(env, identity.uid);
+        const user = await readFirebaseUser(env, identity.uid, identity.tenantId);
         if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
         const input = await body(request);
         const challengeId = String(input.challengeId || '');
@@ -349,10 +367,10 @@ export default {
         const deviceName = String(input.deviceName || 'This device').slice(0, 80);
         await env.PASSKEYS_DB.prepare(
           `INSERT INTO passkeys
-          (credential_id, user_id, user_email, webauthn_user_id, public_key, counter, transports, device_type, backed_up, device_name, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (credential_id, user_id, tenant_id, user_email, webauthn_user_id, public_key, counter, transports, device_type, backed_up, device_name, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
-          credential.id, identity.uid, identity.email.trim().toLowerCase(), pending.webauthn_user_id,
+          credential.id, identity.uid, identity.tenantId, identity.email.trim().toLowerCase(), pending.webauthn_user_id,
           credential.publicKey, credential.counter, JSON.stringify(transports),
           info.credentialDeviceType, info.credentialBackedUp ? 1 : 0, deviceName, now(),
         ).run();
@@ -413,9 +431,16 @@ export default {
           },
         });
         if (!verification.verified) return response(request, env, { error: 'Passkey verification failed.' }, 401);
-        const user = await readFirebaseUser(env, row.user_id);
+        const rowTenantId = typeof row.tenant_id === 'string' && row.tenant_id ? row.tenant_id : null;
+        const user = await readFirebaseUser(env, row.user_id, rowTenantId);
         if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
-        const customToken = await createFirebaseCustomToken(env, row.user_id);
+        if (!(await isTenantActiveForAuth(env, rowTenantId))) {
+          return response(request, env, { error: 'Your business subscription is suspended. Please renew to continue.' }, 403);
+        }
+        const customClaims = rowTenantId
+          ? { tenantId: rowTenantId, role: user.role || 'CASHIER', isSuperAdmin: false }
+          : undefined;
+        const customToken = await createFirebaseCustomToken(env, row.user_id, customClaims);
         await env.PASSKEYS_DB.prepare(
           'UPDATE passkeys SET counter = ?, last_used_at = ? WHERE credential_id = ?',
         ).bind(verification.authenticationInfo.newCounter, now(), credentialId).run();

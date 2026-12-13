@@ -1,0 +1,195 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ── Platform Helpers ──────────────────────────────────────────────────────
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && request.auth.token.isSuperAdmin == true;
+    }
+
+    function belongsToTenant(tenantId) {
+      return isAuthenticated() && request.auth.token.tenantId == tenantId;
+    }
+
+    function tenantData(tenantId) {
+      return get(/databases/$(database)/documents/tenants/$(tenantId)).data;
+    }
+
+    function isTenantUsable(tenantId) {
+      return exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+        tenantData(tenantId).subscriptionStatus in ['trial', 'active', 'grace'];
+    }
+
+    function tenantUserDoc(tenantId) {
+      return get(/databases/$(database)/documents/tenants/$(tenantId)/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveTenantMember(tenantId) {
+      return belongsToTenant(tenantId) &&
+        exists(/databases/$(database)/documents/tenants/$(tenantId)/users/$(request.auth.uid)) &&
+        tenantUserDoc(tenantId).isSuspended != true &&
+        tenantUserDoc(tenantId).isActive != false;
+    }
+
+    function tenantRole(tenantId) {
+      return isActiveTenantMember(tenantId) ? tenantUserDoc(tenantId).role : null;
+    }
+
+    function isTenantAdmin(tenantId) {
+      return isActiveTenantMember(tenantId) && (
+        request.auth.token.role == 'ADMIN' ||
+        tenantRole(tenantId) == 'ADMIN'
+      );
+    }
+
+    function isTenantManager(tenantId) {
+      return isActiveTenantMember(tenantId) && (
+        request.auth.token.role == 'MANAGER' ||
+        tenantRole(tenantId) == 'MANAGER'
+      );
+    }
+
+    // ── Control Plane Collections (Server-Written, Read-Restricted) ───────────
+    match /packages/{packageId} {
+      allow read: if true;
+      allow write: if false; // Managed via saas-worker Admin SDK
+    }
+
+    match /storeSlugs/{slug} {
+      allow read: if true;
+      allow write: if false; // Managed via saas-worker provisioning
+    }
+
+    match /tenants/{tenantId} {
+      // Tenant members can read their own subscription status; Indelible Super Admin can read all
+      allow read: if belongsToTenant(tenantId) || isSuperAdmin();
+      allow write: if false; // Subscription state & entitlements mutated ONLY by saas-worker
+
+      // ── Tenant Data Plane (/tenants/{tenantId}/...) ─────────────────────────
+      match /settings/{docId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /users/{userId} {
+        // Admins can read all staff in their tenant; staff can read their own profile
+        allow read: if isTenantAdmin(tenantId) || (belongsToTenant(tenantId) && request.auth.uid == userId);
+        // Prevent privilege escalation: staff can only edit display/notification fields on their own doc
+        allow update: if (
+          isTenantAdmin(tenantId) && isTenantUsable(tenantId)
+        ) || (
+          belongsToTenant(tenantId) &&
+          request.auth.uid == userId &&
+          isTenantUsable(tenantId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'profilePic', 'lastActiveAt', 'fcmTokens', 'lastTokenUpdate',
+            'notificationPrefs', 'requiresPasswordChange', 'warnings'
+          ])
+        );
+        // User creation/deletion handled via saas-worker so Custom Claims stay synchronized
+        allow create, delete: if false;
+      }
+
+      match /users/{userId}/heldCarts/{cartId} {
+        allow read, write: if isActiveTenantMember(tenantId) && request.auth.uid == userId && isTenantUsable(tenantId);
+      }
+
+      match /products/{productId} {
+        // Public storefront reads via saas-worker /v1/storefront/:slug (never exposing costPrice)
+        allow read: if isActiveTenantMember(tenantId);
+        allow create, delete: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+        allow update: if isTenantUsable(tenantId) && (
+          isTenantAdmin(tenantId) ||
+          isTenantManager(tenantId) ||
+          (
+            isActiveTenantMember(tenantId) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock'])
+          )
+        );
+      }
+
+      // Lazy-loaded compressed media assets (avoids Firestore onSnapshot egress bloat)
+      match /media/{assetId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /sales/{saleId} {
+        // Offline POS sync of existing records allowed even during grace; strict tenant auth required
+        allow read, create, update: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /expenses/{expenseId} {
+        allow read, create: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow update, delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /stationeryServices/{serviceId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+      }
+
+      match /employees/{employeeId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+
+        match /{subcollection=**} {
+          allow read: if isActiveTenantMember(tenantId);
+          allow write: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+        }
+      }
+
+      match /branches/{branchId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /auditLogs/{logId} {
+        allow read: if isTenantAdmin(tenantId);
+        allow create: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /passwordRequests/{requestId} {
+        allow read: if isTenantAdmin(tenantId) || (
+          isActiveTenantMember(tenantId) && resource.data.userId == request.auth.uid
+        );
+        allow create: if isActiveTenantMember(tenantId) &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.status == 'PENDING';
+        allow update, delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /onlineOrders/{orderId} {
+        allow read, update: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+        allow create: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /storefrontAnalytics/{docId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+    }
+
+    // Platform-only collections (payments, trialPhones, provisioningLogs, supportTickets, platformAuditLogs)
+    match /payments/{txRef} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.tenantId == request.auth.token.tenantId);
+      allow write: if false;
+    }
+
+    match /supportTickets/{ticketId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.tenantId == request.auth.token.tenantId);
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

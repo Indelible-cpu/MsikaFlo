@@ -1,6 +1,7 @@
 import { getToken, onMessage } from 'firebase/messaging';
-import { doc, updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
-import { db, getFirebaseMessaging } from '../lib/firebase';
+import { updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
+import { auth, getFirebaseMessaging, tenantDoc } from '../lib/firebase';
+import { IS_SAAS_ENABLED, SAAS_API_URL, tenantStorageKey } from '../lib/tenantContext';
 
 const LOCAL_FCM_TOKEN_KEY = 'msikaflo_fcm_token';
 
@@ -18,9 +19,6 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
   notifyLowStock: true,
 };
 
-/**
- * Checks whether the current browser/device supports Web Push and Notifications
- */
 export function isPushNotificationSupported(): boolean {
   if (typeof window === 'undefined') return false;
   return (
@@ -30,20 +28,13 @@ export function isPushNotificationSupported(): boolean {
   );
 }
 
-/**
- * Returns current browser notification permission state
- */
 export function getPushPermissionState(): NotificationPermission | 'unsupported' {
   if (!isPushNotificationSupported()) return 'unsupported';
   return Notification.permission;
 }
 
-/**
- * Requests browser push notification permission, registers the FCM service worker,
- * gets the device FCM token, and saves it to Firestore for the user.
- */
 export async function requestPushPermission(
-  userId: string
+  userId: string,
 ): Promise<{ success: boolean; token?: string; error?: string }> {
   if (!isPushNotificationSupported()) {
     return {
@@ -69,10 +60,9 @@ export async function requestPushPermission(
       };
     }
 
-    // Register / obtain the dedicated FCM service worker
     const registration = await navigator.serviceWorker.register(
       '/firebase-messaging-sw.js',
-      { scope: '/' }
+      { scope: '/' },
     );
 
     await navigator.serviceWorker.ready;
@@ -86,7 +76,6 @@ export async function requestPushPermission(
     }
 
     const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY?.trim() || undefined;
-
     const token = await getToken(messaging, {
       serviceWorkerRegistration: registration,
       vapidKey: vapidKey || undefined,
@@ -99,13 +88,11 @@ export async function requestPushPermission(
       };
     }
 
-    // Store in localStorage for quick reference & cleanup on logout
-    localStorage.setItem(LOCAL_FCM_TOKEN_KEY, token);
+    localStorage.setItem(tenantStorageKey(LOCAL_FCM_TOKEN_KEY), token);
 
-    // Save token to Firestore user document
     if (userId && !userId.startsWith('local-')) {
       try {
-        await updateDoc(doc(db, 'users', userId), {
+        await updateDoc(tenantDoc('users', userId), {
           fcmTokens: arrayUnion(token),
           lastTokenUpdate: Date.now(),
         });
@@ -124,27 +111,22 @@ export async function requestPushPermission(
   }
 }
 
-/**
- * Removes the current device FCM token on logout
- */
 export async function removePushToken(userId: string): Promise<void> {
-  const token = localStorage.getItem(LOCAL_FCM_TOKEN_KEY);
+  const storageKey = tenantStorageKey(LOCAL_FCM_TOKEN_KEY);
+  const token = localStorage.getItem(storageKey);
   if (!token || !userId || userId.startsWith('local-')) return;
 
   try {
-    await updateDoc(doc(db, 'users', userId), {
+    await updateDoc(tenantDoc('users', userId), {
       fcmTokens: arrayRemove(token),
     });
   } catch (err) {
     console.warn('Could not remove FCM token from Firestore:', err);
   } finally {
-    localStorage.removeItem(LOCAL_FCM_TOKEN_KEY);
+    localStorage.removeItem(storageKey);
   }
 }
 
-/**
- * Returns saved notification preferences or sensible defaults
- */
 export function getUserNotificationPrefs(user: any): NotificationPreferences {
   if (!user || !user.notificationPrefs) {
     return { ...DEFAULT_NOTIFICATION_PREFS };
@@ -157,25 +139,18 @@ export function getUserNotificationPrefs(user: any): NotificationPreferences {
   };
 }
 
-/**
- * Saves notification preferences for a user in Firestore
- */
 export async function updateUserNotificationPrefs(
   userId: string,
-  prefs: Partial<NotificationPreferences>
+  prefs: Partial<NotificationPreferences>,
 ): Promise<void> {
   if (!userId || userId.startsWith('local-')) return;
-
-  await updateDoc(doc(db, 'users', userId), {
+  await updateDoc(tenantDoc('users', userId), {
     notificationPrefs: prefs,
   });
 }
 
-/**
- * Listens for FCM notifications received while the app is in the foreground
- */
 export function initForegroundNotificationListener(
-  onNotification: (payload: any) => void
+  onNotification: (payload: any) => void,
 ): () => void {
   let unsubscribe: (() => void) | null = null;
 
@@ -183,7 +158,6 @@ export function initForegroundNotificationListener(
     if (!messaging) return;
     try {
       unsubscribe = onMessage(messaging, (payload) => {
-        console.log('[FCM-Foreground] Received message:', payload);
         onNotification(payload);
       });
     } catch (e) {
@@ -209,24 +183,19 @@ export interface SaleNotificationPayload {
   itemCount?: number;
 }
 
-/**
- * Sends a push notification to authorized users via the backend /api/notify endpoint.
- * Wrapped in strict error handling so a notification delivery issue will NEVER
- * throw or interfere with sales processing.
- */
 export async function dispatchSalePushNotification(
-  payload: SaleNotificationPayload
+  payload: SaleNotificationPayload,
 ): Promise<void> {
   try {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       return;
     }
 
+    const endpoint = IS_SAAS_ENABLED && SAAS_API_URL ? `${SAAS_API_URL}/v1/notify` : '/api/notify';
     let token: string | null = null;
     try {
-      const rawAuth = localStorage.getItem('jef-auth-storage');
-      if (rawAuth) {
-        token = JSON.parse(rawAuth)?.state?.token || null;
+      if (auth.currentUser) {
+        token = await auth.currentUser.getIdToken();
       }
     } catch {
       // ignore
@@ -239,7 +208,7 @@ export async function dispatchSalePushNotification(
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    await fetch('/api/notify', {
+    await fetch(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),

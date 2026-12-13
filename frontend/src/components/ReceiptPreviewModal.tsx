@@ -1,6 +1,7 @@
 import { useRef, useState, useEffect } from 'react';
 import { Printer, MessageCircle, X, FileText, Receipt, ShoppingCart } from 'lucide-react';
 import { useSettingsStore } from '../store/settingsStore';
+import MediaImage from './MediaImage';
 import type { CartItem } from '../store/cartStore';
 import html2canvas from 'html2canvas-pro';
 
@@ -128,7 +129,7 @@ export default function ReceiptPreviewModal({
           {view === 'receipt' ? (
             <div ref={previewRef} style={{ background: '#ffffff', color: '#111827', fontFamily: 'monospace', padding: '24px 20px', maxWidth: '320px', margin: '0 auto', fontSize: '13px', borderRadius: '4px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.15)' }}>
               <div style={{ textAlign: 'center', borderBottom: '1px dashed #111827', paddingBottom: '12px', marginBottom: '12px' }}>
-                {settings.companyLogo && <img src={settings.companyLogo} style={{ width: '64px', height: '64px', borderRadius: '50%', objectFit: 'cover', display: 'block', margin: '0 auto 8px' }} />}
+                {settings.companyLogo && <MediaImage src={settings.companyLogo} style={{ width: '64px', height: '64px', borderRadius: '50%', objectFit: 'cover', display: 'block', margin: '0 auto 8px' }} />}
                 <div style={{ fontWeight: 'bold', fontSize: '16px', color: '#111827' }}>{settings.companyName}</div>
                 {settings.address && <div style={{ fontSize: '11px', color: '#374151', marginTop: '2px' }}>{settings.address}</div>}
                 {settings.phone && <div style={{ fontSize: '11px', color: '#374151' }}>Tel: {settings.phone}</div>}
@@ -250,7 +251,7 @@ export default function ReceiptPreviewModal({
             <div ref={previewRef} style={{ background: '#ffffff', color: '#111827', fontFamily: 'Arial, sans-serif', padding: '32px', maxWidth: '480px', margin: '0 auto', fontSize: '13px', borderRadius: '4px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.15)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '24px' }}>
                 <div>
-                  {settings.companyLogo && <img src={settings.companyLogo} style={{ width: '60px', height: '60px', borderRadius: '50%', objectFit: 'cover', marginBottom: '8px' }} />}
+                  {settings.companyLogo && <MediaImage src={settings.companyLogo} style={{ width: '60px', height: '60px', borderRadius: '50%', objectFit: 'cover', marginBottom: '8px' }} />}
                   <div style={{ fontWeight: 'bold', fontSize: '18px', color: '#111827' }}>{settings.companyName}</div>
                   {settings.address && <div style={{ color: '#374151', fontSize: '12px' }}>{settings.address}</div>}
                   {settings.phone && <div style={{ color: '#374151', fontSize: '12px' }}>{settings.phone}</div>}

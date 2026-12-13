@@ -19,7 +19,9 @@ import {
   type Query,
   type QuerySnapshot
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, tenantCollection, tenantDoc } from '../lib/firebase';
+import { IS_SAAS_ENABLED, getActiveTenantId, tenantDocPath, tenantStorageKey } from '../lib/tenantContext';
+import { getLimit, isWithinLimit } from '../lib/entitlements';
 import { registerListener, useAuthStore } from './authStore';
 import { 
   saveSaleToOfflineBackup, 
@@ -83,7 +85,7 @@ export const useExpenseStore = create<ExpenseState>()(
     loadExpenses: async () => {
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
-      const subKey = `${user?.role || ''}:${branchId}`;
+      const subKey = `${getActiveTenantId() || 'legacy'}:${user?.role || ''}:${branchId}`;
       if (currentExpensesUnsub && currentExpensesKey === subKey) return;
       if (currentExpensesUnsub) {
         try { currentExpensesUnsub(); } catch {}
@@ -97,9 +99,9 @@ export const useExpenseStore = create<ExpenseState>()(
       let q;
       // Admins can see all branches by default for now unless we add an active branch toggle.
       if (user?.role === 'ADMIN') {
-        q = query(collection(db, 'expenses'), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'));
+        q = query(tenantCollection('expenses'), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'));
       } else {
-        q = query(collection(db, 'expenses'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'));
+        q = query(tenantCollection('expenses'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'));
       }
       const rawUnsub = onSnapshot(q, (snapshot) => {
         const mapped = snapshot.docs.map(doc => {
@@ -132,7 +134,7 @@ export const useExpenseStore = create<ExpenseState>()(
           let expDate = data.date || getLocalDateString();
           const amount = Number(data.amount) || 0;
           // If this is the September salary of 8500 recorded on 2026-10-01, adjust date to 2026-09-30
-          if (amount === 8500 && (expDate === '2026-10-01' || expDate === '2026-10-02') && isSalaryPayment) {
+          if (!IS_SAAS_ENABLED && amount === 8500 && (expDate === '2026-10-01' || expDate === '2026-10-02') && isSalaryPayment) {
             expDate = '2026-09-30';
             if (data.date !== '2026-09-30') {
               updateDoc(doc.ref, { date: '2026-09-30' }).catch(() => {});
@@ -172,7 +174,7 @@ export const useExpenseStore = create<ExpenseState>()(
     },
     addExpense: async (expense) => {
       const branchId = useAuthStore.getState().user?.branchId || 'main';
-      const expRef = doc(collection(db, 'expenses'));
+      const expRef = doc(tenantCollection('expenses'));
       const expId = expRef.id;
       const newExpense = {
         ...expense,
@@ -212,14 +214,14 @@ export const useExpenseStore = create<ExpenseState>()(
       const currentUser = useAuthStore.getState().user?.name || 'Admin';
 
       if (permanent) {
-        await deleteDoc(doc(db, 'expenses', id)).catch(e => console.warn('Offline write deferred or failed:', e));
+        await deleteDoc(tenantDoc('expenses', id)).catch(e => console.warn('Offline write deferred or failed:', e));
         set(state => ({ expenses: state.expenses.filter(e => e.id !== id) }));
         return;
       }
 
       // Soft delete: marks record as deleted so it can be restored at any time
       const now = Date.now();
-      await updateDoc(doc(db, 'expenses', id), {
+      await updateDoc(tenantDoc('expenses', id), {
         isDeleted: true,
         deletedAt: now,
         deletedBy: currentUser,
@@ -227,7 +229,7 @@ export const useExpenseStore = create<ExpenseState>()(
 
       // If this was an employee salary advance, also decrement the employee's advance balance
       if (target && target.isSalaryAdvance && target.employeeId && target.amount > 0) {
-        updateDoc(doc(db, 'employees', target.employeeId), {
+        updateDoc(tenantDoc('employees', target.employeeId), {
           advancePay: increment(-target.amount)
         }).catch(e => console.warn('Failed to adjust employee advancePay on delete:', e));
       }
@@ -240,7 +242,7 @@ export const useExpenseStore = create<ExpenseState>()(
       const target = get().expenses.find(e => e.id === id);
 
       // Restore: remove deleted flag
-      await updateDoc(doc(db, 'expenses', id), {
+      await updateDoc(tenantDoc('expenses', id), {
         isDeleted: false,
         deletedAt: null,
         deletedBy: null,
@@ -248,7 +250,7 @@ export const useExpenseStore = create<ExpenseState>()(
 
       // If this was an employee salary advance, re-increment the employee's advance balance
       if (target && target.isSalaryAdvance && target.employeeId && target.amount > 0) {
-        updateDoc(doc(db, 'employees', target.employeeId), {
+        updateDoc(tenantDoc('employees', target.employeeId), {
           advancePay: increment(target.amount)
         }).catch(e => console.warn('Failed to restore employee advancePay:', e));
       }
@@ -329,7 +331,7 @@ const CACHED_SALES_STORAGE_KEY = 'msikaflo_cached_sales';
 
 const getInitialSales = (): SaleRecord[] => {
   try {
-    const raw = localStorage.getItem(CACHED_SALES_STORAGE_KEY);
+    const raw = localStorage.getItem(tenantStorageKey(CACHED_SALES_STORAGE_KEY));
     const cachedList: SaleRecord[] = raw ? JSON.parse(raw) : [];
     const backups = getOfflineSalesBackup();
     const cachedIds = new Set(cachedList.map(s => s.id));
@@ -348,7 +350,7 @@ const saveSalesToCache = (sales: SaleRecord[], immediate = false) => {
   const snapshotSlice = sales.slice(0, 150);
   const write = () => {
     try {
-      localStorage.setItem(CACHED_SALES_STORAGE_KEY, JSON.stringify(snapshotSlice));
+      localStorage.setItem(tenantStorageKey(CACHED_SALES_STORAGE_KEY), JSON.stringify(snapshotSlice));
     } catch {
       // Non-blocking quota safe
     }
@@ -384,12 +386,12 @@ function buildSalesQuery(user: ReturnType<typeof useAuthStore.getState>['user'],
   const branchId = user?.branchId || 'main';
   if (user?.role === 'ADMIN') {
     return useOrderBy
-      ? query(collection(db, 'sales'), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'))
-      : query(collection(db, 'sales'), where('createdAt', '>=', cutoff));
+      ? query(tenantCollection('sales'), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'))
+      : query(tenantCollection('sales'), where('createdAt', '>=', cutoff));
   }
   return useOrderBy
-    ? query(collection(db, 'sales'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'))
-    : query(collection(db, 'sales'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff));
+    ? query(tenantCollection('sales'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'))
+    : query(tenantCollection('sales'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff));
 }
 
 function reconcileSalesSnapshot(snapshot: QuerySnapshot, branchId: string): {
@@ -533,6 +535,7 @@ function reconcileSalesSnapshot(snapshot: QuerySnapshot, branchId: string): {
 }
 
 let currentSalesUnsub: (() => void) | null = null;
+let currentSalesKey: string | null = null;
 let salesRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useSaleStore = create<SaleState>()(
@@ -547,17 +550,21 @@ export const useSaleStore = create<SaleState>()(
         salesRetryTimer = null;
       }
       // Clean up any existing sales listener to prevent duplicate subscriptions
+      const tenantKey = getActiveTenantId() || 'legacy';
+      const user = useAuthStore.getState().user;
+      const branchId = user?.branchId || 'main';
+      const nextSalesKey = `${tenantKey}:${user?.role || ''}:${branchId}`;
+      if (currentSalesUnsub && currentSalesKey === nextSalesKey) return;
       if (currentSalesUnsub) {
         try { currentSalesUnsub(); } catch {}
         currentSalesUnsub = null;
       }
+      currentSalesKey = nextSalesKey;
+      set({ sales: getInitialSales() });
 
       set({ isLoading: true });
       // Limit to last 90 days for performance — Reports page can query further back if needed
       const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
-      const user = useAuthStore.getState().user;
-      const branchId = user?.branchId || 'main';
-
       const handleSnapshot = (snapshot: QuerySnapshot) => {
         const { consolidatedSales, pendingSalesList, isFromCache } = reconcileSalesSnapshot(snapshot, branchId);
         saveSalesToCache(consolidatedSales);
@@ -578,7 +585,7 @@ export const useSaleStore = create<SaleState>()(
             const fallbackQ = buildSalesQuery(user, cutoff, false);
             const fallbackUnsub = onSnapshot(fallbackQ, { includeMetadataChanges: true }, handleSnapshot, (err2) => {
               console.warn('Fallback sales query also encountered error, attempting raw collection query:', err2);
-              const rawQ = query(collection(db, 'sales'));
+              const rawQ = query(tenantCollection('sales'));
               const rawUnsub = onSnapshot(rawQ, { includeMetadataChanges: true }, handleSnapshot, (rawErr) => {
                 console.error('All sales queries failed:', rawErr);
                 set({ isLoading: false });
@@ -623,7 +630,7 @@ export const useSaleStore = create<SaleState>()(
           try {
             snap = await getDocsFromServer(buildSalesQuery(user, cutoff, false));
           } catch {
-            snap = await getDocsFromServer(query(collection(db, 'sales')));
+            snap = await getDocsFromServer(query(tenantCollection('sales')));
           }
         }
         const { consolidatedSales, pendingSalesList } = reconcileSalesSnapshot(snap, branchId);
@@ -660,7 +667,7 @@ export const useSaleStore = create<SaleState>()(
 
       const cleanedSale = sanitizeFirestoreData(sale);
       const branchId = useAuthStore.getState().user?.branchId || 'main';
-      const saleRef = doc(collection(db, 'sales'));
+      const saleRef = doc(tenantCollection('sales'));
       const saleId = saleRef.id;
 
       // Build explicit date + time strings so Dashboard and Sales page can find this sale
@@ -710,7 +717,7 @@ export const useSaleStore = create<SaleState>()(
         sale.items.forEach((item: any) => {
           if (!item.isService && !item.isOther && item.productId && !item.productId.startsWith('other_') && !item.productId.startsWith('stationery_')) {
             useProductStore.getState().decrementStockOptimistic(item.productId, item.quantity);
-            const invRef = doc(db, 'products', item.productId);
+            const invRef = tenantDoc('products', item.productId);
             updateDoc(invRef, { stock: increment(-item.quantity) }).catch(e => {
               console.warn(`Stock decrement deferred for ${item.productId}:`, e);
             });
@@ -719,7 +726,7 @@ export const useSaleStore = create<SaleState>()(
               const matId = mat.inventoryItemId || mat.productId;
               const matQty = (mat.quantityPerUnit || mat.quantityUsed || 1) * item.quantity;
               useProductStore.getState().decrementStockOptimistic(matId, matQty);
-              const invRef = doc(db, 'products', matId);
+              const invRef = tenantDoc('products', matId);
               updateDoc(invRef, { stock: increment(-matQty) }).catch(e => {
                 console.warn(`Material decrement deferred for ${matId}:`, e);
               });
@@ -734,7 +741,7 @@ export const useSaleStore = create<SaleState>()(
     },
     restoreStationeryMaterials: async (saleId) => {
       try {
-        const saleSnap = await getDoc(doc(db, 'sales', saleId));
+        const saleSnap = await getDoc(tenantDoc('sales', saleId));
         if (!saleSnap.exists()) return;
         const saleData = saleSnap.data();
 
@@ -746,7 +753,7 @@ export const useSaleStore = create<SaleState>()(
           for (const item of saleData.items) {
             if (item.materialsConsumed && Array.isArray(item.materialsConsumed)) {
               for (const mat of item.materialsConsumed) {
-                const invRef = doc(db, 'products', mat.inventoryItemId || mat.productId);
+                const invRef = tenantDoc('products', mat.inventoryItemId || mat.productId);
                 const qty = (mat.quantityPerUnit || mat.quantityUsed || 1) * (item.quantity || 1);
                 batch.update(invRef, { stock: increment(qty) });
                 hasRestores = true;
@@ -758,7 +765,7 @@ export const useSaleStore = create<SaleState>()(
         // Method 2: top-level materialsConsumed (legacy format)
         if (!hasRestores && saleData.isStationeryService && Array.isArray(saleData.materialsConsumed)) {
           for (const mat of saleData.materialsConsumed) {
-            batch.update(doc(db, 'products', mat.productId), { stock: increment(mat.quantityUsed) });
+            batch.update(tenantDoc('products', mat.productId), { stock: increment(mat.quantityUsed) });
             hasRestores = true;
           }
         }
@@ -780,7 +787,7 @@ export const useSaleStore = create<SaleState>()(
 
         if (!saleData) {
           try {
-            const saleDoc = await getDoc(doc(db, 'sales', id));
+            const saleDoc = await getDoc(tenantDoc('sales', id));
             if (saleDoc.exists()) saleData = saleDoc.data();
           } catch {
             // Offline fallback already handled via localSale
@@ -870,10 +877,10 @@ export const useSaleStore = create<SaleState>()(
         // Attempt immediate cloud write; if offline/slow, syncQueueStore retries safely
         Promise.resolve()
           .then(async () => {
-            await updateDoc(doc(db, 'sales', id), { status: newStatus });
+            await updateDoc(tenantDoc('sales', id), { status: newStatus });
             for (const adj of stockAdjustments) {
               if (adj.delta !== 0) {
-                await updateDoc(doc(db, 'products', adj.productId), {
+                await updateDoc(tenantDoc('products', adj.productId), {
                   stock: increment(adj.delta),
                 }).catch(() => {});
               }
@@ -891,7 +898,7 @@ export const useSaleStore = create<SaleState>()(
 
     deleteSale: async (id) => {
       try {
-        deleteDoc(doc(db, 'sales', id)).catch(e => console.warn('Offline write deferred or failed:', e));
+        deleteDoc(tenantDoc('sales', id)).catch(e => console.warn('Offline write deferred or failed:', e));
       } catch (e) {
         console.error('Failed to delete sale', e);
       }
@@ -899,7 +906,7 @@ export const useSaleStore = create<SaleState>()(
 
     clearOldSales: async (cutoffDateStr) => {
       try {
-        const q = query(collection(db, 'sales'), where('date', '<', cutoffDateStr));
+        const q = query(tenantCollection('sales'), where('date', '<', cutoffDateStr));
         const snapshot = await getDocs(q);
         if (snapshot.empty) return;
         
@@ -1048,7 +1055,7 @@ export const useCreditStore = create<CreditState>()(
     loadCredits: async () => {
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
-      const subKey = `${user?.role || ''}:${branchId}`;
+      const subKey = `${getActiveTenantId() || 'legacy'}:${user?.role || ''}:${branchId}`;
       if (currentCreditsUnsub && currentCreditsKey === subKey) return;
       if (currentCreditsUnsub) {
         try { currentCreditsUnsub(); } catch {}
@@ -1059,9 +1066,9 @@ export const useCreditStore = create<CreditState>()(
       
       let q: Query;
       if (user?.role === 'ADMIN') {
-        q = query(collection(db, 'sales'), where('isCredit', '==', true));
+        q = query(tenantCollection('sales'), where('isCredit', '==', true));
       } else {
-        q = query(collection(db, 'sales'), where('branchId', '==', branchId), where('isCredit', '==', true));
+        q = query(tenantCollection('sales'), where('branchId', '==', branchId), where('isCredit', '==', true));
       }
       const rawUnsub = onSnapshot(q, { includeMetadataChanges: true }, (snapshot: QuerySnapshot) => {
         const today = getLocalDateString();
@@ -1154,7 +1161,7 @@ export const useCreditStore = create<CreditState>()(
         creditPaid: 0,
         createdAt: Date.now(),
       };
-      addDoc(collection(db, 'sales'), newCredit).catch(e => console.warn('Offline write deferred or failed:', e));
+      addDoc(tenantCollection('sales'), newCredit).catch(e => console.warn('Offline write deferred or failed:', e));
     },
     recordRepayment: async (id, amount, method = 'CASH', cashierName?: string) => {
       const creditRecord = get().credits.find(c => c.id === id);
@@ -1221,7 +1228,7 @@ export const useCreditStore = create<CreditState>()(
       // 3. Race cloud write against 6s timeout so UI never freezes on poor networks
       try {
         await Promise.race([
-          updateDoc(doc(db, 'sales', id), {
+          updateDoc(tenantDoc('sales', id), {
             creditPaid: increment(amount),
             repayments: arrayUnion(repaymentPayload),
           }),
@@ -1338,7 +1345,7 @@ export const useEmployeeStore = create<EmployeeState>()(
     loadEmployees: async () => {
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
-      const subKey = `${user?.role || ''}:${branchId}`;
+      const subKey = `${getActiveTenantId() || 'legacy'}:${user?.role || ''}:${branchId}`;
       if (currentEmployeesUnsub && currentEmployeesKey === subKey) return;
       if (currentEmployeesUnsub) {
         try { currentEmployeesUnsub(); } catch {}
@@ -1349,9 +1356,9 @@ export const useEmployeeStore = create<EmployeeState>()(
       
       let q;
       if (user?.role === 'ADMIN') {
-        q = collection(db, 'employees');
+        q = tenantCollection('employees');
       } else {
-        q = query(collection(db, 'employees'), where('branchId', '==', branchId));
+        q = query(tenantCollection('employees'), where('branchId', '==', branchId));
       }
       
       const rawUnsub = onSnapshot(q, (snapshot) => {
@@ -1403,8 +1410,11 @@ export const useEmployeeStore = create<EmployeeState>()(
       registerListener(wrappedUnsub);
     },
     addEmployee: async (emp) => {
+      if (!isWithinLimit('maxEmployees', get().employees.length)) {
+        throw new Error(`Employee limit reached (${getLimit('maxEmployees')}) for your current plan.`);
+      }
       const branchId = useAuthStore.getState().user?.branchId || 'main';
-      const docRef = await addDoc(collection(db, 'employees'), {
+      const docRef = await addDoc(tenantCollection('employees'), {
         ...emp,
         branchId,
         advancePay: emp.advancePay || 0,
@@ -1416,13 +1426,13 @@ export const useEmployeeStore = create<EmployeeState>()(
       return docRef ? docRef.id : undefined;
     },
     updateStatus: async (id, status) => {
-      updateDoc(doc(db, 'employees', id), { status }).catch(e => console.warn('Offline write deferred or failed:', e));
+      updateDoc(tenantDoc('employees', id), { status }).catch(e => console.warn('Offline write deferred or failed:', e));
     },
     updateEmployee: async (id, emp) => {
-      updateDoc(doc(db, 'employees', id), emp).catch(e => console.warn('Offline write deferred or failed:', e));
+      updateDoc(tenantDoc('employees', id), emp).catch(e => console.warn('Offline write deferred or failed:', e));
     },
     deleteEmployee: async (id) => {
-      deleteDoc(doc(db, 'employees', id)).catch(e => console.warn('Offline write deferred or failed:', e));
+      deleteDoc(tenantDoc('employees', id)).catch(e => console.warn('Offline write deferred or failed:', e));
     },
     recordAdvancePay: async (id, amount, notes) => {
       const emp = get().employees.find(e => e.id === id);
@@ -1434,14 +1444,14 @@ export const useEmployeeStore = create<EmployeeState>()(
       const dateStr = getLocalDateString();
 
       // Update employee advance pay running total
-      updateDoc(doc(db, 'employees', id), {
+      updateDoc(tenantDoc('employees', id), {
         advancePay: increment(amount)
       }).catch(e => console.warn('Offline write deferred or failed:', e));
 
       // 1. Record the advance as a cash-flow transaction in the expenses ledger.
       // isSalaryAdvance: true marks this as a RECOVERABLE ADVANCE (balance-sheet movement),
       // NOT an operating expense. Profit calculations must exclude it from gross profit deductions.
-      const expDocRef = await addDoc(collection(db, 'expenses'), {
+      const expDocRef = await addDoc(tenantCollection('expenses'), {
         title: `Salary Advance: ${emp.firstName} ${emp.lastName}`,
         amount: Number(amount),
         category: 'Salary / Advance Pay',
@@ -1469,13 +1479,13 @@ export const useEmployeeStore = create<EmployeeState>()(
         expenseId: expDocRef?.id || '',
         isDeleted: false,
       };
-      addDoc(collection(db, 'employees', id, 'advanceHistory'), historyRecord)
+      addDoc(collection(db, tenantDocPath('employees', id), 'advanceHistory'), historyRecord)
         .catch(e => console.warn('Offline write deferred or failed (advance history):', e));
     },
     clearAdvancePay: async (id) => {
       const emp = get().employees.find(e => e.id === id);
       // Save previous balance in previousAdvancePay to allow instant restore/undo
-      updateDoc(doc(db, 'employees', id), {
+      updateDoc(tenantDoc('employees', id), {
         previousAdvancePay: emp?.advancePay || 0,
         advancePay: 0
       }).catch(e => console.warn('Offline write deferred or failed:', e));
@@ -1483,7 +1493,7 @@ export const useEmployeeStore = create<EmployeeState>()(
     restoreClearedAdvancePay: async (id) => {
       const emp = get().employees.find(e => e.id === id);
       if (!emp || !emp.previousAdvancePay) return;
-      await updateDoc(doc(db, 'employees', id), {
+      await updateDoc(tenantDoc('employees', id), {
         advancePay: emp.previousAdvancePay,
         previousAdvancePay: 0,
       }).catch(e => console.warn('Offline write deferred or failed:', e));
@@ -1498,14 +1508,14 @@ export const useEmployeeStore = create<EmployeeState>()(
         await useExpenseStore.getState().deleteExpense(rawExpId);
       } else {
         // Mark subcollection record as soft-deleted
-        await updateDoc(doc(db, 'employees', employeeId, 'advanceHistory', advanceRecordId), {
+        await updateDoc(doc(db, tenantDocPath('employees', employeeId), 'advanceHistory', advanceRecordId), {
           isDeleted: true,
           deletedAt: now,
           deletedBy: currentUser,
         }).catch(e => console.warn('Failed to delete advanceHistory doc:', e));
 
         // Decrement the employee's running advancePay balance
-        await updateDoc(doc(db, 'employees', employeeId), {
+        await updateDoc(tenantDoc('employees', employeeId), {
           advancePay: increment(-amount)
         }).catch(e => console.warn('Failed to reduce employee advancePay balance:', e));
       }
@@ -1527,14 +1537,14 @@ export const useEmployeeStore = create<EmployeeState>()(
         await useExpenseStore.getState().restoreExpense(rawExpId);
       } else {
         // Restore subcollection record
-        await updateDoc(doc(db, 'employees', employeeId, 'advanceHistory', advanceRecordId), {
+        await updateDoc(doc(db, tenantDocPath('employees', employeeId), 'advanceHistory', advanceRecordId), {
           isDeleted: false,
           deletedAt: null,
           deletedBy: null,
         }).catch(e => console.warn('Failed to restore advanceHistory doc:', e));
 
         // Re-increment the employee's running advancePay balance
-        await updateDoc(doc(db, 'employees', employeeId), {
+        await updateDoc(tenantDoc('employees', employeeId), {
           advancePay: increment(amount)
         }).catch(e => console.warn('Failed to restore employee advancePay balance:', e));
       }
@@ -1600,7 +1610,7 @@ export const useEmployeeStore = create<EmployeeState>()(
 
       // Deduct from employee's advance balance
       const newAdvanceBalance = Math.max(0, (emp.advancePay || 0) - actualDeduction);
-      updateDoc(doc(db, 'employees', id), {
+      updateDoc(tenantDoc('employees', id), {
         advancePay: newAdvanceBalance
       }).catch(e => console.warn('Offline write deferred or failed:', e));
 
@@ -1616,11 +1626,11 @@ export const useEmployeeStore = create<EmployeeState>()(
         createdAt: now,
         paymentMethod: paymentMethod || 'CASH',
       };
-      await addDoc(collection(db, 'employees', id, 'salaryHistory'), salaryRecord)
+      await addDoc(collection(db, tenantDocPath('employees', id), 'salaryHistory'), salaryRecord)
         .catch(e => console.warn('Offline write deferred or failed (salary history):', e));
 
       // Automatically record as an expense
-      addDoc(collection(db, 'expenses'), {
+      addDoc(tenantCollection('expenses'), {
         title: `Salary Payment: ${emp.firstName} ${emp.lastName}`,
         amount: Number(netAmount),
         category: 'Salary / Advance Pay',
@@ -1644,7 +1654,7 @@ export const useEmployeeStore = create<EmployeeState>()(
     loadAdvanceHistory: async (id) => {
       try {
         const emp = get().employees.find(e => e.id === id);
-        const snapshot = await getDocs(collection(db, 'employees', id, 'advanceHistory'));
+        const snapshot = await getDocs(collection(db, tenantDocPath('employees', id), 'advanceHistory'));
         const subRecords: AdvancePayRecord[] = snapshot.docs.map(d => {
           const data = d.data();
           let created = 0;
@@ -1679,7 +1689,7 @@ export const useEmployeeStore = create<EmployeeState>()(
           const lastName = emp.lastName.trim().toLowerCase();
 
           try {
-            const expSnapshot = await getDocs(collection(db, 'expenses'));
+            const expSnapshot = await getDocs(tenantCollection('expenses'));
             expSnapshot.docs.forEach(ed => {
               const data = ed.data();
               const title = (data.title || '').toLowerCase();
@@ -1763,7 +1773,7 @@ export const useEmployeeStore = create<EmployeeState>()(
     loadSalaryHistory: async (id) => {
       try {
         const emp = get().employees.find(e => e.id === id);
-        const snapshot = await getDocs(collection(db, 'employees', id, 'salaryHistory'));
+        const snapshot = await getDocs(collection(db, tenantDocPath('employees', id), 'salaryHistory'));
         const subRecords: SalaryPayRecord[] = snapshot.docs.map(d => {
           const data = d.data();
           let created = 0;
@@ -1814,7 +1824,7 @@ export const useEmployeeStore = create<EmployeeState>()(
           }
 
           // If record is the 8,500 payment from early October for September, align payment date to 2026-09-30
-          if (netPaid === 8500 && (dateStr === '2026-10-01' || dateStr === '2026-10-02' || salaryMonth === '2026-09')) {
+          if (!IS_SAAS_ENABLED && netPaid === 8500 && (dateStr === '2026-10-01' || dateStr === '2026-10-02' || salaryMonth === '2026-09')) {
             dateStr = '2026-09-30';
             salaryMonth = '2026-09';
             if (data.date !== '2026-09-30' || data.salaryMonth !== '2026-09') {
@@ -1844,7 +1854,7 @@ export const useEmployeeStore = create<EmployeeState>()(
           const lastName = emp.lastName.trim().toLowerCase();
 
           try {
-            const expSnapshot = await getDocs(collection(db, 'expenses'));
+            const expSnapshot = await getDocs(tenantCollection('expenses'));
             expSnapshot.docs.forEach(ed => {
               const data = ed.data();
               const title = (data.title || '').toLowerCase();
@@ -1908,7 +1918,7 @@ export const useEmployeeStore = create<EmployeeState>()(
                 }
               }
 
-              if (netPaid === 8500 && (expDate === '2026-10-01' || expDate === '2026-10-02' || salaryMonth === '2026-09')) {
+              if (!IS_SAAS_ENABLED && netPaid === 8500 && (expDate === '2026-10-01' || expDate === '2026-10-02' || salaryMonth === '2026-09')) {
                 expDate = '2026-09-30';
                 salaryMonth = '2026-09';
                 if (data.date !== '2026-09-30') {

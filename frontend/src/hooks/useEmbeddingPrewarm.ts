@@ -17,6 +17,7 @@
 import { useEffect, useRef } from 'react';
 import { useProductStore } from '../store/cartStore';
 import { loadMobileNet, cosineSimilarity as _cs } from './useImageEmbedding';
+import { resolveMediaUrl } from '../services/mediaService';
 import { openDB } from 'idb';
 
 export { cosineSimilarity as _cosineSimilarity } from './useImageEmbedding';
@@ -84,12 +85,14 @@ export const useEmbeddingPrewarm = () => {
               if (await isCached(key)) continue;
 
               try {
+                const resolvedSrc = await resolveMediaUrl(imgUrl);
+                if (!resolvedSrc) continue;
                 const img = new Image();
                 img.crossOrigin = 'anonymous';
                 await new Promise<void>((resolve, reject) => {
                   img.onload  = () => resolve();
                   img.onerror = reject;
-                  img.src     = imgUrl;
+                  img.src     = resolvedSrc;
                 });
 
                 const tensor    = model.infer(img, true);

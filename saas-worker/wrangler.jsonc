@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "msikaflo-saas-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-28",
+  "workers_dev": true,
+  "triggers": {
+    "crons": [
+      "0 6 * * *"
+    ]
+  },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "msikaflo-saas-staging",
+    "ALLOWED_ORIGINS": "https://msikaflo.web.app,https://msikaflo.firebaseapp.com,https://msikaflo-saas-staging.web.app,https://msikaflo-saas-staging.firebaseapp.com,http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173",
+    "SUPER_ADMIN_EMAILS": "indelibletechnologiesmw@gmail.com",
+    "DEFAULT_TRIAL_DAYS": "14",
+    "TRIAL_GRACE_DAYS": "3",
+    "PAID_GRACE_DAYS": "5",
+    "AIRTEL_MONEY_NAME": "Indelible Technologies",
+    "TNM_MPAMBA_NAME": "Indelible Technologies",
+    "NBS_BANK_NAME": "Indelible Technologies",
+    "NBM_BANK_NAME": "Indelible Technologies"
+  }
+}

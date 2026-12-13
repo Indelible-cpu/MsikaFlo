@@ -30,8 +30,8 @@ class MockD1 {
           return { meta: { changes: 1 } };
         }
         if (query.includes('INSERT INTO passkeys')) {
-          const [credential_id, user_id, user_email, webauthn_user_id, public_key, counter, transports, device_type, backed_up, device_name, created_at] = boundParams;
-          self.passkeys.set(credential_id, { credential_id, user_id, user_email, webauthn_user_id, public_key, counter, transports, device_type, backed_up, device_name, created_at });
+          const [credential_id, user_id, tenant_id, user_email, webauthn_user_id, public_key, counter, transports, device_type, backed_up, device_name, created_at] = boundParams;
+          self.passkeys.set(credential_id, { credential_id, user_id, tenant_id, user_email, webauthn_user_id, public_key, counter, transports, device_type, backed_up, device_name, created_at });
           return { meta: { changes: 1 } };
         }
         return { meta: { changes: 0 } };
@@ -199,7 +199,6 @@ async function runTests() {
 
   // Test 7: Challenge Automatic Cleanup
   {
-    // Insert an expired challenge (> 10 mins ago)
     const oldTimestamp = Math.floor(Date.now() / 1000) - 700;
     mockEnv.PASSKEYS_DB.challenges.set('old-ch-1', {
       challenge_id: 'old-ch-1',
@@ -209,10 +208,10 @@ async function runTests() {
     });
     assert.equal(mockEnv.PASSKEYS_DB.challenges.has('old-ch-1'), true);
 
-    // Add a credential to passkeys so generateAuthenticationOptions proceeds
     mockEnv.PASSKEYS_DB.passkeys.set('cred-1', {
       credential_id: 'cred-1',
       user_id: 'user-1',
+      tenant_id: 't_test123',
       user_email: 'registered@msikaflo.com',
       transports: '[]',
       public_key: new Uint8Array([1, 2, 3]),
@@ -233,8 +232,8 @@ async function runTests() {
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.ok(body.challengeId);
-    assert.equal(body.options.rpId, 'localhost'); // Verified localhost RP detection!
-    assert.equal(mockEnv.PASSKEYS_DB.challenges.has('old-ch-1'), false); // Purged!
+    assert.equal(body.options.rpId, 'localhost');
+    assert.equal(mockEnv.PASSKEYS_DB.challenges.has('old-ch-1'), false);
     console.log('✓ Test 7 Passed: Automatic stale challenge cleanup and localhost RP detection');
   }
 

@@ -11,6 +11,8 @@ import { useAuthStore } from '../store/authStore';
 import ShopMapModal from '../components/ShopMapModal';
 import { useImageEmbedding, cosineSimilarity } from '../hooks/useImageEmbedding';
 import { useEmbeddingPrewarm } from '../hooks/useEmbeddingPrewarm';
+import { resolveMediaUrl } from '../services/mediaService';
+import MediaImage from '../components/MediaImage';
 import { toast } from 'sonner';
 
 // Lazy-loaded heavy components (only downloaded when user opens them)
@@ -208,9 +210,12 @@ export default function ProductFinder() {
           let productEmbedding = await getCachedEmbedding(cacheKey);
 
           if (!productEmbedding) {
-            productEmbedding = await getEmbedding(imgUrl);
-            if (productEmbedding) {
-              await cacheEmbedding(cacheKey, productEmbedding);
+            const resolvedUrl = await resolveMediaUrl(imgUrl);
+            if (resolvedUrl) {
+              productEmbedding = await getEmbedding(resolvedUrl);
+              if (productEmbedding) {
+                await cacheEmbedding(cacheKey, productEmbedding);
+              }
             }
           }
 
@@ -269,7 +274,7 @@ export default function ProductFinder() {
         {/* Top image strip */}
         <div className="relative w-full h-36 bg-gray-100 shrink-0">
           {product.images?.[0] ? (
-            <img src={product.images[0]} alt={product.name} className="w-full h-full object-cover" loading="lazy" />
+            <MediaImage src={product.images[0]} alt={product.name} className="w-full h-full object-cover" loading="lazy" />
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center text-gray-300 gap-1">
               <ImageIcon size={32} />

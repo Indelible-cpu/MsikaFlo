@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { 
   ShoppingBag, 
   Search, 
@@ -28,6 +28,8 @@ import { useStationeryStore } from '../store/stationeryStore';
 import type { Product } from '../store/cartStore';
 import { toast } from 'sonner';
 import { dispatchSalePushNotification } from '../utils/pushNotifications';
+import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext } from '../lib/tenantContext';
+import MediaImage from '../components/MediaImage';
 import {
   trackStorefrontVisit,
   trackCartAdd,
@@ -35,7 +37,16 @@ import {
 } from '../services/storefrontAnalytics';
 
 export default function Storefront() {
-  const settings = useSettingsStore();
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
+  const activeSlug = (routeSlug || (!IS_SAAS_ENABLED ? '' : (getTenantContext()?.slug || ''))).trim().toLowerCase();
+  const isSaaSSlugMode = IS_SAAS_ENABLED && !!activeSlug;
+  const storeSettings = useSettingsStore();
+  const [remoteSettings, setRemoteSettings] = useState<Partial<typeof storeSettings> | null>(null);
+  const [remoteServices, setRemoteServices] = useState<Array<{ id: string; serviceName: string; sellingPrice: number; unit: string }>>([]);
+  const settings = useMemo(
+    () => (remoteSettings ? { ...storeSettings, ...remoteSettings } : storeSettings),
+    [storeSettings, remoteSettings],
+  );
   const {
     items: cartItems,
     addItem,
@@ -68,21 +79,70 @@ export default function Storefront() {
   const [completedOrder, setCompletedOrder] = useState<{ id: string; total: number } | null>(null);
 
   const stationeryEnabled = settings.stationeryServicesEnabled !== false;
+  const activeServices = isSaaSSlugMode ? remoteServices : stationeryServices;
 
   // Load settings and stationery services (when enabled) on mount, and record visitor analytics
   useEffect(() => {
-    settings.loadSettings();
-    trackStorefrontVisit();
-  }, []);
+    if (!isSaaSSlugMode && !IS_SAAS_ENABLED) {
+      storeSettings.loadSettings();
+    }
+    trackStorefrontVisit(activeSlug || undefined);
+  }, [activeSlug, isSaaSSlugMode]);
 
   useEffect(() => {
-    if (stationeryEnabled) {
+    if (stationeryEnabled && !isSaaSSlugMode && !IS_SAAS_ENABLED) {
       loadStationeryServices();
     }
-  }, [stationeryEnabled]);
+  }, [stationeryEnabled, isSaaSSlugMode]);
 
-  // Fetch products in real time directly from Firestore
+  // Fetch products: via public Worker API in SaaS mode, or direct Firestore in legacy single-tenant mode
   useEffect(() => {
+    if (IS_SAAS_ENABLED) {
+      if (!activeSlug) {
+        setIsLoading(false);
+        setCatalogError('No storefront link specified. Ask your merchant for their /s/store-name link.');
+        return;
+      }
+      let cancelled = false;
+      setIsLoading(true);
+      setCatalogError(null);
+      fetch(`${SAAS_API_URL}/v1/storefront/${encodeURIComponent(activeSlug)}`)
+        .then(async (res) => {
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Storefront is unavailable.');
+          if (cancelled) return;
+          setRemoteSettings(data.settings || null);
+          setRemoteServices(Array.isArray(data.stationeryServices) ? data.stationeryServices : []);
+          const loaded = (Array.isArray(data.products) ? data.products : []).map((p: any) => ({
+            id: p.id,
+            name: p.name || 'Unnamed Item',
+            sku: p.sku || '',
+            category: p.category || 'General',
+            costPrice: 0,
+            sellingPrice: Number(p.sellingPrice) || 0,
+            stock: Number(p.stock) || 0,
+            reorderLevel: 0,
+            isService: !!p.isService,
+            isEquipment: false,
+            unit: p.unit || 'pcs',
+            aliases: Array.isArray(p.aliases) ? p.aliases : [],
+            images: Array.isArray(p.images) ? p.images : [],
+            displayLocationText: '',
+            createdAt: 0,
+          })) as Product[];
+          setProducts(loaded);
+          setIsLoading(false);
+        })
+        .catch((err: any) => {
+          if (cancelled) return;
+          setCatalogError(err.message || 'Failed to load merchant storefront.');
+          setIsLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     setIsLoading(true);
     setCatalogError(null);
     const unsub = onSnapshot(
@@ -120,13 +180,13 @@ export default function Storefront() {
     );
 
     return () => unsub();
-  }, [retryCount]);
+  }, [retryCount, activeSlug]);
 
   // Combine products and stationery services (when enabled) into a unified storefront catalog
   const catalogItems = useMemo<Product[]>(() => {
     if (!stationeryEnabled) return products;
 
-    const stationeryAsProducts: Product[] = stationeryServices.map((svc) => ({
+    const stationeryAsProducts: Product[] = activeServices.map((svc) => ({
       id: `stationery_${svc.id}`,
       name: svc.serviceName,
       sku: 'STAT-SVC',
@@ -145,7 +205,7 @@ export default function Storefront() {
     }));
 
     return [...products, ...stationeryAsProducts];
-  }, [products, stationeryServices, stationeryEnabled]);
+  }, [products, activeServices, stationeryEnabled]);
 
   // Normalize a raw category — collapse bare "Stationery" into "Stationery Items"
   const normalizeCategory = (cat: string): string => {
@@ -321,24 +381,35 @@ export default function Storefront() {
     };
 
     try {
-      // 3. Ingest order into Firestore for ERP staff
-      await addDoc(collection(db, 'onlineOrders'), orderPayload);
+      if (isSaaSSlugMode) {
+        const res = await fetch(`${SAAS_API_URL}/v1/storefront/${encodeURIComponent(activeSlug)}/orders`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(orderPayload),
+        });
+        if (!res.ok) {
+          throw new Error('Failed to submit online order');
+        }
+      } else {
+        // 3. Ingest order into Firestore for legacy single-tenant ERP staff
+        await addDoc(collection(db, 'onlineOrders'), orderPayload);
 
-      // Fire-and-forget push notification to authorized managers/admins (never blocks order)
-      dispatchSalePushNotification({
-        type: 'ONLINE_ORDER',
-        orderNumber: String(orderRefId),
-        amount: grandTotal,
-        currency,
-        itemCount: cartItems.reduce((s, i) => s + i.quantity, 0),
-      }).catch((e) => console.warn('Online order push notification dispatch notice:', e));
+        // Fire-and-forget push notification to authorized managers/admins (never blocks order)
+        dispatchSalePushNotification({
+          type: 'ONLINE_ORDER',
+          orderNumber: String(orderRefId),
+          amount: grandTotal,
+          currency,
+          itemCount: cartItems.reduce((s, i) => s + i.quantity, 0),
+        }).catch((e) => console.warn('Online order push notification dispatch notice:', e));
+      }
 
       // Record analytics for purchase initiated
       trackPurchaseInitiated({
         orderId: orderRefId,
         total: grandTotal,
         itemCount: cartItems.reduce((s, i) => s + i.quantity, 0),
-      });
+      }, activeSlug || undefined);
 
       // 4. Clear cart and set completed state
       clearCart();
@@ -377,9 +448,9 @@ export default function Storefront() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16 sm:h-20 gap-4">
             {/* Logo / Brand Name */}
-            <Link to="/store" className="flex items-center gap-3 group">
+            <Link to={routeSlug ? `/s/${routeSlug}` : '/store'} className="flex items-center gap-3 group">
               {settings.companyLogo ? (
-                <img
+                <MediaImage
                   src={settings.companyLogo}
                   alt={settings.companyName}
                   className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl object-cover shadow-xs border border-slate-200"
@@ -622,7 +693,7 @@ export default function Storefront() {
                     className="relative h-40 sm:h-48 bg-slate-100 flex items-center justify-center overflow-hidden cursor-pointer"
                   >
                     {product.images && product.images.length > 0 ? (
-                      <img
+                      <MediaImage
                         src={product.images[0]}
                         alt={product.name}
                         className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
@@ -710,7 +781,7 @@ export default function Storefront() {
                           onClick={() => {
                             if (!inStock) return;
                             addItem(product, 1);
-                            trackCartAdd(product);
+                            trackCartAdd(product, activeSlug || undefined);
                             toast.success(`Added ${product.name} to cart`);
                           }}
                           disabled={!inStock}
@@ -760,7 +831,7 @@ export default function Storefront() {
           <div className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-100 animate-in fade-in zoom-in-95 duration-200">
             <div className="relative h-60 bg-slate-100 flex items-center justify-center">
               {selectedProduct.images && selectedProduct.images.length > 0 ? (
-                <img
+                <MediaImage
                   src={selectedProduct.images[0]}
                   alt={selectedProduct.name}
                   className="w-full h-full object-cover"
@@ -819,7 +890,7 @@ export default function Storefront() {
                 <button
                   onClick={() => {
                     addItem(selectedProduct, 1);
-                    trackCartAdd(selectedProduct);
+                    trackCartAdd(selectedProduct, activeSlug || undefined);
                     setSelectedProduct(null);
                     setIsCartOpen(true);
                   }}

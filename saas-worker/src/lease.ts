@@ -1,0 +1,55 @@
+import { SignJWT, jwtVerify } from 'jose';
+import type { Env, PackageEntitlements, PackageId, SubscriptionStatus } from './types';
+
+export interface OfflineLeasePayload {
+  tenantId: string;
+  packageId: PackageId;
+  subscriptionStatus: SubscriptionStatus;
+  entitlements: PackageEntitlements;
+  serverNow: number;
+  leaseExpiresAt: number;
+  graceEndsAt: number;
+}
+
+const OFFLINE_MAX_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+export async function signOfflineLease(
+  env: Env,
+  input: {
+    tenantId: string;
+    packageId: PackageId;
+    subscriptionStatus: SubscriptionStatus;
+    entitlements: PackageEntitlements;
+    graceEndsAt: number;
+  },
+): Promise<{ token: string; payload: OfflineLeasePayload }> {
+  const nowMs = Date.now();
+  const maxAllowed = input.subscriptionStatus === 'suspended'
+    ? nowMs
+    : Math.min(nowMs + OFFLINE_MAX_WINDOW_MS, Math.max(nowMs + 24 * 60 * 60 * 1000, input.graceEndsAt));
+
+  const payload: OfflineLeasePayload = {
+    tenantId: input.tenantId,
+    packageId: input.packageId,
+    subscriptionStatus: input.subscriptionStatus,
+    entitlements: input.entitlements,
+    serverNow: nowMs,
+    leaseExpiresAt: maxAllowed,
+    graceEndsAt: input.graceEndsAt,
+  };
+
+  const secretKey = new TextEncoder().encode(env.OFFLINE_LEASE_SECRET || 'dev-lease-secret-change-me');
+  const token = await new SignJWT(payload as unknown as Record<string, unknown>)
+    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+    .setIssuedAt()
+    .setExpirationTime(Math.floor(maxAllowed / 1000) + 60)
+    .sign(secretKey);
+
+  return { token, payload };
+}
+
+export async function verifyOfflineLease(env: Env, token: string): Promise<OfflineLeasePayload> {
+  const secretKey = new TextEncoder().encode(env.OFFLINE_LEASE_SECRET || 'dev-lease-secret-change-me');
+  const { payload } = await jwtVerify(token, secretKey);
+  return payload as unknown as OfflineLeasePayload;
+}

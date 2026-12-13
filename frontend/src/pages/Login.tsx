@@ -8,6 +8,7 @@ import { auth } from '../lib/firebase';
 import { APP_VERSION } from '../utils/version';
 import { Fingerprint } from 'lucide-react';
 import { authenticateWithPasskey, passkeysAvailable, getDeviceBiometricInfo } from '../utils/passkeys';
+import { IS_SAAS_ENABLED } from '../lib/tenantContext';
 
 export default function Login() {
   const [email, setEmail] = useState('');
@@ -28,7 +29,10 @@ export default function Login() {
     // If user is already authenticated, don't let them sit on the login page
     const state = useAuthStore.getState();
     if (state.isAuthenticated && state.user) {
-      navigate(state.user.role === 'CASHIER' ? '/pos' : '/', { replace: true });
+      const dest = IS_SAAS_ENABLED && state.user.isSuperAdmin && !state.user.tenantId
+        ? '/admin'
+        : (state.user.role === 'CASHIER' ? '/pos' : '/');
+      navigate(dest, { replace: true });
       return;
     }
 
@@ -79,7 +83,10 @@ export default function Login() {
     if (isSuccess) {
       const user = useAuthStore.getState().user;
       toast.success(`Welcome back, ${user?.name || 'User'}!`, { description: `Signed in as ${user?.role?.toLowerCase()}` });
-      navigate(user?.role === 'CASHIER' ? '/pos' : '/');
+      const dest = IS_SAAS_ENABLED && user?.isSuperAdmin && !user?.tenantId
+        ? '/admin'
+        : (user?.role === 'CASHIER' ? '/pos' : '/');
+      navigate(dest);
     } else {
       const msg = typeof result === 'object' && result.error
         ? result.error
@@ -325,6 +332,19 @@ export default function Login() {
                 <Fingerprint size={19} className="text-[#1d64ec] shrink-0" />
                 <span>{biometricInfo.label}</span>
               </button>
+            </div>
+          )}
+
+          {IS_SAAS_ENABLED && (
+            <div className="mt-4 pt-3 border-t border-slate-100 text-center text-xs text-slate-600">
+              New business?{' '}
+              <Link to="/register" className="text-[#1d64ec] font-bold hover:underline">
+                Start 14-Day Free Trial
+              </Link>
+              {' '}or{' '}
+              <Link to="/welcome" className="text-slate-700 font-semibold hover:underline">
+                View Plans
+              </Link>
             </div>
           )}
 

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { collection, query, orderBy, onSnapshot, addDoc, limit, where, getDocs, writeBatch } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { query, orderBy, onSnapshot, addDoc, limit, where, getDocs, writeBatch } from 'firebase/firestore';
+import { db, tenantCollection } from '../lib/firebase';
 import { useAuthStore, registerListener } from './authStore';
 
 export interface AuditLog {
@@ -21,10 +21,9 @@ interface AuditState {
 export const useAuditStore = create<AuditState>()((set) => ({
   logs: [],
   loadLogs: () => {
-    // Only load the latest 100 logs for performance
-    const q = query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(100));
+    const q = query(tenantCollection('auditLogs'), orderBy('timestamp', 'desc'), limit(100));
     const unsub = onSnapshot(q, (snapshot) => {
-      const mapped = snapshot.docs.map(doc => {
+      const mapped = snapshot.docs.map((doc) => {
         const data = doc.data();
         return {
           id: doc.id,
@@ -43,31 +42,31 @@ export const useAuditStore = create<AuditState>()((set) => ({
   addLog: async (action: string, details: string) => {
     const user = useAuthStore.getState().user?.name || 'System';
     try {
-      addDoc(collection(db, 'auditLogs'), {
+      addDoc(tenantCollection('auditLogs'), {
         action,
         details,
         user,
-        timestamp: Date.now()
-      }).catch(e => console.warn('Offline write deferred or failed:', e));
+        timestamp: Date.now(),
+      }).catch((e) => console.warn('Offline write deferred or failed:', e));
     } catch (err) {
       console.warn('Failed to save audit log', err);
     }
   },
   clearOldLogs: async (cutoffTimestamp: number) => {
     try {
-      const q = query(collection(db, 'auditLogs'), where('timestamp', '<', cutoffTimestamp));
+      const q = query(tenantCollection('auditLogs'), where('timestamp', '<', cutoffTimestamp));
       const snapshot = await getDocs(q);
       if (snapshot.empty) return;
       const batchSize = 400;
       const docs = snapshot.docs;
       for (let i = 0; i < docs.length; i += batchSize) {
         const batch = writeBatch(db);
-        docs.slice(i, i + batchSize).forEach(d => batch.delete(d.ref));
+        docs.slice(i, i + batchSize).forEach((d) => batch.delete(d.ref));
         await batch.commit();
       }
     } catch (err) {
       console.error('Failed to clear old audit logs', err);
       throw err;
     }
-  }
+  },
 }));

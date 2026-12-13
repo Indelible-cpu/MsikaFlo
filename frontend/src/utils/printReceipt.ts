@@ -1,6 +1,7 @@
 import { useSettingsStore } from '../store/settingsStore';
+import { isMediaRef, resolveMediaUrl } from '../services/mediaService';
 
-export const printReceipt = (
+export const printReceipt = async (
   cartItems: any[], 
   subtotal: number, 
   discount: number, 
@@ -17,6 +18,9 @@ export const printReceipt = (
   if (!receiptWindow) return;
   
   const settings = useSettingsStore.getState();
+  const resolvedLogo = settings.companyLogo
+    ? (isMediaRef(settings.companyLogo) ? await resolveMediaUrl(settings.companyLogo) : settings.companyLogo)
+    : '';
   const date = new Date().toLocaleString();
   const invoiceNumber = `INV-${Math.floor(Math.random() * 1000000)}`;
 
@@ -43,7 +47,7 @@ export const printReceipt = (
         </style>
       </head>
       <body>
-        ${settings.companyLogo ? `<img src="${settings.companyLogo}" class="logo" />` : ''}
+        ${resolvedLogo ? `<img src="${resolvedLogo}" class="logo" />` : ''}
         <div class="text-center mb border-bottom">
           <h2 style="margin: 0;">${settings.companyName || 'MsikaFlo'}</h2>
           ${settings.address ? `<p style="margin: 4px 0;">${settings.address}</p>` : ''}

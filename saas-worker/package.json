@@ -1,0 +1,23 @@
+{
+  "name": "msikaflo-saas-worker",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "npx tsx test-worker.mjs",
+    "bootstrap": "npx tsx scripts/bootstrap-platform.mjs"
+  },
+  "dependencies": {
+    "jose": "^6.1.0",
+    "msikaflo": "file:.."
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250214.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "wrangler": "^3.114.1"
+  }
+}

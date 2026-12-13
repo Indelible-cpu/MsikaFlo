@@ -1,8 +1,8 @@
 import { ShoppingCart, TrendingUp, Package, CreditCard, AlertTriangle, Printer, Wrench, Search, Download, Grip, Users, Layers, Gem, Store, PiggyBank, Share2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Link } from 'react-router-dom';
-import { doc, onSnapshot } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { onSnapshot } from 'firebase/firestore';
+import { tenantDoc } from '../lib/firebase';
 import { useSaleStore, useCreditStore, useEmployeeStore, useExpenseStore, getLocalDateString } from '../store/dataStore';
 import { useProductStore } from '../store/cartStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -87,7 +87,7 @@ export default function Dashboard() {
     const todayKey = `${y}-${m}-${d}`;
 
     const unsub = onSnapshot(
-      doc(db, 'storefrontAnalytics', todayKey),
+      tenantDoc('storefrontAnalytics', todayKey),
       (snap) => {
         if (snap.exists()) {
           setStorefrontTodayVisitors(snap.data()?.uniqueVisitors || 0);

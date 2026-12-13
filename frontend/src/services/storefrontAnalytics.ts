@@ -1,8 +1,9 @@
-import { doc, setDoc, increment, serverTimestamp } from 'firebase/firestore';
-import { db, trackAnalyticsEvent } from '../lib/firebase';
+import { setDoc, increment, serverTimestamp } from 'firebase/firestore';
+import { tenantDoc, trackAnalyticsEvent } from '../lib/firebase';
+import { IS_SAAS_ENABLED, SAAS_API_URL } from '../lib/tenantContext';
 
 export interface DailyAnalytics {
-  id: string; // YYYY-MM-DD
+  id: string;
   date: string;
   pageViews: number;
   uniqueVisitors: number;
@@ -29,123 +30,108 @@ function getTodayString(): string {
   return `${year}-${month}-${day}`;
 }
 
-/**
- * Tracks a visit to the storefront.
- * Concurrency-safe, deduplicates visitors per day using localStorage/sessionStorage.
- */
-export async function trackStorefrontVisit(): Promise<void> {
-  if (typeof window === 'undefined') return;
+function sendPublicAnalytics(slug: string, body: Record<string, unknown>) {
+  if (!IS_SAAS_ENABLED || !SAAS_API_URL || !slug) return;
+  fetch(`${SAAS_API_URL}/v1/storefront/${encodeURIComponent(slug)}/analytics`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).catch(() => {});
+}
 
+export async function trackStorefrontVisit(slug?: string): Promise<void> {
+  if (typeof window === 'undefined') return;
   try {
     const today = getTodayString();
-    const lastVisitedDate = localStorage.getItem('msika_visitor_last_date');
-
-    // It's a unique visitor if they haven't visited today yet
+    const visitKey = slug ? `msika_visitor_last_date_${slug}` : 'msika_visitor_last_date';
+    const lastVisitedDate = localStorage.getItem(visitKey);
     const isUniqueToday = lastVisitedDate !== today;
 
-    // Always increment page view; only increment unique visitor if unique today
-    const dailyRef = doc(db, 'storefrontAnalytics', today);
-    const overviewRef = doc(db, 'storefrontAnalytics', 'overview');
+    if (IS_SAAS_ENABLED && slug) {
+      sendPublicAnalytics(slug, { event: 'visit', date: today, isUniqueToday });
+    } else if (!IS_SAAS_ENABLED) {
+      const dailyRef = tenantDoc('storefrontAnalytics', today);
+      const overviewRef = tenantDoc('storefrontAnalytics', 'overview');
 
-    const dailyUpdate: Record<string, any> = {
-      date: today,
-      pageViews: increment(1),
-      updatedAt: serverTimestamp(),
-    };
+      const dailyUpdate: Record<string, any> = {
+        date: today,
+        pageViews: increment(1),
+        updatedAt: serverTimestamp(),
+      };
+      const overviewUpdate: Record<string, any> = {
+        totalPageViews: increment(1),
+        lastVisitAt: serverTimestamp(),
+      };
+      if (isUniqueToday) {
+        dailyUpdate.uniqueVisitors = increment(1);
+        overviewUpdate.totalUniqueVisitors = increment(1);
+      }
 
-    const overviewUpdate: Record<string, any> = {
-      totalPageViews: increment(1),
-      lastVisitAt: serverTimestamp(),
-    };
-
-    if (isUniqueToday) {
-      dailyUpdate.uniqueVisitors = increment(1);
-      overviewUpdate.totalUniqueVisitors = increment(1);
+      Promise.all([
+        setDoc(dailyRef, dailyUpdate, { merge: true }),
+        setDoc(overviewRef, overviewUpdate, { merge: true }),
+      ]).catch(() => {});
     }
 
-    // Fire and forget Firestore increments (fails gracefully if offline)
-    Promise.all([
-      setDoc(dailyRef, dailyUpdate, { merge: true }),
-      setDoc(overviewRef, overviewUpdate, { merge: true }),
-    ]).catch((err) => {
-      console.warn('Storefront analytics visit increment notice:', err);
-    });
-
-    // Mark as visited in browser storage
-    localStorage.setItem('msika_visitor_last_date', today);
+    localStorage.setItem(visitKey, today);
     sessionStorage.setItem('msika_visited_session', 'true');
 
-    // Also send Google Analytics event
     trackAnalyticsEvent('page_view', {
       page_title: 'Storefront',
       page_location: window.location.href,
       is_unique_today: isUniqueToday,
     });
-  } catch (e) {
+  } catch {
     // Non-blocking fail-safe
   }
 }
 
-/**
- * Tracks when a customer adds an item to their cart.
- */
-export function trackCartAdd(item: { id: string; name: string; sellingPrice?: number }): void {
+export function trackCartAdd(item: { id: string; name: string; sellingPrice?: number }, slug?: string): void {
   try {
     const today = getTodayString();
-    const dailyRef = doc(db, 'storefrontAnalytics', today);
-    const overviewRef = doc(db, 'storefrontAnalytics', 'overview');
-
-    Promise.all([
-      setDoc(dailyRef, { date: today, cartAdds: increment(1) }, { merge: true }),
-      setDoc(overviewRef, { totalCartAdds: increment(1) }, { merge: true }),
-    ]).catch(() => {});
+    if (IS_SAAS_ENABLED && slug) {
+      sendPublicAnalytics(slug, { event: 'cart_add', date: today });
+    } else if (!IS_SAAS_ENABLED) {
+      const dailyRef = tenantDoc('storefrontAnalytics', today);
+      const overviewRef = tenantDoc('storefrontAnalytics', 'overview');
+      Promise.all([
+        setDoc(dailyRef, { date: today, cartAdds: increment(1) }, { merge: true }),
+        setDoc(overviewRef, { totalCartAdds: increment(1) }, { merge: true }),
+      ]).catch(() => {});
+    }
 
     trackAnalyticsEvent('add_to_cart', {
-      items: [
-        {
-          item_id: item.id,
-          item_name: item.name,
-          price: item.sellingPrice || 0,
-        },
-      ],
+      items: [{ item_id: item.id, item_name: item.name, price: item.sellingPrice || 0 }],
     });
-  } catch (e) {
+  } catch {
     // Non-blocking
   }
 }
 
-/**
- * Tracks when a customer taps 'Buy via WhatsApp' and proceeds to checkout.
- */
-export function trackPurchaseInitiated(payload: {
-  orderId: string;
-  total: number;
-  itemCount: number;
-}): void {
+export function trackPurchaseInitiated(
+  payload: { orderId: string; total: number; itemCount: number },
+  slug?: string,
+): void {
   try {
     const today = getTodayString();
-    const dailyRef = doc(db, 'storefrontAnalytics', today);
-    const overviewRef = doc(db, 'storefrontAnalytics', 'overview');
-
-    Promise.all([
-      setDoc(
-        dailyRef,
-        {
-          date: today,
-          purchasesInitiated: increment(1),
-          revenuePotential: increment(payload.total || 0),
-        },
-        { merge: true }
-      ),
-      setDoc(
-        overviewRef,
-        {
-          totalPurchasesInitiated: increment(1),
-          totalRevenuePotential: increment(payload.total || 0),
-        },
-        { merge: true }
-      ),
-    ]).catch(() => {});
+    if (IS_SAAS_ENABLED && slug) {
+      sendPublicAnalytics(slug, { event: 'checkout', date: today, total: payload.total || 0 });
+    } else if (!IS_SAAS_ENABLED) {
+      const dailyRef = tenantDoc('storefrontAnalytics', today);
+      const overviewRef = tenantDoc('storefrontAnalytics', 'overview');
+      Promise.all([
+        setDoc(
+          dailyRef,
+          { date: today, purchasesInitiated: increment(1), revenuePotential: increment(payload.total || 0) },
+          { merge: true },
+        ),
+        setDoc(
+          overviewRef,
+          { totalPurchasesInitiated: increment(1), totalRevenuePotential: increment(payload.total || 0) },
+          { merge: true },
+        ),
+      ]).catch(() => {});
+    }
 
     trackAnalyticsEvent('begin_checkout', {
       transaction_id: payload.orderId,
@@ -153,7 +139,7 @@ export function trackPurchaseInitiated(payload: {
       currency: 'MWK',
       items_count: payload.itemCount,
     });
-  } catch (e) {
+  } catch {
     // Non-blocking
   }
 }

@@ -8,8 +8,8 @@ import {
 } from 'lucide-react';
 import { useEmployeeStore, useExpenseStore, type Employee } from '../store/dataStore';
 import { useSettingsStore } from '../store/settingsStore';
-import { storage } from '../lib/firebase';
-import { ref, uploadString, getDownloadURL } from 'firebase/storage';
+import { uploadTenantMedia } from '../services/mediaService';
+import MediaImage from '../components/MediaImage';
 import CameraCaptureModal from '../components/CameraCaptureModal';
 import { toast } from 'sonner';
 
@@ -191,21 +191,11 @@ export default function Employees() {
   };
 
   // Helper for image upload to Firebase Storage with Firestore fallback
-  const uploadImageIfDataUrl = async (dataUrl: string, path: string, isDoc: boolean = false): Promise<string> => {
+  const uploadImageIfDataUrl = async (dataUrl: string, assetId: string, isDoc: boolean = false): Promise<string> => {
     if (!dataUrl || !dataUrl.startsWith('data:')) {
-      return dataUrl; // Already a remote URL or empty
+      return dataUrl; // Already a remote URL, media:// ref, or empty
     }
-    const compressed = await compressImage(dataUrl, isDoc ? 900 : 500, 0.72);
-    try {
-      const storageRef = ref(storage, path);
-      await uploadString(storageRef, compressed, 'data_url');
-      const downloadUrl = await getDownloadURL(storageRef);
-      return downloadUrl;
-    } catch {
-      // If Firebase Storage is not enabled (e.g. on Spark free plan),
-      // seamlessly save the lightweight compressed image directly in Firestore!
-      return compressed;
-    }
+    return uploadTenantMedia(dataUrl, 'employees', assetId, isDoc ? 900 : 500);
   };
 
   // Handle local file picking for Photo & ID card
@@ -264,9 +254,9 @@ export default function Employees() {
     try {
       const tempId = editingEmpId || `emp_${Date.now()}`;
 
-      // Upload photos if newly captured/picked
-      const finalPhotoUrl = await uploadImageIfDataUrl(photoPreview, `employee-photos/${tempId}_photo`, false);
-      const finalIdCardUrl = await uploadImageIfDataUrl(idCardPreview, `employee-ids/${tempId}_idcard`, true);
+      // Upload photos if newly captured/picked via zero-egress mediaService
+      const finalPhotoUrl = await uploadImageIfDataUrl(photoPreview, `${tempId}_photo`, false);
+      const finalIdCardUrl = await uploadImageIfDataUrl(idCardPreview, `${tempId}_idcard`, true);
 
       const employeePayload = {
         firstName: newFirstName.trim(),
@@ -592,7 +582,7 @@ export default function Employees() {
                   title="Click to view full employee profile"
                 >
                   {emp.photoUrl ? (
-                    <img
+                    <MediaImage
                       src={emp.photoUrl}
                       alt={`${emp.firstName} ${emp.lastName}`}
                       className="w-14 h-14 rounded-2xl object-cover border-2 border-primary/20 group-hover:border-primary transition shadow-sm"
@@ -960,7 +950,7 @@ export default function Employees() {
 
                         <div className="w-full h-40 bg-background border-2 border-dashed border-gray-300 rounded-xl overflow-hidden flex items-center justify-center mb-3 relative">
                           {photoPreview ? (
-                            <img
+                            <MediaImage
                               src={photoPreview}
                               alt="Portrait Preview"
                               className="w-full h-full object-cover"
@@ -1012,7 +1002,7 @@ export default function Employees() {
 
                         <div className="w-full h-40 bg-background border-2 border-dashed border-gray-300 rounded-xl overflow-hidden flex items-center justify-center mb-3 relative">
                           {idCardPreview ? (
-                            <img
+                            <MediaImage
                               src={idCardPreview}
                               alt="ID Document Preview"
                               className="w-full h-full object-contain bg-black/5"

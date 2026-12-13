@@ -1,0 +1,98 @@
+export type PackageId = 'basic' | 'professional' | 'enterprise';
+export type BillingCycle = 'monthly' | 'annual';
+export type SubscriptionStatus = 'trial' | 'active' | 'grace' | 'suspended';
+export type UserRole = 'ADMIN' | 'MANAGER' | 'CASHIER';
+export type ExternalPaymentChannel = 'AIRTEL_MONEY' | 'TNM_MPAMBA' | 'NBS_BANK' | 'NBM_BANK';
+
+export interface PackageEntitlements {
+  maxBranches: number;
+  maxUsers: number;
+  maxProducts: number;
+  maxEmployees: number;
+  creditsEnabled: boolean;
+  payrollEnabled: boolean;
+  stationeryEnabled: boolean;
+  storefrontEnabled: boolean;
+  pushNotificationsEnabled: boolean;
+  passkeysEnabled: boolean;
+  aiFinderEnabled: boolean;
+  fullReportsEnabled: boolean;
+}
+
+export interface SubscriptionPackage {
+  id: PackageId;
+  name: string;
+  tagline: string;
+  monthlyPriceMwk: number;
+  annualPriceMwk: number;
+  trialDays: number;
+  isActive: boolean;
+  entitlements: PackageEntitlements;
+}
+
+export interface BillingAccountChannel {
+  channel: ExternalPaymentChannel;
+  label: string;
+  accountName: string;
+  accountNumber: string;
+  instructions: string;
+}
+
+export interface TenantRecord {
+  id: string;
+  businessName: string;
+  slug: string;
+  businessCategory: string;
+  country: string;
+  city: string;
+  phone: string;
+  ownerUid: string;
+  ownerName: string;
+  ownerEmail: string;
+  packageId: PackageId;
+  billingCycle: BillingCycle;
+  subscriptionStatus: SubscriptionStatus;
+  trialEndsAt: number;
+  currentPeriodStart: number;
+  currentPeriodEnd: number;
+  graceEndsAt: number;
+  entitlements: PackageEntitlements;
+  userCount: number;
+  branchCount: number;
+  productCount: number;
+  createdAt: number;
+  updatedAt: number;
+  lastReminderDays?: number | null;
+}
+
+export interface Env {
+  FIREBASE_PROJECT_ID: string;
+  FIREBASE_SERVICE_ACCOUNT_JSON: string;
+  FIREBASE_WEB_API_KEY?: string;
+  ALLOWED_ORIGINS?: string;
+  SUPER_ADMIN_EMAILS?: string;
+  OFFLINE_LEASE_SECRET: string;
+  DEFAULT_TRIAL_DAYS?: string;
+  TRIAL_GRACE_DAYS?: string;
+  PAID_GRACE_DAYS?: string;
+  AIRTEL_MONEY_NUMBER?: string;
+  AIRTEL_MONEY_NAME?: string;
+  TNM_MPAMBA_NUMBER?: string;
+  TNM_MPAMBA_NAME?: string;
+  NBS_BANK_ACCOUNT?: string;
+  NBS_BANK_NAME?: string;
+  NBM_BANK_ACCOUNT?: string;
+  NBM_BANK_NAME?: string;
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
+  // Optional Cloudflare R2 binding if enabled (10GB free, zero egress)
+  MEDIA_BUCKET?: R2Bucket;
+}
+
+export interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  tenantId?: string;
+  role?: UserRole;
+  isSuperAdmin: boolean;
+}

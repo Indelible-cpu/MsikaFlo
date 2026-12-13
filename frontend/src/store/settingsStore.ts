@@ -1,8 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-
-import { doc, setDoc, onSnapshot } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { setDoc, onSnapshot } from 'firebase/firestore';
+import { tenantDoc } from '../lib/firebase';
+import { IS_SAAS_ENABLED, getActiveTenantId, tenantStorageKey } from '../lib/tenantContext';
 import { registerListener } from './authStore';
 
 export interface CompanySettings {
@@ -27,54 +27,56 @@ export interface CompanySettings {
   idleLockMinutes?: number;
   lastDataClearDate?: number;
   shopMapImage?: string;
-  // Storefront & WhatsApp Commerce Settings
   storefrontEnabled?: boolean;
   storefrontWhatsApp?: string;
   storefrontBanner?: string;
   storefrontDeliveryFee?: number;
   storefrontMinOrder?: number;
   storefrontAbout?: string;
-  // Daily Savings / Reserve Target Settings
   dailySavingsEnabled?: boolean;
   dailySavingsPercentage?: number;
   dailySavingsPurpose?: string;
   servingReminderMinutes?: number;
-  // Universal Business Modules
   stationeryServicesEnabled?: boolean;
   updateSettings: (settings: Partial<CompanySettings>) => Promise<void>;
   loadSettings: () => Promise<void>;
 }
 
 let currentSettingsUnsub: (() => void) | null = null;
+let currentSettingsTenant: string | null = null;
 
 export const useSettingsStore = create<CompanySettings>()(
   persist(
     (set) => ({
-      companyName: 'MsikaFlo Limited',
+      companyName: IS_SAAS_ENABLED ? 'My Business' : 'MsikaFlo Limited',
       companyLogo: '',
-      address: 'P.O. Box 123, Blantyre, Malawi',
-      phone: '+265 999 123 456',
-      email: 'info@jefinvestment.com',
-      taxNumber: 'TPIN-100234567',
-      taxRate: 16.5,
+      address: IS_SAAS_ENABLED ? 'Malawi' : 'P.O. Box 123, Blantyre, Malawi',
+      phone: IS_SAAS_ENABLED ? '' : '+265 999 123 456',
+      email: IS_SAAS_ENABLED ? '' : 'info@jefinvestment.com',
+      taxNumber: IS_SAAS_ENABLED ? '' : 'TPIN-100234567',
+      taxRate: IS_SAAS_ENABLED ? 0 : 16.5,
       taxName: 'VAT',
       taxType: 'EXCLUSIVE',
       currency: 'MWK',
-      airtelNumber: '+265 991 234 567',
-      mpambaNumber: '+265 881 234 567',
-      nbsDetails: 'NBS Bank - 1450001234567 - Blantyre Branch',
-      nbmDetails: 'National Bank - 1005678901 - Custom Branch',
+      airtelNumber: IS_SAAS_ENABLED ? '' : '+265 991 234 567',
+      mpambaNumber: IS_SAAS_ENABLED ? '' : '+265 881 234 567',
+      nbsDetails: IS_SAAS_ENABLED ? '' : 'NBS Bank - 1450001234567 - Blantyre Branch',
+      nbmDetails: IS_SAAS_ENABLED ? '' : 'National Bank - 1005678901 - Custom Branch',
       quickActions: ['new-sale', 'add-item', 'print-service', 'tech-service'],
       autoLockEnabled: false,
       workTimeStart: '07:30',
       workTimeEnd: '17:30',
       idleLockMinutes: 10,
       storefrontEnabled: true,
-      storefrontWhatsApp: '+265 999 123 456',
-      storefrontBanner: '🛍️ Welcome to Jef Investment Online! Buy directly on WhatsApp for fast pickup or delivery.',
+      storefrontWhatsApp: IS_SAAS_ENABLED ? '' : '+265 999 123 456',
+      storefrontBanner: IS_SAAS_ENABLED
+        ? 'Welcome to our Online Store! Order directly on WhatsApp.'
+        : '🛍️ Welcome to Jef Investment Online! Buy directly on WhatsApp for fast pickup or delivery.',
       storefrontDeliveryFee: 2500,
       storefrontMinOrder: 0,
-      storefrontAbout: 'Your trusted partner for Stationery, Office Supplies, Printing, Electronics & Tech Services in Malawi.',
+      storefrontAbout: IS_SAAS_ENABLED
+        ? 'Browse our latest products and prices, then order directly on WhatsApp.'
+        : 'Your trusted partner for Stationery, Office Supplies, Printing, Electronics & Tech Services in Malawi.',
       dailySavingsEnabled: true,
       dailySavingsPercentage: 10,
       dailySavingsPurpose: 'Business Reserve & Emergency Fund',
@@ -83,15 +85,22 @@ export const useSettingsStore = create<CompanySettings>()(
       updateSettings: async (newSettings) => {
         set((state) => ({ ...state, ...newSettings }));
         try {
-          setDoc(doc(db, 'settings', 'global'), newSettings, { merge: true }).catch(e => console.warn('Offline write deferred or failed:', e));
+          setDoc(tenantDoc('settings', 'global'), newSettings, { merge: true })
+            .catch((e) => console.warn('Offline write deferred or failed:', e));
         } catch (err: any) {
           console.error('Failed to sync settings to Firestore', err);
           throw new Error('OFFLINE_QUEUED');
         }
       },
       loadSettings: async () => {
-        if (currentSettingsUnsub) return;
-        const rawUnsub = onSnapshot(doc(db, 'settings', 'global'), (docSnap) => {
+        const tenantKey = getActiveTenantId() || 'legacy';
+        if (currentSettingsUnsub && currentSettingsTenant === tenantKey) return;
+        if (currentSettingsUnsub) {
+          try { currentSettingsUnsub(); } catch {}
+          currentSettingsUnsub = null;
+        }
+        currentSettingsTenant = tenantKey;
+        const rawUnsub = onSnapshot(tenantDoc('settings', 'global'), (docSnap) => {
           if (docSnap.exists()) {
             set((state) => ({ ...state, ...docSnap.data() }));
           }
@@ -99,15 +108,18 @@ export const useSettingsStore = create<CompanySettings>()(
           console.error('Failed to load settings from Firestore', error);
         });
         const wrappedUnsub = () => {
-          if (currentSettingsUnsub === wrappedUnsub) currentSettingsUnsub = null;
+          if (currentSettingsUnsub === wrappedUnsub) {
+            currentSettingsUnsub = null;
+            currentSettingsTenant = null;
+          }
           rawUnsub();
         };
         currentSettingsUnsub = wrappedUnsub;
         registerListener(wrappedUnsub);
-      }
+      },
     }),
     {
-      name: 'msikaflo-settings-cache',
-    }
-  )
+      name: tenantStorageKey('msikaflo-settings-cache'),
+    },
+  ),
 );

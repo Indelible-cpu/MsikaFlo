@@ -3,8 +3,8 @@ import { useProductStore } from '../store/cartStore';
 import { useSaleStore } from '../store/dataStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useAuditStore } from '../store/auditStore';
-import { db } from '../lib/firebase';
-import { doc, writeBatch, increment } from 'firebase/firestore';
+import { writeBatch, increment } from 'firebase/firestore';
+import { db, tenantDoc } from '../lib/firebase';
 import { TrendingUp, AlertCircle, Package, Printer, Download, Share2, CheckCircle, Trash2, Plus, PencilLine } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -137,7 +137,7 @@ export default function Order() {
     try {
       const batch = writeBatch(db);
       activeOrderList.forEach(r => {
-        const ref = doc(db, 'products', r.id);
+        const ref = tenantDoc('products', r.id);
         batch.update(ref, { stock: increment(r.reorderAmount) });
       });
       await batch.commit();

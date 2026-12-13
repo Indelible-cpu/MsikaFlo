@@ -1,13 +1,11 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
-  collection,
-  doc,
   onSnapshot,
   query,
   orderBy,
   limit,
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { tenantCollection, tenantDoc } from '../lib/firebase';
 import type { DailyAnalytics, AnalyticsOverview } from '../services/storefrontAnalytics';
 import {
   Users,
@@ -49,7 +47,7 @@ export default function StorefrontAnalyticsWidget() {
   useEffect(() => {
     // 1. Subscribe to overview doc
     const unsubOverview = onSnapshot(
-      doc(db, 'storefrontAnalytics', 'overview'),
+      tenantDoc('storefrontAnalytics', 'overview'),
       (snap) => {
         if (snap.exists()) {
           setOverview(snap.data() as AnalyticsOverview);
@@ -60,7 +58,7 @@ export default function StorefrontAnalyticsWidget() {
 
     // 2. Subscribe to recent daily analytics (last 14 days)
     const q = query(
-      collection(db, 'storefrontAnalytics'),
+      tenantCollection('storefrontAnalytics'),
       orderBy('date', 'desc'),
       limit(14)
     );

@@ -1,54 +1,59 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { 
-  signInWithEmailAndPassword, 
+import {
+  signInWithEmailAndPassword,
   signInWithCustomToken,
-  signOut, 
+  signOut,
   createUserWithEmailAndPassword,
   updatePassword,
-  onAuthStateChanged
+  onAuthStateChanged,
 } from 'firebase/auth';
-import { 
-  doc, 
-  getDoc, 
-  setDoc, 
-  collection,
+import {
+  doc,
+  getDoc,
+  setDoc,
   deleteDoc,
   updateDoc,
   onSnapshot,
   arrayUnion,
-  arrayRemove
+  arrayRemove,
 } from 'firebase/firestore';
-import { auth, db, secondaryAuth } from '../lib/firebase';
+import { auth, db, secondaryAuth, tenantCollection, tenantDoc } from '../lib/firebase';
+import {
+  IS_SAAS_ENABLED,
+  SAAS_API_URL,
+  getTenantContext,
+  setTenantContext,
+  tenantStorageKey,
+  type TenantSessionContext,
+} from '../lib/tenantContext';
 import { removePushToken } from '../utils/pushNotifications';
 
 // ─── Offline Credential Cache ──────────────────────────────────────────────────
-// We store a SHA-256 hash of the password alongside the user profile so that
-// real users can re-authenticate when the device is offline.
 const OFFLINE_CACHE_KEY = 'jef-offline-credential-cache';
 
 async function hashPassword(password: string): Promise<string> {
   const encoder = new TextEncoder();
   const data = encoder.encode(password + 'jef-salt-2024');
   const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+  return Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function saveOfflineCache(email: string, passwordHash: string, user: any) {
+function saveOfflineCache(email: string, passwordHash: string, user: any, tenantCtx: TenantSessionContext | null) {
   try {
     const cache = JSON.parse(localStorage.getItem(OFFLINE_CACHE_KEY) || '{}');
-    cache[email.trim().toLowerCase()] = { passwordHash, user, savedAt: Date.now() };
+    cache[email.trim().toLowerCase()] = { passwordHash, user, tenantCtx, savedAt: Date.now() };
     localStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify(cache));
   } catch { /* ignore */ }
 }
 
-async function checkOfflineCache(email: string, password: string): Promise<any | null> {
+async function checkOfflineCache(email: string, password: string): Promise<{ user: any; tenantCtx?: TenantSessionContext | null } | null> {
   try {
     const cache = JSON.parse(localStorage.getItem(OFFLINE_CACHE_KEY) || '{}');
     const entry = cache[email.trim().toLowerCase()];
     if (!entry) return null;
     const hash = await hashPassword(password);
-    if (hash === entry.passwordHash) return entry.user;
+    if (hash === entry.passwordHash) return { user: entry.user, tenantCtx: entry.tenantCtx || null };
   } catch { /* ignore */ }
   return null;
 }
@@ -58,7 +63,9 @@ const activeListeners: Array<() => void> = [];
 let currentProfileUnsub: (() => void) | null = null;
 let currentProfileUid: string | null = null;
 let currentUsersUnsub: (() => void) | null = null;
+let currentUsersTenant: string | null = null;
 let currentPasswordReqsUnsub: (() => void) | null = null;
+let currentPasswordReqsTenant: string | null = null;
 
 export function registerListener(unsub: () => void) {
   activeListeners.push(unsub);
@@ -68,6 +75,123 @@ export function unsubscribeAllListeners() {
     const unsub = activeListeners.pop();
     if (unsub) unsub();
   }
+  currentProfileUnsub = null;
+  currentProfileUid = null;
+  currentUsersUnsub = null;
+  currentUsersTenant = null;
+  currentPasswordReqsUnsub = null;
+  currentPasswordReqsTenant = null;
+}
+
+async function syncTenantSessionFromFirebaseUser(firebaseUser: import('firebase/auth').User): Promise<{
+  tenantId: string | null;
+  isSuperAdmin: boolean;
+  tenantCtx: TenantSessionContext | null;
+}> {
+  if (!IS_SAAS_ENABLED) {
+    return { tenantId: null, isSuperAdmin: false, tenantCtx: null };
+  }
+  const tokenResult = await firebaseUser.getIdTokenResult(true);
+  const claims = tokenResult.claims || {};
+  const isSuperAdmin = claims.isSuperAdmin === true;
+  const tenantId = typeof claims.tenantId === 'string' && claims.tenantId ? claims.tenantId : null;
+
+  if (!tenantId && isSuperAdmin) {
+    const adminCtx: TenantSessionContext = {
+      tenantId: '',
+      businessName: 'Indelible Technologies Platform',
+      slug: 'admin',
+      packageId: 'enterprise',
+      billingCycle: 'annual',
+      subscriptionStatus: 'active',
+      trialEndsAt: Number.MAX_SAFE_INTEGER,
+      currentPeriodEnd: Number.MAX_SAFE_INTEGER,
+      graceEndsAt: Number.MAX_SAFE_INTEGER,
+      entitlements: {
+        maxBranches: 999,
+        maxUsers: 999,
+        maxProducts: 999999,
+        maxEmployees: 999,
+        creditsEnabled: true,
+        payrollEnabled: true,
+        stationeryEnabled: true,
+        storefrontEnabled: true,
+        pushNotificationsEnabled: true,
+        passkeysEnabled: true,
+        aiFinderEnabled: true,
+        fullReportsEnabled: true,
+      },
+      isSuperAdmin: true,
+      lastServerSyncAt: Date.now(),
+    };
+    setTenantContext(adminCtx);
+    return { tenantId: null, isSuperAdmin: true, tenantCtx: adminCtx };
+  }
+
+  if (!tenantId) {
+    throw new Error('Your account is not assigned to any business workspace.');
+  }
+
+  let tenantCtx: TenantSessionContext | null = null;
+  if (SAAS_API_URL) {
+    try {
+      const idToken = await firebaseUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/tenant/lease`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as any;
+        const t = data.tenant;
+        const leasePayload = data.leasePayload;
+        if (t) {
+          tenantCtx = {
+            tenantId: t.id,
+            businessName: t.businessName,
+            slug: t.slug,
+            packageId: t.packageId,
+            billingCycle: t.billingCycle,
+            subscriptionStatus: t.subscriptionStatus,
+            trialEndsAt: Number(t.trialEndsAt || 0),
+            currentPeriodEnd: Number(t.currentPeriodEnd || 0),
+            graceEndsAt: Number(t.graceEndsAt || 0),
+            entitlements: t.entitlements,
+            isSuperAdmin,
+            offlineLeaseToken: data.offlineLease,
+            leaseExpiresAt: Number(leasePayload?.leaseExpiresAt || 0),
+            lastServerSyncAt: Number(leasePayload?.serverNow || Date.now()),
+          };
+        }
+      }
+    } catch {
+      // Fall back to direct Firestore tenant read
+    }
+  }
+
+  if (!tenantCtx) {
+    const snap = await getDoc(doc(db, 'tenants', tenantId));
+    if (!snap.exists()) {
+      throw new Error('Business workspace not found.');
+    }
+    const t = snap.data() as any;
+    tenantCtx = {
+      tenantId,
+      businessName: t.businessName || 'MsikaFlo Business',
+      slug: t.slug || tenantId,
+      packageId: t.packageId || 'basic',
+      billingCycle: t.billingCycle || 'monthly',
+      subscriptionStatus: t.subscriptionStatus || 'trial',
+      trialEndsAt: Number(t.trialEndsAt || 0),
+      currentPeriodEnd: Number(t.currentPeriodEnd || 0),
+      graceEndsAt: Number(t.graceEndsAt || 0),
+      entitlements: t.entitlements,
+      isSuperAdmin,
+      lastServerSyncAt: Date.now(),
+    };
+  }
+
+  setTenantContext(tenantCtx);
+  return { tenantId, isSuperAdmin, tenantCtx };
 }
 
 export interface User {
@@ -75,6 +199,8 @@ export interface User {
   name: string;
   email?: string;
   role: 'ADMIN' | 'CASHIER' | 'MANAGER';
+  tenantId?: string;
+  isSuperAdmin?: boolean;
   branchId?: string | null;
   branchName?: string;
   profilePic?: string;
@@ -110,9 +236,10 @@ interface AuthState {
   isAuthenticated: boolean;
   users: UserAccount[];
   isLoading: boolean;
-  // Actions
   login: (email: string, password: string) => Promise<LoginResult>;
   passkeyLogin: (customToken: string) => Promise<LoginResult>;
+  completeRegistrationLogin: (customToken: string) => Promise<LoginResult>;
+  refreshTenantSession: () => Promise<void>;
   logout: () => void;
   updateProfile: (name: string, profilePic?: string) => Promise<void>;
   loadProfile: () => Promise<void>;
@@ -124,7 +251,7 @@ interface AuthState {
   dismissWarning: (userId: string, warningText: string) => Promise<void>;
   clearAllWarnings: (userId: string) => Promise<void>;
   loadUsers: () => Promise<void>;
-  
+
   isTemporarilyUnlocked: boolean;
   lastActiveTime: number;
   unlockTemporarily: () => void;
@@ -152,7 +279,7 @@ export const useAuthStore = create<AuthState>()(
 
       isTemporarilyUnlocked: false,
       lastActiveTime: Date.now(),
-      
+
       unlockTemporarily: () => {
         set({ isTemporarilyUnlocked: true, lastActiveTime: Date.now() });
       },
@@ -162,31 +289,46 @@ export const useAuthStore = create<AuthState>()(
       updateActivity: () => {
         const state = get();
         const now = Date.now();
-        // Sync online presence to Firestore at most once per minute
-        if (state.user && !state.user.id.startsWith('local-') && (now - state.lastActiveTime > 30000)) {
-          updateDoc(doc(db, 'users', state.user.id), { lastActiveAt: now }).catch(() => {});
+        if (
+          state.user &&
+          !state.user.id.startsWith('local-') &&
+          !(IS_SAAS_ENABLED && state.user.isSuperAdmin && !state.user.tenantId) &&
+          now - state.lastActiveTime > 30000
+        ) {
+          updateDoc(tenantDoc('users', state.user.id), { lastActiveAt: now }).catch(() => {});
         }
         set({ lastActiveTime: now });
       },
 
+      refreshTenantSession: async () => {
+        if (!IS_SAAS_ENABLED || !auth.currentUser) return;
+        try {
+          await syncTenantSessionFromFirebaseUser(auth.currentUser);
+        } catch (err) {
+          console.warn('Failed to refresh tenant lease:', err);
+        }
+      },
+
       login: async (email, password) => {
         set({ isLoading: true });
-        
         const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-
-        // Check local offline fallback authentication if offline or network is down
         const cleanEmail = email.trim().toLowerCase();
-        const isAdminLocal = 
+
+        // Legacy offline local fallback ONLY when running in single-tenant legacy mode
+        const isAdminLocal = !IS_SAAS_ENABLED &&
           (cleanEmail === 'jefinvestmentmw@gmail.com' || cleanEmail === 'admin@jefinvestment.com' || cleanEmail === 'admin') &&
           (password === 'admin1234#' || password === 'Admin@1234');
-        const isCashierLocal = 
+        const isCashierLocal = !IS_SAAS_ENABLED &&
           (cleanEmail === 'cashier@jefinvestment.com' || cleanEmail === 'cashier') &&
           (password === 'Cashier@1234' || password === 'cashier1234#');
 
         const performOfflineLogin = async () => {
-          const cachedUser = await checkOfflineCache(email, password);
-          if (cachedUser) {
-            set({ token: 'offline-cached-token', user: cachedUser, isAuthenticated: true, isLoading: false });
+          const cached = await checkOfflineCache(email, password);
+          if (cached) {
+            if (IS_SAAS_ENABLED && cached.tenantCtx) {
+              setTenantContext(cached.tenantCtx);
+            }
+            set({ token: 'offline-cached-token', user: cached.user, isAuthenticated: true, isLoading: false });
             return { success: true };
           }
           if (isAdminLocal) {
@@ -210,11 +352,11 @@ export const useAuthStore = create<AuthState>()(
         try {
           const trimmedEmail = email.trim();
           let userCredential;
-          
+
           try {
             userCredential = await Promise.race([
               signInWithEmailAndPassword(auth, trimmedEmail, password),
-              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('NETWORK_TIMEOUT')), 12000))
+              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('NETWORK_TIMEOUT')), 12000)),
             ]);
           } catch (raceErr: any) {
             if (raceErr.message === 'NETWORK_TIMEOUT' || raceErr.code?.includes('network')) {
@@ -225,36 +367,58 @@ export const useAuthStore = create<AuthState>()(
           }
 
           const firebaseUser = userCredential.user;
+          const { tenantId, isSuperAdmin, tenantCtx } = await syncTenantSessionFromFirebaseUser(firebaseUser);
           const token = await firebaseUser.getIdToken();
 
-          // Fetch user profile from Firestore
-          const userDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
-          let userData: any = { role: 'CASHIER', name: email.split('@')[0] };
-          
-          if (userDoc.exists()) {
-            userData = userDoc.data();
-          } else {
-            // Default setup for newly created users that might not have a profile doc yet
-            await setDoc(doc(db, 'users', firebaseUser.uid), userData);
+          if (IS_SAAS_ENABLED && isSuperAdmin && !tenantId) {
+            const adminUser: User = {
+              id: firebaseUser.uid,
+              name: firebaseUser.displayName || 'Indelible Super Admin',
+              email: firebaseUser.email || trimmedEmail,
+              role: 'ADMIN',
+              isSuperAdmin: true,
+              branchId: 'main',
+              branchName: 'Platform HQ',
+            };
+            set({ token, user: adminUser, isAuthenticated: true, isLoading: false });
+            return { success: true };
           }
 
-          // Block suspended or deactivated accounts before setting any auth state
+          const userDocRef = tenantDoc('users', firebaseUser.uid, tenantId || undefined);
+          const userDoc = await getDoc(userDocRef);
+          let userData: any = { role: 'CASHIER', name: email.split('@')[0] };
+
+          if (userDoc.exists()) {
+            userData = userDoc.data();
+          } else if (!IS_SAAS_ENABLED) {
+            await setDoc(userDocRef, userData);
+          } else {
+            await signOut(auth);
+            setTenantContext(null);
+            set({ isLoading: false });
+            return { success: false, error: 'User profile not found in this business workspace.' };
+          }
+
           if (userData.isSuspended === true) {
             await signOut(auth);
+            setTenantContext(null);
             set({ isLoading: false });
             return { success: false, error: 'Your account has been suspended. Please contact an administrator.' };
           }
           if (userData.isActive === false) {
             await signOut(auth);
+            setTenantContext(null);
             set({ isLoading: false });
             return { success: false, error: 'Your account has been deactivated. Please contact an administrator.' };
           }
 
-          const userObj = {
+          const userObj: User = {
             id: firebaseUser.uid,
             name: userData.name || email.split('@')[0],
             email: userData.email || email,
             role: userData.role as 'ADMIN' | 'CASHIER' | 'MANAGER',
+            ...(tenantId ? { tenantId } : {}),
+            isSuperAdmin,
             branchId: userData.branchId || 'main',
             branchName: userData.branchName || 'Main Branch',
             profilePic: userData.profilePic || '',
@@ -262,14 +426,12 @@ export const useAuthStore = create<AuthState>()(
             warnings: Array.isArray(userData.warnings) ? userData.warnings : [],
           };
 
-          // Cache credentials securely for offline re-login
           const pwHash = await hashPassword(password);
-          saveOfflineCache(email, pwHash, userObj);
+          saveOfflineCache(email, pwHash, userObj, tenantCtx);
 
-          // Write online presence immediately on login, and ensure email is saved for legacy accounts
-          updateDoc(doc(db, 'users', firebaseUser.uid), { 
+          updateDoc(userDocRef, {
             lastActiveAt: Date.now(),
-            email: trimmedEmail 
+            email: trimmedEmail,
           }).catch(() => {});
 
           set({
@@ -280,37 +442,22 @@ export const useAuthStore = create<AuthState>()(
           });
           return { success: true };
         } catch (err: any) {
-          console.error("Firebase Auth Login Error:", err);
-          
-          // Local / Offline fallback authentication if backend API is unreachable or fails
+          console.error('Firebase Auth Login Error:', err);
+          setTenantContext(null);
+
           if (isAdminLocal) {
             set({
               token: 'local-admin-token',
-              user: {
-                id: 'local-admin-id',
-                name: 'Admin User',
-                role: 'ADMIN',
-                branchId: 'main',
-                branchName: 'Main Branch',
-                profilePic: '',
-              },
+              user: { id: 'local-admin-id', name: 'Admin User', role: 'ADMIN', branchId: 'main', branchName: 'Main Branch', profilePic: '' },
               isAuthenticated: true,
               isLoading: false,
             });
             return { success: true };
           }
-
           if (isCashierLocal) {
             set({
               token: 'local-cashier-token',
-              user: {
-                id: 'local-cashier-id',
-                name: 'Cashier User',
-                role: 'CASHIER',
-                branchId: 'main',
-                branchName: 'Main Branch',
-                profilePic: '',
-              },
+              user: { id: 'local-cashier-id', name: 'Cashier User', role: 'CASHIER', branchId: 'main', branchName: 'Main Branch', profilePic: '' },
               isAuthenticated: true,
               isLoading: false,
             });
@@ -318,11 +465,9 @@ export const useAuthStore = create<AuthState>()(
           }
 
           set({ isLoading: false });
-
           const errCode = err?.code || '';
           const errMsg = (err?.message || '').toLowerCase();
-
-          const isNetworkErr = 
+          const isNetworkErr =
             errCode === 'auth/network-request-failed' ||
             errCode === 'auth/timeout' ||
             errCode === 'auth/unavailable' ||
@@ -336,36 +481,48 @@ export const useAuthStore = create<AuthState>()(
             return {
               success: false,
               error: 'Poor or unstable network connection. Please check your internet connection and try again.',
-              isNetworkError: true
+              isNetworkError: true,
             };
           }
-
           return {
             success: false,
-            error: 'Invalid username or password. Please check your credentials.',
-            isNetworkError: false
+            error: err?.message?.includes('workspace')
+              ? err.message
+              : 'Invalid username or password. Please check your credentials.',
+            isNetworkError: false,
           };
         }
       },
 
       passkeyLogin: async (customToken) => {
+        return get().completeRegistrationLogin(customToken);
+      },
+
+      completeRegistrationLogin: async (customToken) => {
         set({ isLoading: true });
         try {
           const credential = await signInWithCustomToken(auth, customToken);
           const firebaseUser = credential.user;
-          const userDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
+          const { tenantId, isSuperAdmin } = await syncTenantSessionFromFirebaseUser(firebaseUser);
+          const userDocRef = tenantDoc('users', firebaseUser.uid, tenantId || undefined);
+          const userDoc = await getDoc(userDocRef);
           if (!userDoc.exists()) {
             await signOut(auth);
+            setTenantContext(null);
             set({ isLoading: false });
             return { success: false, error: 'Your MsikaFlo profile could not be found.' };
           }
           const userData = userDoc.data();
           if (userData.isSuspended === true || userData.isActive === false) {
             await signOut(auth);
+            setTenantContext(null);
             set({ isLoading: false });
-            return { success: false, error: userData.isSuspended === true
-              ? 'Your account has been suspended. Please contact an administrator.'
-              : 'Your account has been deactivated. Please contact an administrator.' };
+            return {
+              success: false,
+              error: userData.isSuspended === true
+                ? 'Your account has been suspended. Please contact an administrator.'
+                : 'Your account has been deactivated. Please contact an administrator.',
+            };
           }
           const email = firebaseUser.email || userData.email || '';
           const userObj: User = {
@@ -373,6 +530,8 @@ export const useAuthStore = create<AuthState>()(
             name: userData.name || email.split('@')[0],
             email,
             role: userData.role as 'ADMIN' | 'CASHIER' | 'MANAGER',
+            ...(tenantId ? { tenantId } : {}),
+            isSuperAdmin,
             branchId: userData.branchId || 'main',
             branchName: userData.branchName || 'Main Branch',
             profilePic: userData.profilePic || '',
@@ -380,13 +539,14 @@ export const useAuthStore = create<AuthState>()(
             warnings: Array.isArray(userData.warnings) ? userData.warnings : [],
           };
           const token = await firebaseUser.getIdToken();
-          updateDoc(doc(db, 'users', firebaseUser.uid), { lastActiveAt: Date.now(), email }).catch(() => {});
+          updateDoc(userDocRef, { lastActiveAt: Date.now(), email }).catch(() => {});
           set({ token, user: userObj, isAuthenticated: true, isLoading: false });
           return { success: true };
         } catch (err: any) {
-          console.error('Firebase Passkey Login Error:', err);
+          console.error('Firebase Token Login Error:', err);
+          setTenantContext(null);
           set({ isLoading: false });
-          return { success: false, error: err?.message || 'Passkey sign-in failed.' };
+          return { success: false, error: err?.message || 'Sign-in failed.' };
         }
       },
 
@@ -395,35 +555,32 @@ export const useAuthStore = create<AuthState>()(
         if (currentUserId) {
           removePushToken(currentUserId).catch(() => {});
         }
-        // Kill all active Firestore listeners BEFORE signing out
-        // to prevent "Missing or insufficient permissions" errors
         unsubscribeAllListeners();
         try {
           await signOut(auth);
-        } catch(e) {
-          console.warn("Sign out failed", e);
+        } catch (e) {
+          console.warn('Sign out failed', e);
         }
-        set({ user: null, token: null, isAuthenticated: false, users: [] });
+        setTenantContext(null);
+        set({ user: null, token: null, isAuthenticated: false, users: [], passwordRequests: [] });
         try {
           localStorage.removeItem('jef-auth-storage');
         } catch (e) {
-          console.warn("Error clearing storage on logout", e);
+          console.warn('Error clearing storage on logout', e);
         }
       },
 
       updateProfile: async (name, profilePic) => {
         const state = get();
         if (!state.user) return;
-        
         try {
-          await updateDoc(doc(db, 'users', state.user.id), { 
-            name, 
-            ...(profilePic !== undefined && { profilePic }) 
+          await updateDoc(tenantDoc('users', state.user.id), {
+            name,
+            ...(profilePic !== undefined && { profilePic }),
           });
         } catch (err) {
           console.warn('Failed to sync profile to Firestore, saving locally only', err);
         }
-        
         set((state) => ({
           user: state.user ? { ...state.user, name, ...(profilePic !== undefined && { profilePic }) } : null,
         }));
@@ -432,6 +589,7 @@ export const useAuthStore = create<AuthState>()(
       loadProfile: async () => {
         const state = get();
         if (!state.user || state.user.id.startsWith('local-')) return;
+        if (IS_SAAS_ENABLED && state.user.isSuperAdmin && !state.user.tenantId) return;
         if (currentProfileUnsub && currentProfileUid === state.user.id) return;
         if (currentProfileUnsub) {
           try { currentProfileUnsub(); } catch {}
@@ -440,7 +598,7 @@ export const useAuthStore = create<AuthState>()(
 
         try {
           currentProfileUid = state.user.id;
-          const rawUnsub = onSnapshot(doc(db, 'users', state.user.id), (userDoc) => {
+          const rawUnsub = onSnapshot(tenantDoc('users', state.user.id), (userDoc) => {
             if (userDoc.exists()) {
               const data = userDoc.data();
               if (data.isSuspended === true || data.isActive === false) {
@@ -452,7 +610,6 @@ export const useAuthStore = create<AuthState>()(
                   ...state.user,
                   ...(data.name && { name: data.name }),
                   ...(data.profilePic && { profilePic: data.profilePic }),
-                  // Always sync this flag from Firestore — corrects any stale persisted value
                   requiresPasswordChange: data.requiresPasswordChange === true,
                   warnings: Array.isArray(data.warnings) ? data.warnings : [],
                 } : null,
@@ -476,67 +633,107 @@ export const useAuthStore = create<AuthState>()(
       },
 
       resetPassword: async (userId, newPassword) => {
-        // This is tricky because Firebase client SDK only allows updating the CURRENT user's password.
         if (get().user?.id === userId && auth.currentUser) {
           await updatePassword(auth.currentUser, newPassword);
-        } else {
-          throw new Error("Firebase Security: Cannot change another user's password directly. Please delete the account and recreate it with the EXACT same Name (this will preserve all their sales history).");
+          return;
         }
+        if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser) {
+          const token = await auth.currentUser.getIdToken();
+          const res = await fetch(`${SAAS_API_URL}/v1/tenant/users/${encodeURIComponent(userId)}/reset-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ newPassword }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Failed to reset user password.');
+          return;
+        }
+        throw new Error('Firebase Security: Cannot change another user\'s password directly. Please delete the account and recreate it with the EXACT same Name.');
       },
 
       addUser: async (userData) => {
+        if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser) {
+          const token = await auth.currentUser.getIdToken();
+          const res = await fetch(`${SAAS_API_URL}/v1/tenant/users`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify(userData),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Failed to add user.');
+          await get().loadUsers();
+          return;
+        }
+
         try {
           const trimmedEmail = userData.email.trim();
           const res = await createUserWithEmailAndPassword(secondaryAuth, trimmedEmail, userData.password);
-          
-          await setDoc(doc(db, 'users', res.user.uid), {
+          await setDoc(tenantDoc('users', res.user.uid), {
             name: userData.name,
             email: trimmedEmail,
             role: userData.role,
             branchId: userData.branchId || null,
             isActive: true,
-            requiresPasswordChange: true, // Force password change on first login
+            requiresPasswordChange: true,
           });
-
-          // Sign out the secondary app immediately so it doesn't leave lingering sessions
           await signOut(secondaryAuth);
-
           await get().loadUsers();
         } catch (error: any) {
-          console.error("Failed to add user:", error);
-          // Firebase internally emits an IndexedDB "database connection is closing" event
-          // when the secondaryAuth instance cleans up — this is NOT a real error; the user
-          // was already created successfully. Swallow it silently.
+          console.error('Failed to add user:', error);
           const msg = (error?.message || '').toLowerCase();
           const isInternalNoise =
             msg.includes('database connection is closing') ||
             msg.includes('idbdatabase') ||
             msg.includes('the database is not open') ||
-            (error?.name === 'InvalidStateError');
-          if (!isInternalNoise) {
-            throw error;
-          }
+            error?.name === 'InvalidStateError';
+          if (!isInternalNoise) throw error;
         }
       },
 
       deleteUser: async (userId) => {
-        try {
-          await deleteDoc(doc(db, 'users', userId));
+        if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser) {
+          const token = await auth.currentUser.getIdToken();
+          const res = await fetch(`${SAAS_API_URL}/v1/tenant/users/${encodeURIComponent(userId)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.error || 'Failed to delete user.');
+          }
           set((state) => ({ users: state.users.filter((u) => u.id !== userId) }));
-        } catch(e) {
-          console.error("Failed to delete user", e);
+          return;
+        }
+        try {
+          await deleteDoc(tenantDoc('users', userId));
+          set((state) => ({ users: state.users.filter((u) => u.id !== userId) }));
+        } catch (e) {
+          console.error('Failed to delete user', e);
         }
       },
 
       updateUser: async (userId, data) => {
-        try {
-          // Build the Firestore update payload, including branchName if branchId is changing
-          await updateDoc(doc(db, 'users', userId), data as Record<string, unknown>);
+        if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser) {
+          const token = await auth.currentUser.getIdToken();
+          const res = await fetch(`${SAAS_API_URL}/v1/tenant/users/${encodeURIComponent(userId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify(data),
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.error || 'Failed to update user.');
           set((state) => ({
-            users: state.users.map((u) => u.id === userId ? { ...u, ...data } : u),
+            users: state.users.map((u) => (u.id === userId ? { ...u, ...data } : u)),
+          }));
+          return;
+        }
+        try {
+          await updateDoc(tenantDoc('users', userId), data as Record<string, unknown>);
+          set((state) => ({
+            users: state.users.map((u) => (u.id === userId ? { ...u, ...data } : u)),
           }));
         } catch (e) {
-          console.error("Failed to update user", e);
+          console.error('Failed to update user', e);
           throw e;
         }
       },
@@ -544,42 +741,36 @@ export const useAuthStore = create<AuthState>()(
       warnUser: async (userId, message) => {
         try {
           const timestamped = `[${new Date().toLocaleString()}] ${message}`;
-          await updateDoc(doc(db, 'users', userId), {
+          await updateDoc(tenantDoc('users', userId), {
             warnings: arrayUnion(timestamped),
           });
           set((state) => ({
             users: state.users.map((u) =>
-              u.id === userId
-                ? { ...u, warnings: [...(u.warnings || []), timestamped] }
-                : u
+              u.id === userId ? { ...u, warnings: [...(u.warnings || []), timestamped] } : u,
             ),
           }));
         } catch (e) {
-          console.error("Failed to warn user", e);
+          console.error('Failed to warn user', e);
           throw e;
         }
       },
 
       dismissWarning: async (userId, warningText) => {
         try {
-          await updateDoc(doc(db, 'users', userId), {
-            warnings: arrayRemove(warningText),
-          });
+          await updateDoc(tenantDoc('users', userId), { warnings: arrayRemove(warningText) });
           set((state) => ({
-            user: state.user?.id === userId 
-              ? { ...state.user, warnings: (state.user.warnings || []).filter(w => w !== warningText) }
+            user: state.user?.id === userId
+              ? { ...state.user, warnings: (state.user.warnings || []).filter((w) => w !== warningText) }
               : state.user,
             users: state.users.map((u) =>
-              u.id === userId
-                ? { ...u, warnings: (u.warnings || []).filter(w => w !== warningText) }
-                : u
+              u.id === userId ? { ...u, warnings: (u.warnings || []).filter((w) => w !== warningText) } : u,
             ),
           }));
         } catch (e) {
-          console.warn("Failed to dismiss warning from Firestore", e);
+          console.warn('Failed to dismiss warning from Firestore', e);
           set((state) => ({
-            user: state.user?.id === userId 
-              ? { ...state.user, warnings: (state.user.warnings || []).filter(w => w !== warningText) }
+            user: state.user?.id === userId
+              ? { ...state.user, warnings: (state.user.warnings || []).filter((w) => w !== warningText) }
               : state.user,
           }));
         }
@@ -587,36 +778,34 @@ export const useAuthStore = create<AuthState>()(
 
       clearAllWarnings: async (userId) => {
         try {
-          await updateDoc(doc(db, 'users', userId), {
-            warnings: [],
-          });
+          await updateDoc(tenantDoc('users', userId), { warnings: [] });
           set((state) => ({
-            user: state.user?.id === userId 
-              ? { ...state.user, warnings: [] }
-              : state.user,
-            users: state.users.map((u) =>
-              u.id === userId ? { ...u, warnings: [] } : u
-            ),
+            user: state.user?.id === userId ? { ...state.user, warnings: [] } : state.user,
+            users: state.users.map((u) => (u.id === userId ? { ...u, warnings: [] } : u)),
           }));
         } catch (e) {
-          console.warn("Failed to clear warnings from Firestore", e);
+          console.warn('Failed to clear warnings from Firestore', e);
           set((state) => ({
-            user: state.user?.id === userId 
-              ? { ...state.user, warnings: [] }
-              : state.user,
+            user: state.user?.id === userId ? { ...state.user, warnings: [] } : state.user,
           }));
         }
       },
 
       loadUsers: async () => {
-        if (currentUsersUnsub) return;
+        const tenantKey = getTenantContext()?.tenantId || 'legacy';
+        if (currentUsersUnsub && currentUsersTenant === tenantKey) return;
+        if (currentUsersUnsub) {
+          try { currentUsersUnsub(); } catch {}
+          currentUsersUnsub = null;
+        }
         try {
-          const rawUnsub = onSnapshot(collection(db, 'users'), (snapshot) => {
+          currentUsersTenant = tenantKey;
+          const rawUnsub = onSnapshot(tenantCollection('users'), (snapshot) => {
             const loadedUsers: UserAccount[] = [];
-            snapshot.forEach(doc => {
-              const data = doc.data();
+            snapshot.forEach((d) => {
+              const data = d.data();
               loadedUsers.push({
-                id: doc.id,
+                id: d.id,
                 name: data.name || '',
                 email: data.email || data.username || '',
                 role: data.role || 'CASHIER',
@@ -630,29 +819,37 @@ export const useAuthStore = create<AuthState>()(
             });
             set({ users: loadedUsers });
           }, (err) => {
-            console.warn("Failed to load users", err);
+            console.warn('Failed to load users', err);
           });
           const wrappedUnsub = () => {
-            if (currentUsersUnsub === wrappedUnsub) currentUsersUnsub = null;
+            if (currentUsersUnsub === wrappedUnsub) {
+              currentUsersUnsub = null;
+              currentUsersTenant = null;
+            }
             rawUnsub();
           };
           currentUsersUnsub = wrappedUnsub;
           registerListener(wrappedUnsub);
         } catch (e) {
-          console.warn("Failed to set up users listener", e);
+          console.warn('Failed to set up users listener', e);
         }
       },
 
-
       loadPasswordRequests: async () => {
-        if (currentPasswordReqsUnsub) return;
+        const tenantKey = getTenantContext()?.tenantId || 'legacy';
+        if (currentPasswordReqsUnsub && currentPasswordReqsTenant === tenantKey) return;
+        if (currentPasswordReqsUnsub) {
+          try { currentPasswordReqsUnsub(); } catch {}
+          currentPasswordReqsUnsub = null;
+        }
         try {
-          const rawUnsub = onSnapshot(collection(db, 'passwordRequests'), (snapshot) => {
+          currentPasswordReqsTenant = tenantKey;
+          const rawUnsub = onSnapshot(tenantCollection('passwordRequests'), (snapshot) => {
             const reqs: PasswordChangeRequest[] = [];
-            snapshot.forEach(doc => {
-              const data = doc.data();
+            snapshot.forEach((d) => {
+              const data = d.data();
               reqs.push({
-                id: doc.id,
+                id: d.id,
                 userId: data.userId,
                 userName: data.userName,
                 reason: data.reason,
@@ -660,50 +857,51 @@ export const useAuthStore = create<AuthState>()(
                 requestedAt: data.requestedAt,
               });
             });
-            // Sort newest first
             reqs.sort((a, b) => b.requestedAt - a.requestedAt);
             set({ passwordRequests: reqs });
           }, (err) => {
-            console.warn("Failed to load password requests", err);
+            console.warn('Failed to load password requests', err);
           });
           const wrappedUnsub = () => {
-            if (currentPasswordReqsUnsub === wrappedUnsub) currentPasswordReqsUnsub = null;
+            if (currentPasswordReqsUnsub === wrappedUnsub) {
+              currentPasswordReqsUnsub = null;
+              currentPasswordReqsTenant = null;
+            }
             rawUnsub();
           };
           currentPasswordReqsUnsub = wrappedUnsub;
           registerListener(wrappedUnsub);
         } catch (e) {
-          console.warn("Failed to set up password requests listener", e);
+          console.warn('Failed to set up password requests listener', e);
         }
       },
 
       submitPasswordRequest: async (userId, userName, reason) => {
-        const reqRef = doc(collection(db, 'passwordRequests'));
+        const reqRef = doc(tenantCollection('passwordRequests'));
         await setDoc(reqRef, {
           userId,
           userName,
           reason,
           status: 'PENDING',
-          requestedAt: Date.now()
+          requestedAt: Date.now(),
         });
         return reqRef.id;
       },
 
       approvePasswordRequest: async (requestId) => {
-        await updateDoc(doc(db, 'passwordRequests', requestId), { status: 'APPROVED' });
+        await updateDoc(tenantDoc('passwordRequests', requestId), { status: 'APPROVED' });
       },
 
       rejectPasswordRequest: async (requestId) => {
-        await updateDoc(doc(db, 'passwordRequests', requestId), { status: 'REJECTED' });
+        await updateDoc(tenantDoc('passwordRequests', requestId), { status: 'REJECTED' });
       },
 
       clearPasswordChangeFlag: async (userId) => {
-        await updateDoc(doc(db, 'users', userId), { requiresPasswordChange: false });
+        await updateDoc(tenantDoc('users', userId), { requiresPasswordChange: false });
         const state = get();
         if (state.user && state.user.id === userId) {
           const updatedUser = { ...state.user, requiresPasswordChange: false };
           set({ user: updatedUser });
-          // Refresh offline cache so it no longer carries the stale flag
           try {
             const cache = JSON.parse(localStorage.getItem(OFFLINE_CACHE_KEY) || '{}');
             const key = (updatedUser.email || '').trim().toLowerCase();
@@ -722,28 +920,20 @@ export const useAuthStore = create<AuthState>()(
           const key = email.trim().toLowerCase();
           if (cache[key]) {
             cache[key].passwordHash = hash;
-            // Also mark the flag as cleared in the cached user object
-            if (cache[key].user) {
-              cache[key].user.requiresPasswordChange = false;
-            }
+            if (cache[key].user) cache[key].user.requiresPasswordChange = false;
             localStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify(cache));
           }
         } catch { /* ignore */ }
       },
     }),
-    { name: 'jef-auth-storage' }
-  )
+    { name: tenantStorageKey('jef-auth-storage') },
+  ),
 );
 
-// Listen to Firebase Auth state changes: sync token when online, but NEVER wipe offline sessions
 onAuthStateChanged(auth, (firebaseUser) => {
   if (firebaseUser) {
-    firebaseUser.getIdToken().then(token => {
+    firebaseUser.getIdToken().then((token) => {
       useAuthStore.setState({ token });
     }).catch(() => {});
   }
-  // Note: We deliberately do NOT wipe state when firebaseUser is null here,
-  // because on page reload or network loss, Firebase Auth starts null until network
-  // returns, which was wiping real cashier accounts and logging them out offline!
-  // Explicit logout is handled cleanly by the logout() action.
 });

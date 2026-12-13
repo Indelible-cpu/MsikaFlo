@@ -40,3 +40,4 @@ coverage/
 .neon/
 
 service-account.json
+.firebase/

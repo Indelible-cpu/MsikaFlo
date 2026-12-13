@@ -1,11 +1,16 @@
 import { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useBranchStore } from '../store/branchStore';
-import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, Sun, Moon, Laptop, Palette, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer } from 'lucide-react';
+import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, Sun, Moon, Laptop, Palette, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer, CreditCard } from 'lucide-react';
 import { toast } from 'sonner';
-import { db } from '../lib/firebase';
-import { collection, getDocs, writeBatch } from 'firebase/firestore';
+import { db, tenantCollection } from '../lib/firebase';
+import { getDocs, writeBatch } from 'firebase/firestore';
+import { IS_SAAS_ENABLED, getTenantContext, tenantStorageKey } from '../lib/tenantContext';
+import { getSubscriptionBannerState, hasFeature } from '../lib/entitlements';
+import { uploadTenantMedia } from '../services/mediaService';
+import MediaImage from '../components/MediaImage';
 import AuditLogs from '../components/AuditLogs';
 import ProfilePhotoModal from '../components/ProfilePhotoModal';
 import { useAuditStore } from '../store/auditStore';
@@ -33,6 +38,10 @@ export default function Settings() {
   const { updateSettings } = settings;
   const { branches, loadBranches } = useBranchStore();
   const { theme, resolvedTheme, setTheme } = useThemeStore();
+  const navigate = useNavigate();
+  const tenantCtx = getTenantContext();
+  const subBanner = getSubscriptionBannerState();
+  const storefrontPath = IS_SAAS_ENABLED && tenantCtx?.slug ? `/s/${tenantCtx.slug}` : '/store';
   const isAdmin = user?.role === 'ADMIN';
 
   type SettingsSectionId =
@@ -394,7 +403,8 @@ export default function Settings() {
       const reader = new FileReader();
       reader.onloadend = async () => {
         try {
-          await updateSettings({ companyLogo: reader.result as string });
+          const mediaRef = await uploadTenantMedia(reader.result as string, 'logos', 'company_logo', 400);
+          await updateSettings({ companyLogo: mediaRef });
           showSuccess('Company logo updated!');
         } catch (err: any) {
           if (err.message === 'OFFLINE_QUEUED') {
@@ -557,10 +567,13 @@ export default function Settings() {
 
   const handleExportData = () => {
     try {
+      const authKey = tenantStorageKey('jef-auth-storage');
+      const dataKey = tenantStorageKey('jef-data-storage');
+      const settingsKey = tenantStorageKey('jef-settings-storage');
       const allData: Record<string, string | null> = {
-        'jef-auth-storage': localStorage.getItem('jef-auth-storage'),
-        'jef-data-storage': localStorage.getItem('jef-data-storage'),
-        'jef-settings-storage': localStorage.getItem('jef-settings-storage')
+        'jef-auth-storage': localStorage.getItem(authKey),
+        'jef-data-storage': localStorage.getItem(dataKey),
+        'jef-settings-storage': localStorage.getItem(settingsKey),
       };
       const blob = new Blob([JSON.stringify(allData, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -583,9 +596,12 @@ export default function Settings() {
     reader.onload = (event) => {
       try {
         const data = JSON.parse(event.target?.result as string);
-        if (data['jef-auth-storage']) localStorage.setItem('jef-auth-storage', data['jef-auth-storage']);
-        if (data['jef-data-storage']) localStorage.setItem('jef-data-storage', data['jef-data-storage']);
-        if (data['jef-settings-storage']) localStorage.setItem('jef-settings-storage', data['jef-settings-storage']);
+        const authKey = tenantStorageKey('jef-auth-storage');
+        const dataKey = tenantStorageKey('jef-data-storage');
+        const settingsKey = tenantStorageKey('jef-settings-storage');
+        if (data['jef-auth-storage']) localStorage.setItem(authKey, data['jef-auth-storage']);
+        if (data['jef-data-storage']) localStorage.setItem(dataKey, data['jef-data-storage']);
+        if (data['jef-settings-storage']) localStorage.setItem(settingsKey, data['jef-settings-storage']);
         
         toast.success('Data imported successfully! Reloading...');
         setTimeout(() => window.location.reload(), 1500);
@@ -604,7 +620,7 @@ export default function Settings() {
     setIsResetting(true);
     try {
       const batchDelete = async (colName: string) => {
-        const snap = await getDocs(collection(db, colName));
+        const snap = await getDocs(tenantCollection(colName));
         const chunks = [];
         let i = 0;
         while (i < snap.docs.length) {
@@ -807,7 +823,7 @@ export default function Settings() {
                   title="Click to view or change profile photo"
                 >
                   {profileForm.profilePic ? (
-                    <img src={profileForm.profilePic} alt="Profile" className="w-16 h-16 object-cover rounded-full shadow-sm group-hover:ring-2 group-hover:ring-primary transition" />
+                    <MediaImage src={profileForm.profilePic} alt="Profile" className="w-16 h-16 object-cover rounded-full shadow-sm group-hover:ring-2 group-hover:ring-primary transition" />
                   ) : (
                     <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center text-gray-400 group-hover:ring-2 group-hover:ring-primary transition">
                       <User size={24} />
@@ -852,7 +868,11 @@ export default function Settings() {
                 Register this device's biometrics or screen-lock PIN to sign into your personal account instantly without typing your password.
               </p>
 
-              {!passkeysAvailable() ? (
+              {!hasFeature('passkeysEnabled') ? (
+                <p className="text-sm text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg p-3">
+                  Biometric passkey sign-in is available on Professional and Enterprise plans.
+                </p>
+              ) : !passkeysAvailable() ? (
                 <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-3">
                   Passkey service is not configured yet. Password sign-in remains available.
                 </p>
@@ -962,7 +982,7 @@ export default function Settings() {
               <div className="p-6 space-y-4">
                 <div className="flex items-center gap-6 pb-4 border-b">
                   {settings.companyLogo ? (
-                    <img src={settings.companyLogo} alt="Logo" className="w-20 h-20 object-cover rounded-full border-2 p-1 shadow-sm" />
+                    <MediaImage src={settings.companyLogo} alt="Logo" className="w-20 h-20 object-cover rounded-full border-2 p-1 shadow-sm" />
                   ) : (
                     <div className="w-20 h-20 bg-gray-100 rounded-full border-2 border-dashed flex items-center justify-center text-gray-400 text-xs">No Logo</div>
                   )}
@@ -1055,7 +1075,7 @@ export default function Settings() {
               </div>
               <div className="flex items-center gap-2">
                 <a
-                  href="/store"
+                  href={storefrontPath}
                   target="_blank"
                   rel="noreferrer"
                   className="text-xs bg-white hover:bg-emerald-50 text-emerald-700 font-bold px-3 py-1.5 rounded-lg border border-emerald-300 flex items-center gap-1.5 shadow-2xs transition"
@@ -1074,13 +1094,13 @@ export default function Settings() {
                     Customer Storefront URL
                   </span>
                   <p className="font-mono text-xs font-semibold text-slate-700 truncate">
-                    {window.location.origin}/store
+                    {window.location.origin}{storefrontPath}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard.writeText(`${window.location.origin}/store`);
+                    navigator.clipboard.writeText(`${window.location.origin}${storefrontPath}`);
                     toast.success('Storefront link copied to clipboard!', {
                       description: 'Share this link with customers on WhatsApp, Facebook, or SMS.',
                     });
@@ -2091,6 +2111,35 @@ export default function Settings() {
           </div>
 
           <div className="space-y-5 sm:space-y-6">
+            {IS_SAAS_ENABLED && isAdmin && tenantCtx && (
+              <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
+                <div className="bg-gray-50/80 px-4 py-3 border-b text-xs font-bold uppercase tracking-wider text-gray-500">
+                  SaaS Subscription &amp; Plan
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/billing')}
+                  className="w-full flex items-center gap-3 sm:gap-4 px-4 py-3.5 hover:bg-gray-50/80 active:bg-gray-100 transition text-left group cursor-pointer"
+                >
+                  <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-emerald-50 text-emerald-600 border border-emerald-100">
+                    <CreditCard size={20} />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="font-bold text-gray-800 text-sm sm:text-base group-hover:text-primary transition flex items-center gap-2">
+                      <span>Billing, Plan &amp; Subscription</span>
+                    </div>
+                    <p className="text-xs text-gray-500 mt-0.5 leading-normal">
+                      {tenantCtx.packageId.toUpperCase()} Plan &bull; Status: {tenantCtx.subscriptionStatus.toUpperCase()}
+                      {subBanner.daysRemaining > 0 && subBanner.daysRemaining < 900 ? ` (${subBanner.daysRemaining}d remaining)` : ''}
+                    </p>
+                  </div>
+                  <span className="text-[11px] px-2.5 py-0.5 rounded-full font-bold shrink-0 hidden sm:inline-block bg-emerald-50 text-emerald-700 border border-emerald-200 capitalize">
+                    {tenantCtx.packageId}
+                  </span>
+                  <ChevronRight size={18} className="text-gray-400 shrink-0 group-hover:text-primary group-hover:translate-x-0.5 transition" />
+                </button>
+              </div>
+            )}
             {categoryGroups.map((group) => {
               const visibleItems = group.items.filter((item) => item.visible);
               if (visibleItems.length === 0) return null;

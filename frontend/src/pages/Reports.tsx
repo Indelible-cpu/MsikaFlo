@@ -8,8 +8,8 @@ import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, Legend, BarChart, Bar,
 } from 'recharts';
-import { collection, query, where, getDocs, orderBy, type Query } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { query, where, getDocs, orderBy, type Query } from 'firebase/firestore';
+import { tenantCollection } from '../lib/firebase';
 import { useAuthStore } from '../store/authStore';
 import { useSaleStore, useExpenseStore, type SaleRecord, type Expense } from '../store/dataStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -226,14 +226,14 @@ export default function Reports() {
           let salesQ: Query;
           if (needsAllTime) {
             salesQ = isAdmin
-              ? query(collection(db, 'sales'), orderBy('createdAt', 'desc'))
-              : query(collection(db, 'sales'), where('branchId', '==', branchId), orderBy('createdAt', 'desc'));
+              ? query(tenantCollection('sales'), orderBy('createdAt', 'desc'))
+              : query(tenantCollection('sales'), where('branchId', '==', branchId), orderBy('createdAt', 'desc'));
           } else {
             const startMs = new Date(dateRange!.start + 'T00:00:00').getTime();
             const endMs = new Date(dateRange!.end + 'T23:59:59.999').getTime();
             salesQ = isAdmin
-              ? query(collection(db, 'sales'), where('createdAt', '>=', startMs), where('createdAt', '<=', endMs))
-              : query(collection(db, 'sales'), where('branchId', '==', branchId), where('createdAt', '>=', startMs), where('createdAt', '<=', endMs));
+              ? query(tenantCollection('sales'), where('createdAt', '>=', startMs), where('createdAt', '<=', endMs))
+              : query(tenantCollection('sales'), where('branchId', '==', branchId), where('createdAt', '>=', startMs), where('createdAt', '<=', endMs));
           }
           const snap = await getDocs(salesQ);
           salesDocs = snap.docs;
@@ -241,8 +241,8 @@ export default function Reports() {
           // Fallback query if composite index is pending
           console.warn('Composite historical sales query fallback:', e);
           const rawQ = isAdmin
-            ? query(collection(db, 'sales'))
-            : query(collection(db, 'sales'), where('branchId', '==', branchId));
+            ? query(tenantCollection('sales'))
+            : query(tenantCollection('sales'), where('branchId', '==', branchId));
           const snap = await getDocs(rawQ);
           salesDocs = snap.docs;
         }
@@ -285,22 +285,22 @@ export default function Reports() {
           let expQ: Query;
           if (needsAllTime) {
             expQ = isAdmin
-              ? query(collection(db, 'expenses'), orderBy('createdAt', 'desc'))
-              : query(collection(db, 'expenses'), where('branchId', '==', branchId), orderBy('createdAt', 'desc'));
+              ? query(tenantCollection('expenses'), orderBy('createdAt', 'desc'))
+              : query(tenantCollection('expenses'), where('branchId', '==', branchId), orderBy('createdAt', 'desc'));
           } else {
             const startMs = new Date(dateRange!.start + 'T00:00:00').getTime();
             const endMs = new Date(dateRange!.end + 'T23:59:59.999').getTime();
             expQ = isAdmin
-              ? query(collection(db, 'expenses'), where('createdAt', '>=', startMs), where('createdAt', '<=', endMs))
-              : query(collection(db, 'expenses'), where('branchId', '==', branchId), where('createdAt', '>=', startMs), where('createdAt', '<=', endMs));
+              ? query(tenantCollection('expenses'), where('createdAt', '>=', startMs), where('createdAt', '<=', endMs))
+              : query(tenantCollection('expenses'), where('branchId', '==', branchId), where('createdAt', '>=', startMs), where('createdAt', '<=', endMs));
           }
           const snap = await getDocs(expQ);
           expenseDocs = snap.docs;
         } catch (e) {
           console.warn('Composite historical expenses query fallback:', e);
           const rawQ = isAdmin
-            ? query(collection(db, 'expenses'))
-            : query(collection(db, 'expenses'), where('branchId', '==', branchId));
+            ? query(tenantCollection('expenses'))
+            : query(tenantCollection('expenses'), where('branchId', '==', branchId));
           const snap = await getDocs(rawQ);
           expenseDocs = snap.docs;
         }

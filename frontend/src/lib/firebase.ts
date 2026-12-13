@@ -6,11 +6,16 @@ import {
   persistentMultipleTabManager,
   enableNetwork,
   disableNetwork,
-  CACHE_SIZE_UNLIMITED
+  collection,
+  doc,
+  CACHE_SIZE_UNLIMITED,
+  type CollectionReference,
+  type DocumentReference,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import { getMessaging, isSupported, type Messaging } from 'firebase/messaging';
 import { getAnalytics, isSupported as isAnalyticsSupported, logEvent, type Analytics } from 'firebase/analytics';
+import { tenantCollectionPath, tenantDocPath } from './tenantContext';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyDQx0Jq6BglTBel-IqXAA_lo8BWNMA3IjQ',
@@ -24,15 +29,10 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 
-// App Check is currently disabled to prevent auth/firebase-app-check-token-is-invalid
-// errors across login, user creation, and password/PIN resets.
-// If needed in the future, ensure the web app is properly registered in Firebase Console first.
-
 const auth = getAuth(app);
 const storage = getStorage(app);
 
 // Initialize Firestore with multi-tab persistent cache + auto-detect long polling
-// so mobile NATs/proxies/flaky connections never stall WebChannel writes.
 const db = initializeFirestore(app, {
   localCache: persistentLocalCache({
     cacheSizeBytes: CACHE_SIZE_UNLIMITED,
@@ -42,9 +42,21 @@ const db = initializeFirestore(app, {
 });
 
 /**
- * Nudges Firestore to immediately re-open its network transport (resetting exponential
- * backoff when the device regains connectivity or wakes from sleep).
+ * Returns a tenant-scoped Firestore CollectionReference when VITE_SAAS_ENABLED=true,
+ * or the root collection in legacy single-tenant mode.
  */
+function tenantCollection(collectionName: string, overrideTenantId?: string): CollectionReference {
+  return collection(db, tenantCollectionPath(collectionName, overrideTenantId));
+}
+
+/**
+ * Returns a tenant-scoped Firestore DocumentReference when VITE_SAAS_ENABLED=true,
+ * or the root document in legacy single-tenant mode.
+ */
+function tenantDoc(collectionName: string, docId: string, overrideTenantId?: string): DocumentReference {
+  return doc(db, tenantDocPath(collectionName, docId, overrideTenantId));
+}
+
 let lastReconnectAt = 0;
 async function nudgeFirestoreNetwork(forceCycle = false): Promise<void> {
   const now = Date.now();
@@ -60,11 +72,10 @@ async function nudgeFirestoreNetwork(forceCycle = false): Promise<void> {
   }
 }
 
-// Secondary app for user creation so admin doesn't get signed out
+// Secondary app for legacy single-tenant user creation
 const secondaryApp = initializeApp(firebaseConfig, 'SecondaryApp');
 const secondaryAuth = getAuth(secondaryApp);
 
-// Lazily and safely initialize Firebase Messaging (checks browser/PWA support)
 let messagingInstance: Messaging | null = null;
 async function getFirebaseMessaging(): Promise<Messaging | null> {
   if (typeof window === 'undefined') return null;
@@ -81,7 +92,6 @@ async function getFirebaseMessaging(): Promise<Messaging | null> {
   return null;
 }
 
-// Safely initialize Firebase Analytics (Google Analytics)
 let analyticsInstance: Analytics | null = null;
 async function getFirebaseAnalytics(): Promise<Analytics | null> {
   if (typeof window === 'undefined') return null;
@@ -98,14 +108,13 @@ async function getFirebaseAnalytics(): Promise<Analytics | null> {
   return null;
 }
 
-// Helper to log analytics events safely
 async function trackAnalyticsEvent(eventName: string, eventParams?: Record<string, any>) {
   try {
     const analytics = await getFirebaseAnalytics();
     if (analytics) {
       logEvent(analytics, eventName, eventParams);
     }
-  } catch (e) {
+  } catch {
     // Non-blocking fail-safe
   }
 }
@@ -118,9 +127,10 @@ export {
   firebaseConfig,
   secondaryApp,
   secondaryAuth,
+  tenantCollection,
+  tenantDoc,
   getFirebaseMessaging,
   getFirebaseAnalytics,
   trackAnalyticsEvent,
   nudgeFirestoreNetwork,
 };
-

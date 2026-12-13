@@ -5,6 +5,8 @@ import { useProductStore } from '../store/cartStore';
 import type { Product } from '../store/cartStore';
 import { useAuthStore } from '../store/authStore';
 import { useImageEmbedding } from '../hooks/useImageEmbedding';
+import { uploadTenantMedia } from '../services/mediaService';
+import MediaImage from './MediaImage';
 import { toast } from 'sonner';
 
 interface ShopMapModalProps {
@@ -63,9 +65,8 @@ export default function ShopMapModal({ isOpen, onClose, product, mode, inline = 
     const reader = new FileReader();
     reader.onloadend = () => {
       const originalDataUrl = reader.result as string;
-      // Compress before saving — Firestore has a 1 MB doc limit
       const img = new Image();
-      img.onload = () => {
+      img.onload = async () => {
         const MAX_WIDTH = 1200;
         const scale = img.width > MAX_WIDTH ? MAX_WIDTH / img.width : 1;
         const canvas = document.createElement('canvas');
@@ -74,12 +75,18 @@ export default function ShopMapModal({ isOpen, onClose, product, mode, inline = 
         const ctx = canvas.getContext('2d')!;
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const compressed = canvas.toDataURL('image/jpeg', 0.6);
-        
-        toast.promise(updateSettings({ shopMapImage: compressed }), {
-          loading: `Uploading map (${Math.round(compressed.length / 1024)} KB)...`,
-          success: 'Shop map uploaded successfully to the cloud!',
-          error: 'Failed to upload map. Please try again with a smaller photo.'
-        });
+
+        toast.promise(
+          (async () => {
+            const mediaRef = await uploadTenantMedia(compressed, 'maps', 'shop_map', 1200);
+            await updateSettings({ shopMapImage: mediaRef });
+          })(),
+          {
+            loading: `Uploading map (${Math.round(compressed.length / 1024)} KB)...`,
+            success: 'Shop map uploaded successfully to the cloud!',
+            error: 'Failed to upload map. Please try again with a smaller photo.',
+          },
+        );
       };
       img.src = originalDataUrl;
     };
@@ -96,8 +103,8 @@ export default function ShopMapModal({ isOpen, onClose, product, mode, inline = 
     reader.onloadend = () => {
       const originalDataUrl = reader.result as string;
       const img = new Image();
-      img.onload = () => {
-        const MAX_WIDTH = 1000; // smaller than map because we can have multiple
+      img.onload = async () => {
+        const MAX_WIDTH = 1000;
         const scale = img.width > MAX_WIDTH ? MAX_WIDTH / img.width : 1;
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(img.width * scale);
@@ -105,8 +112,9 @@ export default function ShopMapModal({ isOpen, onClose, product, mode, inline = 
         const ctx = canvas.getContext('2d')!;
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const compressed = canvas.toDataURL('image/jpeg', 0.72);
-        
-        setProductImages(prev => [...prev, compressed]);
+
+        const mediaRef = await uploadTenantMedia(compressed, 'products', `${product.id}_${Date.now()}`, 1000);
+        setProductImages(prev => [...prev, mediaRef]);
         toast.success(`Photo added! (${Math.round(compressed.length / 1024)} KB)`);
       };
       img.src = originalDataUrl;
@@ -238,13 +246,10 @@ export default function ShopMapModal({ isOpen, onClose, product, mode, inline = 
                   onClick={handleMapClick}
                   style={{ transform: `scale(${zoom})`, transformOrigin: 'top left', transition: 'transform 0.2s' }}
                 >
-                  <img
-                    ref={imageRef}
+                  <MediaImage
                     src={shopMapImage}
                     alt="Shop Map"
-                    className="select-none block"
-                    style={{ maxWidth: '100%', display: 'block' }}
-                    draggable={false}
+                    className="select-none block max-w-full"
                   />
 
                   {/* ── The Pin ── */}
@@ -337,7 +342,7 @@ export default function ShopMapModal({ isOpen, onClose, product, mode, inline = 
                 <div className="flex gap-3 overflow-x-auto md:flex-wrap pb-2 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
                   {productImages.map((img, idx) => (
                     <div key={idx} className="w-20 h-20 md:w-24 md:h-24 shrink-0 rounded-lg border shadow-sm overflow-hidden relative group">
-                      <img src={img} alt={`Product ${idx}`} className="w-full h-full object-cover" />
+                      <MediaImage src={img} alt={`Product ${idx}`} className="w-full h-full object-cover" />
                       <button
                         onClick={() => setProductImages(productImages.filter((_, i) => i !== idx))}
                         className="absolute top-1 right-1 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity"

@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useEmployeeStore } from '../store/dataStore';
 import { useSettingsStore } from '../store/settingsStore';
+import MediaImage from '../components/MediaImage';
 
 export default function EmployeeProfile() {
   const { id } = useParams<{ id: string }>();
@@ -92,7 +93,7 @@ export default function EmployeeProfile() {
         <div className="bg-gradient-to-r from-blue-700 to-indigo-800 text-white p-5 sm:p-7">
           <div className="flex flex-col sm:flex-row sm:items-center gap-5">
             {emp.photoUrl ? (
-              <img
+              <MediaImage
                 src={emp.photoUrl}
                 alt={emp.firstName}
                 className="w-24 h-24 rounded-2xl object-cover border-4 border-white/20 shadow-xl"
@@ -246,7 +247,7 @@ export default function EmployeeProfile() {
                 onClick={() => setZoomedIdImageUrl(emp.idCardUrl || null)}
                 className="cursor-pointer group relative w-full h-64 bg-muted rounded-xl border overflow-hidden flex items-center justify-center hover:opacity-95 transition"
               >
-                <img src={emp.idCardUrl} alt="ID Scan" className="w-full h-full object-contain" />
+                <MediaImage src={emp.idCardUrl} alt="ID Scan" className="w-full h-full object-contain" />
                 <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white text-xs font-semibold gap-1.5">
                   <ZoomIn size={18} /> Click to View Full Resolution
                 </div>
@@ -275,7 +276,7 @@ export default function EmployeeProfile() {
             >
               <X size={20} /> Close
             </button>
-            <img
+            <MediaImage
               src={zoomedIdImageUrl}
               alt="Full Resolution ID Document"
               className="max-w-full max-h-[85vh] object-contain rounded-xl border border-gray-700 shadow-2xl bg-black"

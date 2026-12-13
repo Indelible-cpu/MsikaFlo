@@ -1,15 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  collection,
-  onSnapshot,
-  doc,
-  updateDoc,
-  deleteDoc,
-  query,
-  orderBy,
-} from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { onSnapshot, updateDoc, deleteDoc, query, orderBy } from 'firebase/firestore';
+import { tenantCollection, tenantDoc } from '../lib/firebase';
 import { useSettingsStore } from '../store/settingsStore';
 import { useCartStore } from '../store/cartStore';
 import { useProductStore } from '../store/cartStore';
@@ -76,7 +68,7 @@ export default function OnlineOrders() {
   useEffect(() => {
     loadStationeryServices();
     setIsLoading(true);
-    const q = query(collection(db, 'onlineOrders'), orderBy('createdAt', 'desc'));
+    const q = query(tenantCollection('onlineOrders'), orderBy('createdAt', 'desc'));
     const unsub = onSnapshot(
       q,
       (snapshot) => {
@@ -130,7 +122,7 @@ export default function OnlineOrders() {
     nextStatus: 'CONFIRMED' | 'COMPLETED' | 'CANCELLED'
   ) => {
     try {
-      await updateDoc(doc(db, 'onlineOrders', orderId), {
+      await updateDoc(tenantDoc('onlineOrders', orderId), {
         status: nextStatus,
         updatedAt: Date.now(),
         updatedBy: user?.name || 'Staff',
@@ -238,7 +230,7 @@ export default function OnlineOrders() {
   const handleDeleteOrder = async (orderId: string) => {
     setIsDeleting(true);
     try {
-      await deleteDoc(doc(db, 'onlineOrders', orderId));
+      await deleteDoc(tenantDoc('onlineOrders', orderId));
       toast.success('Purchase record deleted');
       if (selectedOrder?.id === orderId) setSelectedOrder(null);
       setDeleteConfirmId(null);

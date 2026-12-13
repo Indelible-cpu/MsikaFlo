@@ -1,0 +1,393 @@
+import { createRemoteJWKSet, importPKCS8, jwtVerify, SignJWT } from 'jose';
+import type { Env, UserRole, VerifiedFirebaseUser } from './types';
+
+interface ServiceAccount {
+  client_email: string;
+  private_key: string;
+  project_id: string;
+}
+
+const firebaseKeys = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'),
+);
+
+let cachedToken: { token: string; exp: number; projectId: string } | null = null;
+
+export function parseServiceAccount(raw: string): ServiceAccount {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    const sanitized = raw.replace(/\\([^"\\/bfnrtu])/g, '$1');
+    parsed = JSON.parse(sanitized);
+  }
+  let pk = String(parsed.private_key || '');
+  if (pk.includes('\\n')) pk = pk.replace(/\\n/g, '\n');
+  parsed.private_key = pk;
+  return parsed;
+}
+
+export async function getAdminAccessToken(env: Env): Promise<{ accessToken: string; account: ServiceAccount }> {
+  const account = parseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT_JSON);
+  if (account.project_id !== env.FIREBASE_PROJECT_ID) {
+    throw new Error('Firebase service account project mismatch.');
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (cachedToken && cachedToken.projectId === env.FIREBASE_PROJECT_ID && cachedToken.exp - 120 > nowSec) {
+    return { accessToken: cachedToken.token, account };
+  }
+
+  const key = await importPKCS8(account.private_key, 'RS256');
+  const assertion = await new SignJWT({
+    scope: [
+      'https://www.googleapis.com/auth/datastore',
+      'https://www.googleapis.com/auth/identitytoolkit',
+      'https://www.googleapis.com/auth/firebase.messaging',
+    ].join(' '),
+  })
+    .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
+    .setIssuer(account.client_email)
+    .setSubject(account.client_email)
+    .setAudience('https://oauth2.googleapis.com/token')
+    .setIssuedAt()
+    .setExpirationTime('1h')
+    .sign(key);
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }),
+  });
+  if (!res.ok) throw new Error(`Google OAuth failed: ${await res.text()}`);
+  const body = (await res.json()) as { access_token?: string; expires_in?: number };
+  if (!body.access_token) throw new Error('Missing Google access token.');
+
+  cachedToken = {
+    token: body.access_token,
+    exp: nowSec + (body.expires_in || 3600),
+    projectId: env.FIREBASE_PROJECT_ID,
+  };
+  return { accessToken: body.access_token, account };
+}
+
+export async function verifyFirebaseIdToken(request: Request, env: Env): Promise<VerifiedFirebaseUser> {
+  const header = request.headers.get('Authorization') || '';
+  if (!header.startsWith('Bearer ')) throw new Error('Authentication required.');
+  const token = header.slice(7);
+  const { payload } = await jwtVerify(token, firebaseKeys, {
+    audience: env.FIREBASE_PROJECT_ID,
+    issuer: `https://securetoken.google.com/${env.FIREBASE_PROJECT_ID}`,
+  });
+
+  const uid = typeof payload.sub === 'string' ? payload.sub : '';
+  const email = typeof payload.email === 'string' ? payload.email.toLowerCase() : '';
+  if (!uid) throw new Error('Invalid Firebase user token.');
+
+  const allowlistedAdmins = (env.SUPER_ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+
+  const isSuperAdmin = payload.isSuperAdmin === true && allowlistedAdmins.includes(email);
+  const tenantId = typeof payload.tenantId === 'string' ? payload.tenantId : undefined;
+  const role = typeof payload.role === 'string' ? (payload.role as UserRole) : undefined;
+
+  return { uid, email, tenantId, role, isSuperAdmin };
+}
+
+export async function createFirebaseCustomToken(
+  env: Env,
+  uid: string,
+  claims: Record<string, unknown> = {},
+): Promise<string> {
+  const { account } = await getAdminAccessToken(env);
+  const key = await importPKCS8(account.private_key, 'RS256');
+  return new SignJWT({ uid, claims })
+    .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
+    .setIssuer(account.client_email)
+    .setSubject(account.client_email)
+    .setAudience('https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit')
+    .setIssuedAt()
+    .setExpirationTime('1h')
+    .sign(key);
+}
+
+// ─── Firestore REST Codec ─────────────────────────────────────────────────────
+export function encodeFsValue(val: unknown): Record<string, any> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { doubleValue: 0 };
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (val instanceof Date) return { timestampValue: val.toISOString() };
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.filter((v) => v !== undefined).map(encodeFsValue),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) fields[k] = encodeFsValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+export function encodeFsFields(obj: Record<string, unknown>): Record<string, any> {
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) fields[k] = encodeFsValue(v);
+  }
+  return fields;
+}
+
+export function decodeFsValue(v: any): any {
+  if (!v || typeof v !== 'object') return null;
+  if ('nullValue' in v) return null;
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('stringValue' in v) return String(v.stringValue);
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) {
+    return Array.isArray(v.arrayValue?.values) ? v.arrayValue.values.map(decodeFsValue) : [];
+  }
+  if ('mapValue' in v) {
+    return decodeFsDoc(v.mapValue?.fields || {});
+  }
+  return null;
+}
+
+export function decodeFsDoc(fields: Record<string, any> = {}): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, val] of Object.entries(fields)) {
+    out[k] = decodeFsValue(val);
+  }
+  return out;
+}
+
+function docBaseUrl(env: Env, docPath: string): string {
+  const cleanPath = docPath.replace(/^\/+/, '');
+  return `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${cleanPath}`;
+}
+
+export async function fsGetDoc<T = Record<string, any>>(env: Env, docPath: string): Promise<(T & { id: string }) | null> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const res = await fetch(docBaseUrl(env, docPath), {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Firestore read failed (${res.status}): ${await res.text()}`);
+  const doc = (await res.json()) as { name: string; fields?: Record<string, any> };
+  const id = doc.name.split('/').pop() || '';
+  return { id, ...(decodeFsDoc(doc.fields || {}) as T) };
+}
+
+export async function fsSetDoc(env: Env, docPath: string, data: Record<string, unknown>, merge = true): Promise<void> {
+  const { accessToken } = await getAdminAccessToken(env);
+  let url = docBaseUrl(env, docPath);
+  if (merge) {
+    const params = new URLSearchParams();
+    for (const k of Object.keys(data)) {
+      if (data[k] !== undefined) params.append('updateMask.fieldPaths', k);
+    }
+    const qs = params.toString();
+    if (qs) url += `?${qs}`;
+  }
+  const res = await fetch(url, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields: encodeFsFields(data) }),
+  });
+  if (!res.ok) throw new Error(`Firestore write failed (${res.status}): ${await res.text()}`);
+}
+
+export async function fsDeleteDoc(env: Env, docPath: string): Promise<void> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const res = await fetch(docBaseUrl(env, docPath), {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`Firestore delete failed (${res.status}): ${await res.text()}`);
+  }
+}
+
+export async function fsListCollection<T = Record<string, any>>(
+  env: Env,
+  collectionPath: string,
+  pageSize = 200,
+): Promise<Array<T & { id: string }>> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const cleanPath = collectionPath.replace(/^\/+/, '');
+  const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${cleanPath}?pageSize=${pageSize}`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`Firestore list failed (${res.status}): ${await res.text()}`);
+  const body = (await res.json()) as { documents?: Array<{ name: string; fields?: Record<string, any> }> };
+  return (body.documents || []).map((doc) => ({
+    id: doc.name.split('/').pop() || '',
+    ...(decodeFsDoc(doc.fields || {}) as T),
+  }));
+}
+
+export async function fsBatchWrite(
+  env: Env,
+  writes: Array<{ docPath: string; data: Record<string, unknown>; createOnly?: boolean }>,
+): Promise<void> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents:commit`;
+  const formattedWrites = writes.map((w) => ({
+    update: {
+      name: `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${w.docPath.replace(/^\/+/, '')}`,
+      fields: encodeFsFields(w.data),
+    },
+    ...(w.createOnly ? { currentDocument: { exists: false } } : {}),
+  }));
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ writes: formattedWrites }),
+  });
+  if (!res.ok) throw new Error(`Firestore batch commit failed (${res.status}): ${await res.text()}`);
+}
+
+// ─── Identity Toolkit Admin User Operations ───────────────────────────────────
+export async function adminCreateAuthUser(
+  env: Env,
+  input: { email: string; password: string; displayName: string },
+): Promise<string> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      email: input.email.trim().toLowerCase(),
+      password: input.password,
+      displayName: input.displayName,
+      emailVerified: false,
+    }),
+  });
+  const body = (await res.json()) as any;
+  if (!res.ok || !body.localId) {
+    const errMsg = body?.error?.message || 'Could not create user account.';
+    throw new Error(errMsg);
+  }
+  return body.localId as string;
+}
+
+export async function adminSetCustomClaims(
+  env: Env,
+  uid: string,
+  claims: Record<string, unknown>,
+): Promise<void> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:update`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      localId: uid,
+      customAttributes: JSON.stringify(claims),
+    }),
+  });
+  if (!res.ok) throw new Error(`Failed to set custom claims: ${await res.text()}`);
+}
+
+export async function adminUpdateUserPasswordAndState(
+  env: Env,
+  uid: string,
+  updates: { password?: string; disableUser?: boolean; revokeTokens?: boolean },
+): Promise<void> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:update`;
+  const payload: Record<string, unknown> = { localId: uid };
+  if (updates.password) payload.password = updates.password;
+  if (updates.disableUser !== undefined) payload.disableUser = updates.disableUser;
+  if (updates.revokeTokens) payload.validSince = String(Math.floor(Date.now() / 1000));
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Failed to update auth account: ${await res.text()}`);
+}
+
+export async function adminDeleteAuthUser(env: Env, uid: string): Promise<void> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:delete`;
+  await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ localId: uid }),
+  });
+}
+
+export async function sendFcmMessages(
+  env: Env,
+  tokens: string[],
+  notification: { title: string; body: string; url: string; data?: Record<string, string> },
+): Promise<number> {
+  if (!tokens.length) return 0;
+  const { accessToken } = await getAdminAccessToken(env);
+  const fcmUrl = `https://fcm.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/messages:send`;
+  const results = await Promise.allSettled(
+    tokens.map((token) =>
+      fetch(fcmUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: {
+            token,
+            notification: { title: notification.title, body: notification.body },
+            data: { url: notification.url, ...(notification.data || {}) },
+            webpush: {
+              fcm_options: { link: notification.url },
+              notification: {
+                title: notification.title,
+                body: notification.body,
+                icon: '/pwa-192x192.png',
+                badge: '/pwa-192x192.png',
+              },
+            },
+          },
+        }),
+      }),
+    ),
+  );
+  return results.filter((r) => r.status === 'fulfilled' && r.value.ok).length;
+}
