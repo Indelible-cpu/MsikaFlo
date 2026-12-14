@@ -150,26 +150,46 @@
   border-color: #222f43 !important;
 }
 
-/* Inputs & selects in dark mode */
-.dark input:not([type="checkbox"]):not([type="radio"]),
-.dark select,
-.dark textarea {
-  background-color: #1a2333 !important;
-  color: #f8fafc !important;
-  border-color: #2b3b54 !important;
+/* Inputs & selects in dark mode — keep crisp, high-contrast light fields (never black boxes) */
+.dark input:not([type="checkbox"]):not([type="radio"]):not(.bg-transparent),
+.dark select:not(.bg-transparent),
+.dark textarea:not(.bg-transparent) {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+  border-color: #94a3b8 !important;
+  color-scheme: light;
 }
 
-.dark input:disabled,
+.dark input:not([type="checkbox"]):not([type="radio"]):disabled,
 .dark select:disabled,
 .dark textarea:disabled {
-  background-color: #121824 !important;
-  color: #64748b !important;
-  border-color: #1e293b !important;
+  background-color: #e2e8f0 !important;
+  color: #475569 !important;
+  border-color: #cbd5e1 !important;
 }
 
-.dark input::placeholder,
-.dark textarea::placeholder {
+.dark input:not(.bg-transparent)::placeholder,
+.dark textarea:not(.bg-transparent)::placeholder {
   color: #64748b !important;
+}
+
+/* Explicit light cards (e.g. Login & Register) must stay crisp even when OS/app is in dark mode */
+.dark .force-light,
+.dark .force-light .bg-white {
+  background-color: #ffffff !important;
+  color-scheme: light;
+}
+
+.dark .force-light input.bg-transparent {
+  background-color: transparent !important;
+  color: #0f172a !important;
+}
+
+.force-light input:-webkit-autofill,
+.force-light input:-webkit-autofill:hover,
+.force-light input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #f0f6ff inset !important;
+  -webkit-text-fill-color: #0f172a !important;
 }
 
 /* Tables in dark mode */

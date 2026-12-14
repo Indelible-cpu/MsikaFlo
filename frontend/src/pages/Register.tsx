@@ -1,16 +1,27 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Loader2, ShieldCheck, Store } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Loader2, Moon, ShieldCheck, Store, Sun } from 'lucide-react';
 import { toast } from 'sonner';
 import { SAAS_API_URL } from '../lib/tenantContext';
 import { usePlatformLogo } from '../lib/platformBranding';
 import { useAuthStore } from '../store/authStore';
+import { useThemeStore } from '../store/themeStore';
 
 export default function Register() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { completeRegistrationLogin, refreshOfflineCachePassword } = useAuthStore();
   const platformLogoUrl = usePlatformLogo();
+  const { resolvedTheme, toggleTheme } = useThemeStore();
+
+  useEffect(() => {
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    const prevTheme = metaTheme?.getAttribute('content') || '#004bb4';
+    if (metaTheme) metaTheme.setAttribute('content', '#0f3ea3');
+    return () => {
+      if (metaTheme) metaTheme.setAttribute('content', prevTheme);
+    };
+  }, []);
 
   const initialPkg = (['basic', 'professional', 'enterprise'].includes(searchParams.get('package') || '')
     ? searchParams.get('package')
@@ -103,26 +114,42 @@ export default function Register() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-2xl bg-white text-slate-900 rounded-3xl shadow-2xl overflow-hidden border border-slate-200">
-        <div className="bg-gradient-to-r from-[#0f3ea3] to-[#1d64ec] text-white p-6 sm:p-8">
-          <Link to="/welcome" className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-100 hover:text-white mb-4">
-            <ArrowLeft size={14} /> Back to Overview
-          </Link>
+    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
+      {/* Full-bleed Edge-to-Edge Header */}
+      <header className="w-full bg-gradient-to-r from-[#0f3ea3] to-[#1d64ec] text-white px-4 sm:px-8 pt-[calc(env(safe-area-inset-top,0px)+1rem)] pb-6 shadow-md">
+        <div className="max-w-4xl mx-auto">
+          <div className="flex items-center justify-between gap-3 mb-4">
+            <Link to="/welcome" className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-100 hover:text-white transition">
+              <ArrowLeft size={14} /> Back to Overview
+            </Link>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
+              title={`Switch to ${resolvedTheme === 'dark' ? 'Light' : 'Dark'} mode`}
+              aria-label={`Switch to ${resolvedTheme === 'dark' ? 'Light' : 'Dark'} mode`}
+            >
+              {resolvedTheme === 'dark' ? <Sun size={16} className="text-amber-300" /> : <Moon size={16} />}
+            </button>
+          </div>
           <div className="flex items-center gap-3">
             <img
               src={platformLogoUrl || '/pwa-512x512.png'}
               alt="MsikaFlo"
-              className="w-11 h-11 rounded-2xl object-contain bg-white p-1 shadow-sm"
+              className="w-11 h-11 rounded-2xl object-contain bg-white p-1 shadow-sm shrink-0"
             />
-            <div>
-              <h1 className="text-xl sm:text-2xl font-black tracking-tight">Register Your Business</h1>
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-black tracking-tight truncate">Register Your Business</h1>
               <p className="text-xs sm:text-sm text-blue-100">Launch your isolated MsikaFlo workspace with a 14-day free trial.</p>
             </div>
           </div>
         </div>
+      </header>
 
-        <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-5">
+      {/* Edge-to-Edge Responsive Form Container */}
+      <main className="w-full flex-1 px-0 sm:px-6 sm:py-8">
+        <div className="force-light w-full max-w-4xl mx-auto bg-white text-slate-900 rounded-none sm:rounded-3xl sm:shadow-xl sm:border sm:border-slate-200 overflow-hidden">
+          <form onSubmit={handleSubmit} className="p-4 sm:p-8 space-y-5 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]">
           {error && (
             <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
               {error}
@@ -130,7 +157,7 @@ export default function Register() {
           )}
 
           {/* Plan & Cycle Selector */}
-          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <span className="text-xs font-black uppercase tracking-wider text-slate-500">Selected Trial Package</span>
               <div className="inline-flex rounded-lg bg-slate-200 p-0.5 text-[11px] font-bold">
@@ -151,7 +178,7 @@ export default function Register() {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {([
                 { id: 'basic', name: 'Basic', m: 'MK 10k', y: 'MK 100k' },
                 { id: 'professional', name: 'Professional', m: 'MK 20k', y: 'MK 200k' },
@@ -337,7 +364,8 @@ export default function Register() {
             </span>
           </div>
         </form>
-      </div>
+        </div>
+      </main>
     </div>
   );
 }

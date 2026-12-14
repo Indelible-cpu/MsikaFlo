@@ -211,7 +211,7 @@ export default function Login() {
 
         {/* Clean White Login Card */}
         <div 
-          className="w-full rounded-[24px] shadow-xl shadow-slate-950/40 p-5 sm:p-7 border border-white/50"
+          className="force-light w-full rounded-[24px] shadow-xl shadow-slate-950/40 p-5 sm:p-7 border border-white/50"
           style={{ backgroundColor: '#ffffff' }}
         >
           {error && (
