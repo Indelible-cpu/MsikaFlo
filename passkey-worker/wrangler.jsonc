@@ -15,7 +15,6 @@
     "RP_ID": "msikaflo.web.app",
     "RP_NAME": "MsikaFlo",
     "EXPECTED_ORIGIN": "https://msikaflo.web.app",
-    "FIREBASE_PROJECT_ID": "jefinvestment-e1fc1",
-    "DEFAULT_TENANT_ID": "jef-investment"
+    "FIREBASE_PROJECT_ID": "jefinvestment-e1fc1"
   }
 }

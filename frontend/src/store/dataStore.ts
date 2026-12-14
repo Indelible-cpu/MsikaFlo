@@ -20,7 +20,13 @@ import {
   type QuerySnapshot
 } from 'firebase/firestore';
 import { db, tenantCollection, tenantDoc } from '../lib/firebase';
-import { IS_SAAS_ENABLED, getActiveTenantId, tenantDocPath, tenantStorageKey } from '../lib/tenantContext';
+import {
+  IS_SAAS_ENABLED,
+  getActiveTenantId,
+  registerTenantResetHandler,
+  tenantDocPath,
+  tenantStorageKey,
+} from '../lib/tenantContext';
 import { getLimit, isWithinLimit } from '../lib/entitlements';
 import { registerListener, useAuthStore } from './authStore';
 import { 
@@ -83,9 +89,11 @@ export const useExpenseStore = create<ExpenseState>()(
     expenses: [],
     isLoading: false,
     loadExpenses: async () => {
+      const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+      if (!tenantKey) return;
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
-      const subKey = `${getActiveTenantId() || 'legacy'}:${user?.role || ''}:${branchId}`;
+      const subKey = `${tenantKey}:${user?.role || ''}:${branchId}`;
       if (currentExpensesUnsub && currentExpensesKey === subKey) return;
       if (currentExpensesUnsub) {
         try { currentExpensesUnsub(); } catch {}
@@ -331,6 +339,8 @@ const CACHED_SALES_STORAGE_KEY = 'msikaflo_cached_sales';
 
 const getInitialSales = (): SaleRecord[] => {
   try {
+    const tid = getActiveTenantId();
+    if (IS_SAAS_ENABLED && !tid) return [];
     const raw = localStorage.getItem(tenantStorageKey(CACHED_SALES_STORAGE_KEY));
     const cachedList: SaleRecord[] = raw ? JSON.parse(raw) : [];
     const backups = getOfflineSalesBackup();
@@ -347,10 +357,14 @@ const getInitialSales = (): SaleRecord[] => {
 
 let salesCacheTimer: ReturnType<typeof setTimeout> | null = null;
 const saveSalesToCache = (sales: SaleRecord[], immediate = false) => {
+  const tid = getActiveTenantId();
+  if (IS_SAAS_ENABLED && !tid) return;
+  const cacheKey = tenantStorageKey(CACHED_SALES_STORAGE_KEY);
   const snapshotSlice = sales.slice(0, 150);
   const write = () => {
+    if (IS_SAAS_ENABLED && getActiveTenantId() !== tid) return;
     try {
-      localStorage.setItem(tenantStorageKey(CACHED_SALES_STORAGE_KEY), JSON.stringify(snapshotSlice));
+      localStorage.setItem(cacheKey, JSON.stringify(snapshotSlice));
     } catch {
       // Non-blocking quota safe
     }
@@ -550,7 +564,8 @@ export const useSaleStore = create<SaleState>()(
         salesRetryTimer = null;
       }
       // Clean up any existing sales listener to prevent duplicate subscriptions
-      const tenantKey = getActiveTenantId() || 'legacy';
+      const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+      if (!tenantKey) return;
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
       const nextSalesKey = `${tenantKey}:${user?.role || ''}:${branchId}`;
@@ -1053,9 +1068,11 @@ export const useCreditStore = create<CreditState>()(
     credits: [],
     isLoading: false,
     loadCredits: async () => {
+      const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+      if (!tenantKey) return;
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
-      const subKey = `${getActiveTenantId() || 'legacy'}:${user?.role || ''}:${branchId}`;
+      const subKey = `${tenantKey}:${user?.role || ''}:${branchId}`;
       if (currentCreditsUnsub && currentCreditsKey === subKey) return;
       if (currentCreditsUnsub) {
         try { currentCreditsUnsub(); } catch {}
@@ -1343,9 +1360,11 @@ export const useEmployeeStore = create<EmployeeState>()(
     employees: [],
     isLoading: false,
     loadEmployees: async () => {
+      const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+      if (!tenantKey) return;
       const user = useAuthStore.getState().user;
       const branchId = user?.branchId || 'main';
-      const subKey = `${getActiveTenantId() || 'legacy'}:${user?.role || ''}:${branchId}`;
+      const subKey = `${tenantKey}:${user?.role || ''}:${branchId}`;
       if (currentEmployeesUnsub && currentEmployeesKey === subKey) return;
       if (currentEmployeesUnsub) {
         try { currentEmployeesUnsub(); } catch {}
@@ -1973,3 +1992,42 @@ export const useEmployeeStore = create<EmployeeState>()(
     },
   })
 );
+
+registerTenantResetHandler((nextTenantId) => {
+  if (salesRetryTimer) {
+    clearTimeout(salesRetryTimer);
+    salesRetryTimer = null;
+  }
+  if (salesCacheTimer) {
+    clearTimeout(salesCacheTimer);
+    salesCacheTimer = null;
+  }
+  [
+    currentExpensesUnsub,
+    currentSalesUnsub,
+    currentCreditsUnsub,
+    currentEmployeesUnsub,
+  ].forEach((unsub) => {
+    if (unsub) {
+      try { unsub(); } catch {}
+    }
+  });
+  currentExpensesUnsub = null;
+  currentExpensesKey = null;
+  currentSalesUnsub = null;
+  currentSalesKey = null;
+  currentCreditsUnsub = null;
+  currentCreditsKey = null;
+  currentEmployeesUnsub = null;
+  currentEmployeesKey = null;
+
+  useExpenseStore.setState({ expenses: [], isLoading: false });
+  useCreditStore.setState({ credits: [], isLoading: false });
+  useEmployeeStore.setState({ employees: [], isLoading: false });
+  useSaleStore.setState({
+    sales: nextTenantId ? getInitialSales() : [],
+    isLoading: false,
+    lastServerSyncAt: null,
+    isFromCache: false,
+  });
+});

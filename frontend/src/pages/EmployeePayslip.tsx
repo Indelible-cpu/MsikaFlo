@@ -81,7 +81,7 @@ export default function EmployeePayslip() {
   }
 
   const cur = settings.currency || 'MWK';
-  const companyName = settings.companyName || 'JEF INVESTMENT';
+  const companyName = settings.companyName || 'My Business';
 
   // Format pay period: accurately identifies if salary paid early in month M is for month M-1
   const formatPayPeriod = (dateStr: string, notesStr?: string, salaryMonthStr?: string) => {

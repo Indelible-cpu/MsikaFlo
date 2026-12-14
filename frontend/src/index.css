@@ -179,6 +179,10 @@
   color-scheme: light;
 }
 
+.dark .force-light main {
+  background-color: transparent !important;
+}
+
 .dark .force-light input.bg-transparent {
   background-color: transparent !important;
   color: #0f172a !important;

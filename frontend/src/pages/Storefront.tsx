@@ -28,7 +28,7 @@ import { useStationeryStore } from '../store/stationeryStore';
 import type { Product } from '../store/cartStore';
 import { toast } from 'sonner';
 import { dispatchSalePushNotification } from '../utils/pushNotifications';
-import { DEFAULT_STORE_SLUG, IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext } from '../lib/tenantContext';
 import MediaImage from '../components/MediaImage';
 import {
   trackStorefrontVisit,
@@ -36,16 +36,39 @@ import {
   trackPurchaseInitiated,
 } from '../services/storefrontAnalytics';
 
+const DEFAULT_STOREFRONT_SETTINGS = {
+  companyName: 'MsikaFlo Market',
+  companyLogo: '',
+  address: 'Malawi',
+  phone: '',
+  currency: 'MWK',
+  taxRate: 0,
+  taxName: 'VAT',
+  workTimeStart: '07:30',
+  workTimeEnd: '17:30',
+  storefrontEnabled: true,
+  storefrontWhatsApp: '',
+  storefrontBanner: '',
+  storefrontDeliveryFee: 2500,
+  storefrontMinOrder: 0,
+  storefrontAbout: '',
+  stationeryServicesEnabled: true,
+};
+
 export default function Storefront() {
   const { slug: routeSlug } = useParams<{ slug?: string }>();
-  const activeSlug = (routeSlug || (!IS_SAAS_ENABLED ? '' : (getTenantContext()?.slug || DEFAULT_STORE_SLUG))).trim().toLowerCase();
-  const isSaaSSlugMode = IS_SAAS_ENABLED && !!activeSlug;
+  const activeSlug = (routeSlug || (!IS_SAAS_ENABLED ? '' : (getTenantContext()?.slug || ''))).trim().toLowerCase();
+  const isSaaSSlugMode = IS_SAAS_ENABLED;
   const storeSettings = useSettingsStore();
   const [remoteSettings, setRemoteSettings] = useState<Partial<typeof storeSettings> | null>(null);
   const [remoteServices, setRemoteServices] = useState<Array<{ id: string; serviceName: string; sellingPrice: number; unit: string }>>([]);
   const settings = useMemo(
-    () => (remoteSettings ? { ...storeSettings, ...remoteSettings } : storeSettings),
-    [storeSettings, remoteSettings],
+    () => (
+      isSaaSSlugMode
+        ? { ...DEFAULT_STOREFRONT_SETTINGS, ...(remoteSettings || {}) }
+        : (remoteSettings ? { ...storeSettings, ...remoteSettings } : storeSettings)
+    ),
+    [isSaaSSlugMode, storeSettings, remoteSettings],
   );
   const {
     items: cartItems,
@@ -98,6 +121,9 @@ export default function Storefront() {
   // Fetch products: via public Worker API in SaaS mode, or direct Firestore in legacy single-tenant mode
   useEffect(() => {
     if (IS_SAAS_ENABLED) {
+      setRemoteSettings(null);
+      setRemoteServices([]);
+      setProducts([]);
       if (!activeSlug) {
         setIsLoading(false);
         setCatalogError('No storefront link specified. Ask your merchant for their /s/store-name link.');
@@ -448,7 +474,7 @@ export default function Storefront() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16 sm:h-20 gap-4">
             {/* Logo / Brand Name */}
-            <Link to={routeSlug ? `/s/${routeSlug}` : '/store'} className="flex items-center gap-3 group">
+            <Link to={activeSlug ? `/s/${activeSlug}` : '/store'} className="flex items-center gap-3 group">
               {settings.companyLogo ? (
                 <MediaImage
                   src={settings.companyLogo}

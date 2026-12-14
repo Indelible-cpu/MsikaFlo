@@ -1,8 +1,14 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage } from 'zustand/middleware';
 import { setDoc, onSnapshot } from 'firebase/firestore';
 import { tenantDoc } from '../lib/firebase';
-import { IS_SAAS_ENABLED, getActiveTenantId, tenantStorageKey } from '../lib/tenantContext';
+import {
+  IS_SAAS_ENABLED,
+  createTenantStorage,
+  getActiveTenantId,
+  getTenantContext,
+  registerTenantResetHandler,
+} from '../lib/tenantContext';
 import { registerListener } from './authStore';
 
 export interface CompanySettings {
@@ -43,47 +49,53 @@ export interface CompanySettings {
   loadSettings: () => Promise<void>;
 }
 
+const getDefaultSettingsValues = (businessName?: string) => ({
+  companyName: IS_SAAS_ENABLED ? (businessName || getTenantContext()?.businessName || 'My Business') : 'MsikaFlo Limited',
+  companyLogo: '',
+  address: IS_SAAS_ENABLED ? 'Malawi' : 'P.O. Box 123, Blantyre, Malawi',
+  phone: IS_SAAS_ENABLED ? '' : '+265 999 123 456',
+  email: IS_SAAS_ENABLED ? '' : 'info@jefinvestment.com',
+  taxNumber: IS_SAAS_ENABLED ? '' : 'TPIN-100234567',
+  taxRate: IS_SAAS_ENABLED ? 0 : 16.5,
+  taxName: 'VAT',
+  taxType: 'EXCLUSIVE' as const,
+  currency: 'MWK',
+  airtelNumber: IS_SAAS_ENABLED ? '' : '+265 991 234 567',
+  mpambaNumber: IS_SAAS_ENABLED ? '' : '+265 881 234 567',
+  nbsDetails: IS_SAAS_ENABLED ? '' : 'NBS Bank - 1450001234567 - Blantyre Branch',
+  nbmDetails: IS_SAAS_ENABLED ? '' : 'National Bank - 1005678901 - Custom Branch',
+  quickActions: ['new-sale', 'add-item', 'print-service', 'tech-service'],
+  autoLockEnabled: false,
+  workTimeStart: '07:30',
+  workTimeEnd: '17:30',
+  idleLockMinutes: 10,
+  lastDataClearDate: undefined,
+  shopMapImage: '',
+  storefrontEnabled: true,
+  storefrontWhatsApp: IS_SAAS_ENABLED ? '' : '+265 999 123 456',
+  storefrontBanner: IS_SAAS_ENABLED
+    ? 'Welcome to our Online Store! Order directly on WhatsApp.'
+    : '🛍️ Welcome to Jef Investment Online! Buy directly on WhatsApp for fast pickup or delivery.',
+  storefrontDeliveryFee: 2500,
+  storefrontMinOrder: 0,
+  storefrontAbout: IS_SAAS_ENABLED
+    ? 'Browse our latest products and prices, then order directly on WhatsApp.'
+    : 'Your trusted partner for Stationery, Office Supplies, Printing, Electronics & Tech Services in Malawi.',
+  dailySavingsEnabled: true,
+  dailySavingsPercentage: 10,
+  dailySavingsPurpose: 'Business Reserve & Emergency Fund',
+  servingReminderMinutes: 10,
+  stationeryServicesEnabled: true,
+  mraTaxEnabled: false,
+});
+
 let currentSettingsUnsub: (() => void) | null = null;
 let currentSettingsTenant: string | null = null;
 
 export const useSettingsStore = create<CompanySettings>()(
   persist(
     (set) => ({
-      companyName: IS_SAAS_ENABLED ? 'My Business' : 'MsikaFlo Limited',
-      companyLogo: '',
-      address: IS_SAAS_ENABLED ? 'Malawi' : 'P.O. Box 123, Blantyre, Malawi',
-      phone: IS_SAAS_ENABLED ? '' : '+265 999 123 456',
-      email: IS_SAAS_ENABLED ? '' : 'info@jefinvestment.com',
-      taxNumber: IS_SAAS_ENABLED ? '' : 'TPIN-100234567',
-      taxRate: IS_SAAS_ENABLED ? 0 : 16.5,
-      taxName: 'VAT',
-      taxType: 'EXCLUSIVE',
-      currency: 'MWK',
-      airtelNumber: IS_SAAS_ENABLED ? '' : '+265 991 234 567',
-      mpambaNumber: IS_SAAS_ENABLED ? '' : '+265 881 234 567',
-      nbsDetails: IS_SAAS_ENABLED ? '' : 'NBS Bank - 1450001234567 - Blantyre Branch',
-      nbmDetails: IS_SAAS_ENABLED ? '' : 'National Bank - 1005678901 - Custom Branch',
-      quickActions: ['new-sale', 'add-item', 'print-service', 'tech-service'],
-      autoLockEnabled: false,
-      workTimeStart: '07:30',
-      workTimeEnd: '17:30',
-      idleLockMinutes: 10,
-      storefrontEnabled: true,
-      storefrontWhatsApp: IS_SAAS_ENABLED ? '' : '+265 999 123 456',
-      storefrontBanner: IS_SAAS_ENABLED
-        ? 'Welcome to our Online Store! Order directly on WhatsApp.'
-        : '🛍️ Welcome to Jef Investment Online! Buy directly on WhatsApp for fast pickup or delivery.',
-      storefrontDeliveryFee: 2500,
-      storefrontMinOrder: 0,
-      storefrontAbout: IS_SAAS_ENABLED
-        ? 'Browse our latest products and prices, then order directly on WhatsApp.'
-        : 'Your trusted partner for Stationery, Office Supplies, Printing, Electronics & Tech Services in Malawi.',
-      dailySavingsEnabled: true,
-      dailySavingsPercentage: 10,
-      dailySavingsPurpose: 'Business Reserve & Emergency Fund',
-      servingReminderMinutes: 10,
-      stationeryServicesEnabled: true,
-      mraTaxEnabled: false,
+      ...getDefaultSettingsValues(),
       updateSettings: async (newSettings) => {
         set((state) => ({ ...state, ...newSettings }));
         try {
@@ -95,7 +107,8 @@ export const useSettingsStore = create<CompanySettings>()(
         }
       },
       loadSettings: async () => {
-        const tenantKey = getActiveTenantId() || 'legacy';
+        const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+        if (!tenantKey) return;
         if (currentSettingsUnsub && currentSettingsTenant === tenantKey) return;
         if (currentSettingsUnsub) {
           try { currentSettingsUnsub(); } catch {}
@@ -121,7 +134,20 @@ export const useSettingsStore = create<CompanySettings>()(
       },
     }),
     {
-      name: tenantStorageKey('msikaflo-settings-cache'),
+      name: 'msikaflo-settings-cache',
+      storage: createJSONStorage(() => createTenantStorage()),
     },
   ),
 );
+
+registerTenantResetHandler((nextTenantId) => {
+  if (currentSettingsUnsub) {
+    try { currentSettingsUnsub(); } catch {}
+    currentSettingsUnsub = null;
+    currentSettingsTenant = null;
+  }
+  useSettingsStore.setState(getDefaultSettingsValues());
+  if (nextTenantId) {
+    void useSettingsStore.persist.rehydrate();
+  }
+});

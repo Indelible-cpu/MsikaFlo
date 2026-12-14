@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { query, orderBy, onSnapshot, addDoc, limit, where, getDocs, writeBatch } from 'firebase/firestore';
 import { db, tenantCollection } from '../lib/firebase';
+import { IS_SAAS_ENABLED, getActiveTenantId, registerTenantResetHandler } from '../lib/tenantContext';
 import { useAuthStore, registerListener } from './authStore';
 
 export interface AuditLog {
@@ -18,11 +19,22 @@ interface AuditState {
   clearOldLogs: (cutoffTimestamp: number) => Promise<void>;
 }
 
+let currentAuditUnsub: (() => void) | null = null;
+let currentAuditTenant: string | null = null;
+
 export const useAuditStore = create<AuditState>()((set) => ({
   logs: [],
   loadLogs: () => {
+    const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+    if (!tenantKey) return;
+    if (currentAuditUnsub && currentAuditTenant === tenantKey) return;
+    if (currentAuditUnsub) {
+      try { currentAuditUnsub(); } catch {}
+      currentAuditUnsub = null;
+    }
+    currentAuditTenant = tenantKey;
     const q = query(tenantCollection('auditLogs'), orderBy('timestamp', 'desc'), limit(100));
-    const unsub = onSnapshot(q, (snapshot) => {
+    const rawUnsub = onSnapshot(q, (snapshot) => {
       const mapped = snapshot.docs.map((doc) => {
         const data = doc.data();
         return {
@@ -37,9 +49,18 @@ export const useAuditStore = create<AuditState>()((set) => ({
     }, (err) => {
       console.warn('Failed to load audit logs', err);
     });
-    registerListener(unsub);
+    const wrappedUnsub = () => {
+      if (currentAuditUnsub === wrappedUnsub) {
+        currentAuditUnsub = null;
+        currentAuditTenant = null;
+      }
+      rawUnsub();
+    };
+    currentAuditUnsub = wrappedUnsub;
+    registerListener(wrappedUnsub);
   },
   addLog: async (action: string, details: string) => {
+    if (IS_SAAS_ENABLED && !getActiveTenantId()) return;
     const user = useAuthStore.getState().user?.name || 'System';
     try {
       addDoc(tenantCollection('auditLogs'), {
@@ -70,3 +91,12 @@ export const useAuditStore = create<AuditState>()((set) => ({
     }
   },
 }));
+
+registerTenantResetHandler(() => {
+  if (currentAuditUnsub) {
+    try { currentAuditUnsub(); } catch {}
+    currentAuditUnsub = null;
+    currentAuditTenant = null;
+  }
+  useAuditStore.setState({ logs: [] });
+});

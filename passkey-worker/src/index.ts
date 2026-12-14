@@ -13,7 +13,6 @@ interface Env {
   EXPECTED_ORIGIN: string;
   FIREBASE_PROJECT_ID: string;
   FIREBASE_SERVICE_ACCOUNT_JSON: string;
-  DEFAULT_TENANT_ID?: string;
 }
 type Json = Record<string, unknown>;
 
@@ -150,7 +149,8 @@ async function verifyFirebaseIdToken(request: Request, env: Env) {
   }
   const tenantId = typeof payload.tenantId === 'string' && payload.tenantId ? payload.tenantId : null;
   const role = typeof payload.role === 'string' && payload.role ? payload.role : null;
-  return { uid: payload.sub, email: payload.email, tenantId, role };
+  const isSuperAdmin = payload.isSuperAdmin === true;
+  return { uid: payload.sub, email: payload.email, tenantId, role, isSuperAdmin };
 }
 
 function parseServiceAccount(raw: string): { client_email: string; private_key: string; project_id: string } {
@@ -313,13 +313,18 @@ export default {
 
       if (url.pathname === '/v1/register/options' && request.method === 'POST') {
         const identity = await verifyFirebaseIdToken(request, env);
+        if (!identity.tenantId && !identity.isSuperAdmin) {
+          return response(request, env, { error: 'Your account is not bound to a business workspace.' }, 403);
+        }
         if (!checkRateLimit(`uid:reg_opt:${identity.uid}`, 10, 60)) {
           return response(request, env, { error: 'Too many registration requests. Please wait a minute.' }, 429);
         }
-        const user = await readFirebaseUser(env, identity.uid, identity.tenantId);
-        if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
-        if (!(await isTenantActiveForAuth(env, identity.tenantId))) {
-          return response(request, env, { error: 'Your business subscription is suspended.' }, 403);
+        if (identity.tenantId) {
+          const user = await readFirebaseUser(env, identity.uid, identity.tenantId);
+          if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
+          if (!(await isTenantActiveForAuth(env, identity.tenantId))) {
+            return response(request, env, { error: 'Your business subscription is suspended.' }, 403);
+          }
         }
         const existing = await getUserPasskeys(env, identity.uid);
         const options = await generateRegistrationOptions({
@@ -345,11 +350,17 @@ export default {
 
       if (url.pathname === '/v1/register/verify' && request.method === 'POST') {
         const identity = await verifyFirebaseIdToken(request, env);
+        const boundTenantId = identity.tenantId || (identity.isSuperAdmin ? '__superadmin__' : null);
+        if (!boundTenantId) {
+          return response(request, env, { error: 'Your account is not bound to a business workspace.' }, 403);
+        }
         if (!checkRateLimit(`uid:reg_ver:${identity.uid}`, 10, 60)) {
           return response(request, env, { error: 'Too many registration verification attempts. Please wait a minute.' }, 429);
         }
-        const user = await readFirebaseUser(env, identity.uid, identity.tenantId);
-        if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
+        if (identity.tenantId) {
+          const user = await readFirebaseUser(env, identity.uid, identity.tenantId);
+          if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
+        }
         const input = await body(request);
         const challengeId = String(input.challengeId || '');
         const pending = await takeChallenge(env, challengeId, 'registration', identity.uid);
@@ -371,7 +382,7 @@ export default {
           (credential_id, user_id, tenant_id, user_email, webauthn_user_id, public_key, counter, transports, device_type, backed_up, device_name, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
-          credential.id, identity.uid, identity.tenantId, identity.email.trim().toLowerCase(), pending.webauthn_user_id,
+          credential.id, identity.uid, boundTenantId, identity.email.trim().toLowerCase(), pending.webauthn_user_id,
           credential.publicKey, credential.counter, JSON.stringify(transports),
           info.credentialDeviceType, info.credentialBackedUp ? 1 : 0, deviceName, now(),
         ).run();
@@ -432,15 +443,26 @@ export default {
           },
         });
         if (!verification.verified) return response(request, env, { error: 'Passkey verification failed.' }, 401);
-        const rowTenantId = (typeof row.tenant_id === 'string' && row.tenant_id ? row.tenant_id : env.DEFAULT_TENANT_ID) || null;
-        const user = await readFirebaseUser(env, row.user_id, rowTenantId);
-        if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
-        if (!(await isTenantActiveForAuth(env, rowTenantId))) {
-          return response(request, env, { error: 'Your business subscription is suspended. Please renew to continue.' }, 403);
+        const rowTenantId = typeof row.tenant_id === 'string' ? row.tenant_id.trim() : '';
+        if (!rowTenantId) {
+          return response(
+            request,
+            env,
+            { error: 'Passkey workspace binding is missing. Please sign in with email and password and re-register this passkey.' },
+            403,
+          );
         }
-        const customClaims = rowTenantId
-          ? { tenantId: rowTenantId, role: user.role || 'CASHIER', isSuperAdmin: false }
-          : undefined;
+        let customClaims: Record<string, unknown>;
+        if (rowTenantId === '__superadmin__') {
+          customClaims = { role: 'ADMIN', isSuperAdmin: true };
+        } else {
+          const user = await readFirebaseUser(env, row.user_id, rowTenantId);
+          if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
+          if (!(await isTenantActiveForAuth(env, rowTenantId))) {
+            return response(request, env, { error: 'Your business subscription is suspended. Please renew to continue.' }, 403);
+          }
+          customClaims = { tenantId: rowTenantId, role: user.role || 'CASHIER', isSuperAdmin: false };
+        }
         const customToken = await createFirebaseCustomToken(env, row.user_id, customClaims);
         await env.PASSKEYS_DB.prepare(
           'UPDATE passkeys SET counter = ?, last_used_at = ? WHERE credential_id = ?',

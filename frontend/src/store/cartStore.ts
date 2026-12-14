@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { persist, createJSONStorage, type StateStorage } from 'zustand/middleware';
+import { persist, createJSONStorage } from 'zustand/middleware';
 import {
   collection,
   doc,
@@ -11,46 +11,18 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { db, tenantCollection, tenantDoc } from '../lib/firebase';
-import { getActiveTenantId, tenantDocPath, tenantStorageKey } from '../lib/tenantContext';
+import {
+  IS_SAAS_ENABLED,
+  createTenantStorage,
+  getActiveTenantId,
+  registerTenantResetHandler,
+  tenantDocPath,
+} from '../lib/tenantContext';
 import { getLimit, isWithinLimit } from '../lib/entitlements';
 import { registerListener } from './authStore';
 
-let productPersistTimer: ReturnType<typeof setTimeout> | null = null;
-const idleProductStorage: StateStorage = {
-  getItem: (name) => {
-    try {
-      return localStorage.getItem(tenantStorageKey(name));
-    } catch {
-      return null;
-    }
-  },
-  setItem: (name, value) => {
-    if (productPersistTimer) clearTimeout(productPersistTimer);
-    const key = tenantStorageKey(name);
-    const write = () => {
-      try {
-        localStorage.setItem(key, value);
-      } catch {
-        // Non-blocking quota safe
-      }
-    };
-    productPersistTimer = setTimeout(() => {
-      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        (window as any).requestIdleCallback(write, { timeout: 1000 });
-      } else {
-        write();
-      }
-    }, 200);
-  },
-  removeItem: (name) => {
-    if (productPersistTimer) clearTimeout(productPersistTimer);
-    try {
-      localStorage.removeItem(tenantStorageKey(name));
-    } catch {
-      // Ignore
-    }
-  },
-};
+const idleProductStorage = createTenantStorage({ debouncedMs: 200 });
+const cartStorage = createTenantStorage();
 
 let currentProductsUnsub: (() => void) | null = null;
 let currentProductsTenant: string | null = null;
@@ -95,7 +67,8 @@ export const useProductStore = create<ProductState>()(
       isLoading: false,
 
       loadProducts: async () => {
-        const tenantKey = getActiveTenantId() || 'legacy';
+        const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+        if (!tenantKey) return;
         if (currentProductsUnsub && currentProductsTenant === tenantKey) return;
         if (currentProductsUnsub) {
           try { currentProductsUnsub(); } catch {}
@@ -383,7 +356,9 @@ export const useCartStore = create<CartState>()(
 
       loadHeldCarts: (userId: string) => {
         if (!userId) return;
-        const subKey = `${getActiveTenantId() || 'legacy'}:${userId}`;
+        const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+        if (!tenantKey) return;
+        const subKey = `${tenantKey}:${userId}`;
         if (currentHeldCartsUnsub && currentHeldCartsKey === subKey) return;
         if (currentHeldCartsUnsub) {
           try { currentHeldCartsUnsub(); } catch {}
@@ -413,8 +388,28 @@ export const useCartStore = create<CartState>()(
       },
     }),
     {
-      name: tenantStorageKey('jef-cart-storage'),
+      name: 'jef-cart-storage',
+      storage: createJSONStorage(() => cartStorage),
       partialize: (state) => ({ items: state.items, globalDiscount: state.globalDiscount }),
     },
   ),
 );
+
+registerTenantResetHandler((nextTenantId) => {
+  if (currentProductsUnsub) {
+    try { currentProductsUnsub(); } catch {}
+    currentProductsUnsub = null;
+    currentProductsTenant = null;
+  }
+  if (currentHeldCartsUnsub) {
+    try { currentHeldCartsUnsub(); } catch {}
+    currentHeldCartsUnsub = null;
+    currentHeldCartsKey = null;
+  }
+  useProductStore.setState({ products: [], isLoading: false });
+  useCartStore.setState({ items: [], globalDiscount: 0, heldCarts: [] });
+  if (nextTenantId) {
+    void useProductStore.persist.rehydrate();
+    void useCartStore.persist.rehydrate();
+  }
+});

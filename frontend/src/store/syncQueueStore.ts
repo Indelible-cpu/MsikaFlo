@@ -7,11 +7,22 @@ import {
   arrayUnion,
 } from 'firebase/firestore';
 import { auth, firebaseConfig, nudgeFirestoreNetwork, tenantDoc } from '../lib/firebase';
-import { tenantDocPath, tenantStorageKey } from '../lib/tenantContext';
+import {
+  IS_SAAS_ENABLED,
+  getActiveTenantId,
+  registerTenantResetHandler,
+  tenantDocPath,
+  tenantStorageKey,
+} from '../lib/tenantContext';
 import { toast } from 'sonner';
 
 const OFFLINE_SALES_STORAGE_KEY = 'msikaflo_offline_sales_backup';
 const OFFLINE_OPS_STORAGE_KEY = 'msikaflo_offline_ops_queue';
+
+function getScopedQueueKey(baseKey: string): string | null {
+  if (IS_SAAS_ENABLED && !getActiveTenantId()) return null;
+  return tenantStorageKey(baseKey);
+}
 
 export interface EmergencySaleBackup {
   id: string;
@@ -57,7 +68,9 @@ export type OfflineOp =
 
 export const getOfflineSalesBackup = (): EmergencySaleBackup[] => {
   try {
-    const data = localStorage.getItem(tenantStorageKey(OFFLINE_SALES_STORAGE_KEY));
+    const key = getScopedQueueKey(OFFLINE_SALES_STORAGE_KEY);
+    if (!key) return [];
+    const data = localStorage.getItem(key);
     const parsed = data ? JSON.parse(data) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch (e) {
@@ -68,9 +81,11 @@ export const getOfflineSalesBackup = (): EmergencySaleBackup[] => {
 
 export const saveSaleToOfflineBackup = (saleId: string, saleData: any) => {
   try {
+    const key = getScopedQueueKey(OFFLINE_SALES_STORAGE_KEY);
+    if (!key) return;
     const list = getOfflineSalesBackup().filter((s) => s.id !== saleId);
     list.push({ ...saleData, id: saleId, backupAt: Date.now() });
-    localStorage.setItem(tenantStorageKey(OFFLINE_SALES_STORAGE_KEY), JSON.stringify(list));
+    localStorage.setItem(key, JSON.stringify(list));
     useSyncQueueStore.getState().recalculatePending();
   } catch (e) {
     console.error('Failed to save offline sale backup:', e);
@@ -80,9 +95,11 @@ export const saveSaleToOfflineBackup = (saleId: string, saleData: any) => {
 export const removeSalesFromOfflineBackup = (saleIds: string[]) => {
   try {
     if (!saleIds || saleIds.length === 0) return;
+    const key = getScopedQueueKey(OFFLINE_SALES_STORAGE_KEY);
+    if (!key) return;
     const removeSet = new Set(saleIds);
     const list = getOfflineSalesBackup().filter((s) => !removeSet.has(s.id));
-    localStorage.setItem(tenantStorageKey(OFFLINE_SALES_STORAGE_KEY), JSON.stringify(list));
+    localStorage.setItem(key, JSON.stringify(list));
     useSyncQueueStore.getState().recalculatePending();
   } catch (e) {
     console.error('Failed to remove offline sales backup:', e);
@@ -95,7 +112,9 @@ export const removeSaleFromOfflineBackup = (saleId: string) => {
 
 export const getOfflineOps = (): OfflineOp[] => {
   try {
-    const raw = localStorage.getItem(tenantStorageKey(OFFLINE_OPS_STORAGE_KEY));
+    const key = getScopedQueueKey(OFFLINE_OPS_STORAGE_KEY);
+    if (!key) return [];
+    const raw = localStorage.getItem(key);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -105,9 +124,11 @@ export const getOfflineOps = (): OfflineOp[] => {
 
 export const enqueueOfflineOp = (op: OfflineOp) => {
   try {
+    const key = getScopedQueueKey(OFFLINE_OPS_STORAGE_KEY);
+    if (!key) return;
     const list = getOfflineOps().filter((item) => item.id !== op.id);
     list.push(op);
-    localStorage.setItem(tenantStorageKey(OFFLINE_OPS_STORAGE_KEY), JSON.stringify(list));
+    localStorage.setItem(key, JSON.stringify(list));
     useSyncQueueStore.getState().recalculatePending();
   } catch (e) {
     console.error('Failed to enqueue offline operation:', e);
@@ -117,9 +138,11 @@ export const enqueueOfflineOp = (op: OfflineOp) => {
 export const removeOfflineOps = (opIds: string[]) => {
   try {
     if (!opIds || opIds.length === 0) return;
+    const key = getScopedQueueKey(OFFLINE_OPS_STORAGE_KEY);
+    if (!key) return;
     const removeSet = new Set(opIds);
     const list = getOfflineOps().filter((op) => !removeSet.has(op.id));
-    localStorage.setItem(tenantStorageKey(OFFLINE_OPS_STORAGE_KEY), JSON.stringify(list));
+    localStorage.setItem(key, JSON.stringify(list));
     useSyncQueueStore.getState().recalculatePending();
   } catch (e) {
     console.error('Failed to remove offline operations:', e);
@@ -703,11 +726,30 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
 
   clearQueue: () => {
     try {
-      localStorage.removeItem(tenantStorageKey(OFFLINE_SALES_STORAGE_KEY));
-      localStorage.removeItem(tenantStorageKey(OFFLINE_OPS_STORAGE_KEY));
+      const salesKey = getScopedQueueKey(OFFLINE_SALES_STORAGE_KEY);
+      const opsKey = getScopedQueueKey(OFFLINE_OPS_STORAGE_KEY);
+      if (salesKey) localStorage.removeItem(salesKey);
+      if (opsKey) localStorage.removeItem(opsKey);
     } catch {
       // Ignore
     }
     set({ queue: [], pendingCount: 0, pendingOpsCount: 0 });
   },
 }));
+
+registerTenantResetHandler((nextTenantId) => {
+  inFlightSaleUploads.clear();
+  pendingFollowUpForce = false;
+  if (!nextTenantId) {
+    useSyncQueueStore.setState({
+      queue: [],
+      pendingSales: [],
+      pendingCount: 0,
+      pendingOpsCount: 0,
+      syncError: null,
+      consecutiveFailures: 0,
+    });
+  } else {
+    useSyncQueueStore.getState().recalculatePending();
+  }
+});

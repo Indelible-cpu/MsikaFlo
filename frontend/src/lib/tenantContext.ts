@@ -1,3 +1,5 @@
+import type { StateStorage } from 'zustand/middleware';
+
 export type SubscriptionStatus = 'trial' | 'active' | 'grace' | 'suspended';
 export type PackageId = 'basic' | 'professional' | 'enterprise';
 export type BillingCycle = 'monthly' | 'annual';
@@ -36,12 +38,29 @@ export interface TenantSessionContext {
 
 export const IS_SAAS_ENABLED = import.meta.env.VITE_SAAS_ENABLED === 'true';
 export const SAAS_API_URL = (import.meta.env.VITE_SAAS_API_URL || '').replace(/\/$/, '');
-export const DEFAULT_STORE_SLUG = (import.meta.env.VITE_DEFAULT_STORE_SLUG || '').trim().toLowerCase();
 
 const TENANT_STORAGE_KEY = 'msikaflo_tenant_context';
 const MAX_CLOCK_KEY = 'msikaflo_monotonic_clock';
 
 let memoryContext: TenantSessionContext | null = null;
+const tenantResetListeners = new Set<(nextTenantId: string | null) => void>();
+
+export function registerTenantResetHandler(fn: (nextTenantId: string | null) => void): () => void {
+  tenantResetListeners.add(fn);
+  return () => {
+    tenantResetListeners.delete(fn);
+  };
+}
+
+export function notifyTenantReset(nextTenantId: string | null): void {
+  tenantResetListeners.forEach((fn) => {
+    try {
+      fn(nextTenantId);
+    } catch (err) {
+      console.warn('Tenant reset handler notice:', err);
+    }
+  });
+}
 
 function loadFromStorage(): TenantSessionContext | null {
   if (typeof window === 'undefined') return null;
@@ -62,17 +81,26 @@ export function getTenantContext(): TenantSessionContext | null {
 }
 
 export function setTenantContext(ctx: TenantSessionContext | null): void {
+  const prevCtx = memoryContext ?? loadFromStorage();
+  const prevScope = prevCtx?.tenantId || (prevCtx?.isSuperAdmin ? '__superadmin__' : null);
+  const nextScope = ctx?.tenantId || (ctx?.isSuperAdmin ? '__superadmin__' : null);
+
   memoryContext = ctx;
-  if (typeof window === 'undefined') return;
-  try {
-    if (ctx) {
-      localStorage.setItem(TENANT_STORAGE_KEY, JSON.stringify(ctx));
-      updateMonotonicClock(ctx.lastServerSyncAt || Date.now());
-    } else {
-      localStorage.removeItem(TENANT_STORAGE_KEY);
+  if (typeof window !== 'undefined') {
+    try {
+      if (ctx) {
+        localStorage.setItem(TENANT_STORAGE_KEY, JSON.stringify(ctx));
+        updateMonotonicClock(ctx.lastServerSyncAt || Date.now());
+      } else {
+        localStorage.removeItem(TENANT_STORAGE_KEY);
+      }
+    } catch {
+      // Non-blocking storage safety
     }
-  } catch {
-    // Non-blocking storage safety
+  }
+
+  if (prevScope !== nextScope || ctx === null) {
+    notifyTenantReset(ctx?.tenantId || null);
   }
 }
 
@@ -112,9 +140,101 @@ export function requireTenantId(): string {
   return id;
 }
 
-export function tenantStorageKey(baseKey: string): string {
-  const tid = getActiveTenantId();
+export function getSessionScopeId(): string | null {
+  if (!IS_SAAS_ENABLED) return 'legacy';
+  const ctx = getTenantContext();
+  if (ctx?.tenantId) return ctx.tenantId;
+  if (ctx?.isSuperAdmin) return '__superadmin__';
+  return null;
+}
+
+export function tenantStorageKey(baseKey: string, overrideScope?: string | null): string {
+  const tid = overrideScope !== undefined ? overrideScope : getActiveTenantId();
   return tid ? `${baseKey}::${tid}` : baseKey;
+}
+
+/**
+ * Dynamic Zustand StateStorage that resolves the active tenant key on every
+ * read/write (never frozen at JS import time). In SaaS mode without an active
+ * tenant scope, reads return null and writes are ignored so cross-tenant
+ * fallback leakage is impossible.
+ */
+export function createTenantStorage(options?: {
+  debouncedMs?: number;
+  includeSuperAdminScope?: boolean;
+}): StateStorage {
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const resolveScope = (): string | null => {
+    if (!IS_SAAS_ENABLED) return 'legacy';
+    return options?.includeSuperAdminScope ? getSessionScopeId() : getActiveTenantId();
+  };
+
+  const resolveKey = (baseKey: string, scope: string | null): string | null => {
+    if (!IS_SAAS_ENABLED) return baseKey;
+    if (!scope) return null;
+    return `${baseKey}::${scope}`;
+  };
+
+  return {
+    getItem: (name) => {
+      try {
+        const key = resolveKey(name, resolveScope());
+        if (!key) return null;
+        return localStorage.getItem(key);
+      } catch {
+        return null;
+      }
+    },
+    setItem: (name, value) => {
+      const scope = resolveScope();
+      const key = resolveKey(name, scope);
+      if (!key) return;
+
+      const write = () => {
+        if (resolveScope() !== scope) return;
+        try {
+          localStorage.setItem(key, value);
+        } catch {
+          // Non-blocking quota safety
+        }
+      };
+
+      const debouncedMs = options?.debouncedMs || 0;
+      if (debouncedMs > 0) {
+        const existing = timers.get(name);
+        if (existing) clearTimeout(existing);
+        timers.set(
+          name,
+          setTimeout(() => {
+            timers.delete(name);
+            if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+              (window as any).requestIdleCallback(write, { timeout: 1000 });
+            } else {
+              write();
+            }
+          }, debouncedMs),
+        );
+      } else {
+        write();
+      }
+    },
+    removeItem: (name) => {
+      const existing = timers.get(name);
+      if (existing) {
+        clearTimeout(existing);
+        timers.delete(name);
+      }
+      try {
+        const key = resolveKey(name, resolveScope());
+        if (key) {
+          localStorage.removeItem(key);
+        }
+      } catch {
+        // Ignore
+      }
+    },
+  };
 }
 
 export function tenantCollectionPath(collectionName: string, overrideTenantId?: string): string {

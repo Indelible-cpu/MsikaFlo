@@ -44,9 +44,19 @@ export default function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
   const tenantCtx = getTenantContext();
+  const [, setTenantRecoveryTick] = useState(0);
+  useEffect(() => {
+    if (IS_SAAS_ENABLED && user && !user.isSuperAdmin && !tenantCtx?.tenantId) {
+      useAuthStore.getState().refreshTenantSession()
+        .then(() => setTenantRecoveryTick((n) => n + 1))
+        .catch(() => {});
+    }
+  }, [user?.id, user?.isSuperAdmin, tenantCtx?.tenantId]);
   const isPlatformAdminOnly = IS_SAAS_ENABLED && !!user?.isSuperAdmin && !tenantCtx?.tenantId;
   const subBanner = getSubscriptionBannerState();
-  const storefrontPath = IS_SAAS_ENABLED && tenantCtx?.slug ? `/s/${tenantCtx.slug}` : '/store';
+  const storefrontPath = IS_SAAS_ENABLED
+    ? (tenantCtx?.slug ? `/s/${tenantCtx.slug}` : '')
+    : '/store';
   const platformLogoUrl = usePlatformLogo();
 
   // Listen to pending online orders count in real time
@@ -1086,19 +1096,21 @@ export default function Layout() {
                 )}
               </Link>
 
-              <a
-                href={storefrontPath}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center justify-between p-2.5 rounded-xl bg-blue-800/40 hover:bg-blue-700/60 text-blue-100 hover:text-white transition text-xs font-bold border border-blue-500/30 my-2 shadow-xs group"
-                title="Open customer-facing WhatsApp storefront in a new tab"
-              >
-                <span className="flex items-center gap-2">
-                  <Store size={16} className="text-emerald-400 group-hover:scale-110 transition" />
-                  <span>View Storefront</span>
-                </span>
-                <ExternalLink size={13} className="text-blue-300" />
-              </a>
+              {storefrontPath && (
+                <a
+                  href={storefrontPath}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center justify-between p-2.5 rounded-xl bg-blue-800/40 hover:bg-blue-700/60 text-blue-100 hover:text-white transition text-xs font-bold border border-blue-500/30 my-2 shadow-xs group"
+                  title="Open customer-facing WhatsApp storefront in a new tab"
+                >
+                  <span className="flex items-center gap-2">
+                    <Store size={16} className="text-emerald-400 group-hover:scale-110 transition" />
+                    <span>View Storefront</span>
+                  </span>
+                  <ExternalLink size={13} className="text-blue-300" />
+                </a>
+              )}
             </>
           )}
 

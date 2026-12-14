@@ -6,7 +6,7 @@ import {
   deleteDoc,
 } from 'firebase/firestore';
 import { tenantCollection, tenantDoc } from '../lib/firebase';
-import { getActiveTenantId } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, getActiveTenantId, registerTenantResetHandler } from '../lib/tenantContext';
 import { getLimit, isWithinLimit } from '../lib/entitlements';
 import { registerListener } from './authStore';
 
@@ -37,7 +37,8 @@ export const useBranchStore = create<BranchState>()((set, get) => ({
   isLoading: false,
 
   loadBranches: async () => {
-    const tenantKey = getActiveTenantId() || 'legacy';
+    const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+    if (!tenantKey) return;
     if (currentBranchesUnsub && currentBranchesTenant === tenantKey) return;
     if (currentBranchesUnsub) {
       try { currentBranchesUnsub(); } catch {}
@@ -96,3 +97,12 @@ export const useBranchStore = create<BranchState>()((set, get) => ({
     await deleteDoc(tenantDoc('branches', id));
   },
 }));
+
+registerTenantResetHandler(() => {
+  if (currentBranchesUnsub) {
+    try { currentBranchesUnsub(); } catch {}
+    currentBranchesUnsub = null;
+    currentBranchesTenant = null;
+  }
+  useBranchStore.setState({ branches: [], isLoading: false });
+});

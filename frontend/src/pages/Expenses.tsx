@@ -211,7 +211,7 @@ export default function Expenses() {
       container.innerHTML = `
         <div style="border-bottom:2px solid #dc2626;padding-bottom:16px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:flex-start;">
           <div>
-            <h2 style="margin:0;font-size:22px;font-weight:800;color:#1e3a8a;">${settings.companyName || 'MsikaFlo Limited'}</h2>
+            <h2 style="margin:0;font-size:22px;font-weight:800;color:#1e3a8a;">${settings.companyName || 'My Business'}</h2>
             <div style="font-size:13px;color:#64748b;margin-top:2px;">Business Expense &amp; Petty Cash Audit Statement</div>
           </div>
           <div style="text-align:right;">

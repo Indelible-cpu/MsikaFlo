@@ -83,7 +83,7 @@ export default function EmployeeHistory() {
   }
 
   const cur = settings.currency || 'MWK';
-  const companyName = settings.companyName || 'JEF INVESTMENT';
+  const companyName = settings.companyName || 'My Business';
 
   const now = new Date();
   const thisMonthName = now.toLocaleString('default', { month: 'short' });

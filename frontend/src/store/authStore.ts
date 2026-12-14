@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage } from 'zustand/middleware';
 import {
   signInWithEmailAndPassword,
   signInWithCustomToken,
@@ -11,6 +11,7 @@ import {
 import {
   doc,
   getDoc,
+  getDocFromCache,
   setDoc,
   deleteDoc,
   updateDoc,
@@ -22,9 +23,11 @@ import { auth, db, secondaryAuth, tenantCollection, tenantDoc } from '../lib/fir
 import {
   IS_SAAS_ENABLED,
   SAAS_API_URL,
+  createTenantStorage,
+  getActiveTenantId,
+  getSessionScopeId,
   getTenantContext,
   setTenantContext,
-  tenantStorageKey,
   type TenantSessionContext,
 } from '../lib/tenantContext';
 import { removePushToken } from '../utils/pushNotifications';
@@ -91,7 +94,12 @@ async function syncTenantSessionFromFirebaseUser(firebaseUser: import('firebase/
   if (!IS_SAAS_ENABLED) {
     return { tenantId: null, isSuperAdmin: false, tenantCtx: null };
   }
-  const tokenResult = await firebaseUser.getIdTokenResult(true);
+  let tokenResult: import('firebase/auth').IdTokenResult;
+  try {
+    tokenResult = await firebaseUser.getIdTokenResult(true);
+  } catch {
+    tokenResult = await firebaseUser.getIdTokenResult(false);
+  }
   const claims = tokenResult.claims || {};
   const isSuperAdmin = claims.isSuperAdmin === true;
   const tenantId = typeof claims.tenantId === 'string' && claims.tenantId ? claims.tenantId : null;
@@ -144,7 +152,7 @@ async function syncTenantSessionFromFirebaseUser(firebaseUser: import('firebase/
         const data = (await res.json()) as any;
         const t = data.tenant;
         const leasePayload = data.leasePayload;
-        if (t) {
+        if (t && t.id === tenantId) {
           tenantCtx = {
             tenantId: t.id,
             businessName: t.businessName,
@@ -169,25 +177,52 @@ async function syncTenantSessionFromFirebaseUser(firebaseUser: import('firebase/
   }
 
   if (!tenantCtx) {
-    const snap = await getDoc(doc(db, 'tenants', tenantId));
-    if (!snap.exists()) {
-      throw new Error('Business workspace not found.');
+    let snap: import('firebase/firestore').DocumentSnapshot | null = null;
+    try {
+      snap = await getDoc(doc(db, 'tenants', tenantId));
+    } catch {
+      snap = await getDocFromCache(doc(db, 'tenants', tenantId)).catch(() => null);
     }
-    const t = snap.data() as any;
-    tenantCtx = {
-      tenantId,
-      businessName: t.businessName || 'MsikaFlo Business',
-      slug: t.slug || tenantId,
-      packageId: t.packageId || 'basic',
-      billingCycle: t.billingCycle || 'monthly',
-      subscriptionStatus: t.subscriptionStatus || 'trial',
-      trialEndsAt: Number(t.trialEndsAt || 0),
-      currentPeriodEnd: Number(t.currentPeriodEnd || 0),
-      graceEndsAt: Number(t.graceEndsAt || 0),
-      entitlements: t.entitlements,
-      isSuperAdmin,
-      lastServerSyncAt: Date.now(),
-    };
+
+    if (snap?.exists()) {
+      const t = snap.data() as any;
+      tenantCtx = {
+        tenantId,
+        businessName: t.businessName || 'MsikaFlo Business',
+        slug: t.slug || tenantId,
+        packageId: t.packageId || 'basic',
+        billingCycle: t.billingCycle || 'monthly',
+        subscriptionStatus: t.subscriptionStatus || 'trial',
+        trialEndsAt: Number(t.trialEndsAt || 0),
+        currentPeriodEnd: Number(t.currentPeriodEnd || 0),
+        graceEndsAt: Number(t.graceEndsAt || 0),
+        entitlements: t.entitlements,
+        isSuperAdmin,
+        lastServerSyncAt: Date.now(),
+      };
+    } else if (snap && !snap.exists()) {
+      throw new Error('Business workspace not found.');
+    } else {
+      // Network/offline error: only reuse cached context belonging strictly to THIS exact tenantId
+      const existingCtx = getTenantContext();
+      if (existingCtx && existingCtx.tenantId === tenantId) {
+        tenantCtx = existingCtx;
+      } else {
+        try {
+          const emailKey = (firebaseUser.email || '').trim().toLowerCase();
+          const cache = JSON.parse(localStorage.getItem(OFFLINE_CACHE_KEY) || '{}');
+          const cachedTenantCtx = cache?.[emailKey]?.tenantCtx as TenantSessionContext | undefined;
+          if (cachedTenantCtx && cachedTenantCtx.tenantId === tenantId) {
+            tenantCtx = cachedTenantCtx;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (!tenantCtx) {
+        throw new Error('Network unavailable while loading your business workspace. Please check your connection and try again.');
+      }
+    }
   }
 
   setTenantContext(tenantCtx);
@@ -385,7 +420,13 @@ export const useAuthStore = create<AuthState>()(
           }
 
           const userDocRef = tenantDoc('users', firebaseUser.uid, tenantId || undefined);
-          const userDoc = await getDoc(userDocRef);
+          let userDoc;
+          try {
+            userDoc = await getDoc(userDocRef);
+          } catch {
+            userDoc = await getDocFromCache(userDocRef).catch(() => null);
+            if (!userDoc) throw new Error('Network error while loading user profile.');
+          }
           let userData: any = { role: 'CASHIER', name: email.split('@')[0] };
 
           if (userDoc.exists()) {
@@ -478,6 +519,8 @@ export const useAuthStore = create<AuthState>()(
             (typeof navigator !== 'undefined' && !navigator.onLine);
 
           if (isNetworkErr) {
+            const offlineResult = await performOfflineLogin();
+            if (offlineResult) return offlineResult;
             return {
               success: false,
               error: 'Poor or unstable network connection. Please check your internet connection and try again.',
@@ -504,9 +547,30 @@ export const useAuthStore = create<AuthState>()(
           const credential = await signInWithCustomToken(auth, customToken);
           const firebaseUser = credential.user;
           const { tenantId, isSuperAdmin } = await syncTenantSessionFromFirebaseUser(firebaseUser);
+          const token = await firebaseUser.getIdToken();
+
+          if (IS_SAAS_ENABLED && isSuperAdmin && !tenantId) {
+            const adminUser: User = {
+              id: firebaseUser.uid,
+              name: firebaseUser.displayName || 'Indelible Super Admin',
+              email: firebaseUser.email || '',
+              role: 'ADMIN',
+              isSuperAdmin: true,
+              branchId: 'main',
+              branchName: 'Platform HQ',
+            };
+            set({ token, user: adminUser, isAuthenticated: true, isLoading: false });
+            return { success: true };
+          }
+
           const userDocRef = tenantDoc('users', firebaseUser.uid, tenantId || undefined);
-          const userDoc = await getDoc(userDocRef);
-          if (!userDoc.exists()) {
+          let userDoc;
+          try {
+            userDoc = await getDoc(userDocRef);
+          } catch {
+            userDoc = await getDocFromCache(userDocRef).catch(() => null);
+          }
+          if (!userDoc || !userDoc.exists()) {
             await signOut(auth);
             setTenantContext(null);
             set({ isLoading: false });
@@ -538,7 +602,6 @@ export const useAuthStore = create<AuthState>()(
             requiresPasswordChange: userData.requiresPasswordChange === true,
             warnings: Array.isArray(userData.warnings) ? userData.warnings : [],
           };
-          const token = await firebaseUser.getIdToken();
           updateDoc(userDocRef, { lastActiveAt: Date.now(), email }).catch(() => {});
           set({ token, user: userObj, isAuthenticated: true, isLoading: false });
           return { success: true };
@@ -552,6 +615,7 @@ export const useAuthStore = create<AuthState>()(
 
       logout: async () => {
         const currentUserId = get().user?.id;
+        const prevScope = getSessionScopeId();
         if (currentUserId) {
           removePushToken(currentUserId).catch(() => {});
         }
@@ -562,9 +626,19 @@ export const useAuthStore = create<AuthState>()(
           console.warn('Sign out failed', e);
         }
         setTenantContext(null);
-        set({ user: null, token: null, isAuthenticated: false, users: [], passwordRequests: [] });
+        set({
+          user: null,
+          token: null,
+          isAuthenticated: false,
+          users: [],
+          passwordRequests: [],
+          isTemporarilyUnlocked: false,
+        });
         try {
           localStorage.removeItem('jef-auth-storage');
+          if (prevScope) {
+            localStorage.removeItem(`jef-auth-storage::${prevScope}`);
+          }
         } catch (e) {
           console.warn('Error clearing storage on logout', e);
         }
@@ -615,14 +689,17 @@ export const useAuthStore = create<AuthState>()(
         const state = get();
         if (!state.user || state.user.id.startsWith('local-')) return;
         if (IS_SAAS_ENABLED && state.user.isSuperAdmin && !state.user.tenantId) return;
-        if (currentProfileUnsub && currentProfileUid === state.user.id) return;
+        const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+        if (!tenantKey) return;
+        const profileKey = `${tenantKey}:${state.user.id}`;
+        if (currentProfileUnsub && currentProfileUid === profileKey) return;
         if (currentProfileUnsub) {
           try { currentProfileUnsub(); } catch {}
           currentProfileUnsub = null;
         }
 
         try {
-          currentProfileUid = state.user.id;
+          currentProfileUid = profileKey;
           const rawUnsub = onSnapshot(tenantDoc('users', state.user.id), (userDoc) => {
             if (userDoc.exists()) {
               const data = userDoc.data();
@@ -817,7 +894,8 @@ export const useAuthStore = create<AuthState>()(
       },
 
       loadUsers: async () => {
-        const tenantKey = getTenantContext()?.tenantId || 'legacy';
+        const tenantKey = IS_SAAS_ENABLED ? getTenantContext()?.tenantId : 'legacy';
+        if (!tenantKey) return;
         if (currentUsersUnsub && currentUsersTenant === tenantKey) return;
         if (currentUsersUnsub) {
           try { currentUsersUnsub(); } catch {}
@@ -861,7 +939,8 @@ export const useAuthStore = create<AuthState>()(
       },
 
       loadPasswordRequests: async () => {
-        const tenantKey = getTenantContext()?.tenantId || 'legacy';
+        const tenantKey = IS_SAAS_ENABLED ? getTenantContext()?.tenantId : 'legacy';
+        if (!tenantKey) return;
         if (currentPasswordReqsUnsub && currentPasswordReqsTenant === tenantKey) return;
         if (currentPasswordReqsUnsub) {
           try { currentPasswordReqsUnsub(); } catch {}
@@ -951,14 +1030,36 @@ export const useAuthStore = create<AuthState>()(
         } catch { /* ignore */ }
       },
     }),
-    { name: tenantStorageKey('jef-auth-storage') },
+    {
+      name: 'jef-auth-storage',
+      storage: createJSONStorage(() => createTenantStorage({ includeSuperAdminScope: true })),
+    },
   ),
 );
 
-onAuthStateChanged(auth, (firebaseUser) => {
-  if (firebaseUser) {
-    firebaseUser.getIdToken().then((token) => {
-      useAuthStore.setState({ token });
-    }).catch(() => {});
+onAuthStateChanged(auth, async (firebaseUser) => {
+  if (!firebaseUser) return;
+  try {
+    const token = await firebaseUser.getIdToken();
+    useAuthStore.setState({ token });
+
+    if (!IS_SAAS_ENABLED) return;
+    const tokenResult = await firebaseUser.getIdTokenResult(false);
+    const claims = tokenResult.claims || {};
+    const claimTenantId = typeof claims.tenantId === 'string' && claims.tenantId ? claims.tenantId : null;
+    const claimIsSuperAdmin = claims.isSuperAdmin === true;
+
+    const existingCtx = getTenantContext();
+    const mismatch =
+      (claimTenantId && existingCtx?.tenantId !== claimTenantId) ||
+      (!claimTenantId && claimIsSuperAdmin && !existingCtx?.isSuperAdmin);
+
+    if (!existingCtx || mismatch) {
+      await syncTenantSessionFromFirebaseUser(firebaseUser).catch((err) => {
+        console.warn('Auto-sync tenant context on auth restore notice:', err);
+      });
+    }
+  } catch {
+    // Ignore transient token restore errors
   }
 });

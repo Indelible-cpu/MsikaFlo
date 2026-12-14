@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage } from 'zustand/middleware';
 import {
   onSnapshot,
   addDoc,
@@ -7,8 +7,10 @@ import {
   deleteDoc,
 } from 'firebase/firestore';
 import { tenantCollection, tenantDoc } from '../lib/firebase';
-import { getActiveTenantId, tenantStorageKey } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, createTenantStorage, getActiveTenantId, registerTenantResetHandler } from '../lib/tenantContext';
 import { registerListener } from './authStore';
+
+const stationeryStorage = createTenantStorage();
 
 export interface MaterialEntry {
   inventoryItemId: string;
@@ -44,7 +46,8 @@ export const useStationeryStore = create<StationeryState>()(
       services: [],
 
       loadStationeryServices: () => {
-        const tenantKey = getActiveTenantId() || 'legacy';
+        const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+        if (!tenantKey) return;
         if (currentStationeryUnsub && currentStationeryTenant === tenantKey) return;
         if (currentStationeryUnsub) {
           try { currentStationeryUnsub(); } catch {}
@@ -119,8 +122,21 @@ export const useStationeryStore = create<StationeryState>()(
       },
     }),
     {
-      name: tenantStorageKey('msikaflo-stationery-cache'),
+      name: 'msikaflo-stationery-cache',
+      storage: createJSONStorage(() => stationeryStorage),
       partialize: (state) => ({ services: state.services }),
     },
   ),
 );
+
+registerTenantResetHandler((nextTenantId) => {
+  if (currentStationeryUnsub) {
+    try { currentStationeryUnsub(); } catch {}
+    currentStationeryUnsub = null;
+    currentStationeryTenant = null;
+  }
+  useStationeryStore.setState({ services: [] });
+  if (nextTenantId) {
+    void useStationeryStore.persist.rehydrate();
+  }
+});

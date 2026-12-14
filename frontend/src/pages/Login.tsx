@@ -127,7 +127,10 @@ export default function Login() {
       if (!result.success) throw new Error(result.error || 'Biometric sign-in failed.');
       const signedInUser = useAuthStore.getState().user;
       toast.success(`Welcome back, ${signedInUser?.name || 'User'}!`, { description: `Signed in as ${signedInUser?.role?.toLowerCase()}` });
-      navigate(signedInUser?.role === 'CASHIER' ? '/pos' : '/');
+      const dest = IS_SAAS_ENABLED && signedInUser?.isSuperAdmin && !signedInUser?.tenantId
+        ? '/admin'
+        : (signedInUser?.role === 'CASHIER' ? '/pos' : '/');
+      navigate(dest);
     } catch (err: any) {
       setError(err?.name === 'NotAllowedError' ? 'Biometric verification was cancelled.' : (err?.message || 'Biometric sign-in failed.'));
     } finally {

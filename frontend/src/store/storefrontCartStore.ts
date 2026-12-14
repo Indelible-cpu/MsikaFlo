@@ -1,6 +1,52 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage, type StateStorage } from 'zustand/middleware';
 import type { Product } from './cartStore';
+import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
+
+function getStorefrontCartScope(): string | null {
+  if (!IS_SAAS_ENABLED) return 'legacy';
+  if (typeof window !== 'undefined') {
+    const match = window.location.pathname.match(/^\/s\/([^/]+)/i);
+    if (match?.[1]) {
+      return decodeURIComponent(match[1]).trim().toLowerCase();
+    }
+  }
+  const slug = getTenantContext()?.slug;
+  return slug ? slug.trim().toLowerCase() : null;
+}
+
+const storefrontCartStorage: StateStorage = {
+  getItem: (name) => {
+    try {
+      const scope = getStorefrontCartScope();
+      if (!scope) return null;
+      const key = IS_SAAS_ENABLED ? `${name}::${scope}` : name;
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    try {
+      const scope = getStorefrontCartScope();
+      if (!scope) return;
+      const key = IS_SAAS_ENABLED ? `${name}::${scope}` : name;
+      localStorage.setItem(key, value);
+    } catch {
+      // Ignore quota errors
+    }
+  },
+  removeItem: (name) => {
+    try {
+      const scope = getStorefrontCartScope();
+      if (!scope) return;
+      const key = IS_SAAS_ENABLED ? `${name}::${scope}` : name;
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore
+    }
+  },
+};
 
 export interface StorefrontCartItem {
   id: string;
@@ -127,6 +173,7 @@ export const useStorefrontCartStore = create<StorefrontCartState>()(
     }),
     {
       name: 'msikaflo_customer_cart',
+      storage: createJSONStorage(() => storefrontCartStorage),
     }
   )
 );

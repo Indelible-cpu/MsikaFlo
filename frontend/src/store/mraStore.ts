@@ -8,7 +8,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { tenantCollection, tenantDoc } from '../lib/firebase';
-import { getActiveTenantId } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, getActiveTenantId, registerTenantResetHandler } from '../lib/tenantContext';
 import { registerListener } from './authStore';
 
 export type MraTaxType =
@@ -70,7 +70,8 @@ export const useMraPaymentStore = create<MraPaymentState>()((set, get) => ({
   isLoading: false,
 
   loadPayments: async () => {
-    const tenantKey = getActiveTenantId() || 'legacy';
+    const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
+    if (!tenantKey) return;
     if (currentMraUnsub && currentMraTenant === tenantKey) return;
     if (currentMraUnsub) {
       try {
@@ -152,3 +153,12 @@ export const useMraPaymentStore = create<MraPaymentState>()((set, get) => ({
     await deleteDoc(tenantDoc('mraPayments', id));
   },
 }));
+
+registerTenantResetHandler(() => {
+  if (currentMraUnsub) {
+    try { currentMraUnsub(); } catch {}
+    currentMraUnsub = null;
+    currentMraTenant = null;
+  }
+  useMraPaymentStore.setState({ payments: [], isLoading: false });
+});

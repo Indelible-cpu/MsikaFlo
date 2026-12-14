@@ -1,18 +1,16 @@
 import { useState, useMemo, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Loader2, Moon, ShieldCheck, Store, Sun } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Loader2, ShieldCheck, Store } from 'lucide-react';
 import { toast } from 'sonner';
 import { SAAS_API_URL } from '../lib/tenantContext';
 import { usePlatformLogo } from '../lib/platformBranding';
 import { useAuthStore } from '../store/authStore';
-import { useThemeStore } from '../store/themeStore';
 
 export default function Register() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { completeRegistrationLogin, refreshOfflineCachePassword } = useAuthStore();
   const platformLogoUrl = usePlatformLogo();
-  const { resolvedTheme, toggleTheme } = useThemeStore();
 
   useEffect(() => {
     const metaTheme = document.querySelector('meta[name="theme-color"]');
@@ -114,7 +112,7 @@ export default function Register() {
   };
 
   return (
-    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
+    <div className="force-light min-h-[100dvh] w-full overflow-x-hidden bg-slate-50 text-slate-900 flex flex-col">
       {/* Full-bleed Edge-to-Edge Header */}
       <header className="w-full bg-gradient-to-r from-[#0f3ea3] to-[#1d64ec] text-white px-4 sm:px-8 pt-[calc(env(safe-area-inset-top,0px)+1rem)] pb-6 shadow-md">
         <div className="max-w-4xl mx-auto">
@@ -122,15 +120,6 @@ export default function Register() {
             <Link to="/welcome" className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-100 hover:text-white transition">
               <ArrowLeft size={14} /> Back to Overview
             </Link>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
-              title={`Switch to ${resolvedTheme === 'dark' ? 'Light' : 'Dark'} mode`}
-              aria-label={`Switch to ${resolvedTheme === 'dark' ? 'Light' : 'Dark'} mode`}
-            >
-              {resolvedTheme === 'dark' ? <Sun size={16} className="text-amber-300" /> : <Moon size={16} />}
-            </button>
           </div>
           <div className="flex items-center gap-3">
             <img

@@ -42,7 +42,6 @@ jobs:
           cd frontend
           echo "VITE_SAAS_ENABLED=true" > .env.production.local
           echo "VITE_SAAS_API_URL=https://msikaflo-saas-api.dicksonpetroj1.workers.dev" >> .env.production.local
-          echo "VITE_DEFAULT_STORE_SLUG=jef-investment" >> .env.production.local
           echo "VITE_FIREBASE_API_KEY=AIzaSyDQx0Jq6BglTBel-IqXAA_lo8BWNMA3IjQ" >> .env.production.local
           echo "VITE_FIREBASE_AUTH_DOMAIN=jefinvestment-e1fc1.firebaseapp.com" >> .env.production.local
           echo "VITE_FIREBASE_PROJECT_ID=jefinvestment-e1fc1" >> .env.production.local
