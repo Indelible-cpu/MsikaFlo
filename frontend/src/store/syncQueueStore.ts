@@ -223,6 +223,14 @@ async function firestoreRestUpsert(
   }
 }
 
+let inFlightConnectivityCheck: Promise<boolean> | null = null;
+let lastConnectivityCheck: { ok: boolean; at: number } | null = null;
+const CONNECTIVITY_CACHE_TTL_MS = 2000;
+
+export function invalidateConnectivityCache(): void {
+  lastConnectivityCheck = null;
+}
+
 function probeUrl(url: string, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     const controller = new AbortController();
@@ -248,33 +256,43 @@ function probeUrl(url: string, timeoutMs: number): Promise<boolean> {
   });
 }
 
-export const checkRealConnectivity = async (): Promise<boolean> => {
+export const checkRealConnectivity = async (bypassCache = false): Promise<boolean> => {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    lastConnectivityCheck = null;
     return false;
   }
 
-  return new Promise<boolean>((resolve) => {
-    let settled = false;
-    let remaining = 2;
+  const now = Date.now();
+  if (!bypassCache && lastConnectivityCheck && now - lastConnectivityCheck.at < CONNECTIVITY_CACHE_TTL_MS) {
+    return lastConnectivityCheck.ok;
+  }
 
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      if (ok) {
-        settled = true;
-        resolve(true);
-      } else {
-        remaining -= 1;
-        if (remaining <= 0) {
-          settled = true;
-          resolve(false);
-        }
-      }
-    };
+  if (inFlightConnectivityCheck) {
+    return inFlightConnectivityCheck;
+  }
 
+  inFlightConnectivityCheck = (async () => {
     const ts = Date.now();
-    probeUrl(`https://www.gstatic.com/generate_204?t=${ts}`, 3500).then(finish);
-    probeUrl(`https://firestore.googleapis.com/favicon.ico?t=${ts}`, 3500).then(finish);
+    // Use Google 204 endpoints only; API hosts like firestore.googleapis.com lack /favicon.ico and log 404 errors.
+    const primaryOk = await probeUrl(`https://www.gstatic.com/generate_204?t=${ts}`, 2500);
+    if (primaryOk) {
+      lastConnectivityCheck = { ok: true, at: Date.now() };
+      return true;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      lastConnectivityCheck = null;
+      return false;
+    }
+
+    const fallbackOk = await probeUrl(`https://connectivitycheck.gstatic.com/generate_204?t=${ts}`, 2500);
+    lastConnectivityCheck = { ok: fallbackOk, at: Date.now() };
+    return fallbackOk;
+  })().finally(() => {
+    inFlightConnectivityCheck = null;
   });
+
+  return inFlightConnectivityCheck;
 };
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -313,7 +331,7 @@ interface SyncQueueState {
   setPendingSales: (sales: any[]) => void;
   recalculatePending: () => void;
   syncSaleNow: (saleId: string) => Promise<boolean>;
-  syncAll: (force?: boolean) => Promise<SyncResult>;
+  syncAll: (force?: boolean, reconnected?: boolean) => Promise<SyncResult>;
   flushOnPageHide: (forceAll?: boolean) => void;
 
   enqueue: (request: any) => void;
@@ -503,14 +521,14 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
     }
   },
 
-  syncAll: async (force = false): Promise<SyncResult> => {
+  syncAll: async (force = false, reconnected = false): Promise<SyncResult> => {
     if (activeSyncPromise) {
       if (force) pendingFollowUpForce = true;
       return activeSyncPromise;
     }
 
     const runSync = async (): Promise<SyncResult> => {
-      const wasOffline = !get().isOnline;
+      const wasOffline = !get().isOnline || reconnected;
       set({ isSyncing: true, syncError: null });
 
       const watchdog = setTimeout(() => {
@@ -521,7 +539,7 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
       }, 20000);
 
       try {
-        const online = await checkRealConnectivity();
+        const online = await checkRealConnectivity(force);
         set({ isOnline: online });
 
         if (!online) {

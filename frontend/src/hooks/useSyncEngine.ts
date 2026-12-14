@@ -1,5 +1,9 @@
 import { useEffect } from 'react';
-import { useSyncQueueStore, checkRealConnectivity } from '../store/syncQueueStore';
+import {
+  useSyncQueueStore,
+  checkRealConnectivity,
+  invalidateConnectivityCache,
+} from '../store/syncQueueStore';
 
 let daemonMountCount = 0;
 let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
@@ -29,25 +33,38 @@ function scheduleNextHeartbeat() {
 }
 
 async function runHeartbeat() {
+  if (
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'hidden' &&
+    useSyncQueueStore.getState().pendingCount === 0
+  ) {
+    scheduleNextHeartbeat();
+    return;
+  }
+
   const realOnline = await checkRealConnectivity();
   const state = useSyncQueueStore.getState();
   const wasOffline = !state.isOnline;
   state.setOnline(realOnline);
 
   if (realOnline && (state.pendingCount > 0 || wasOffline) && !state.isSyncing) {
-    await state.syncAll(false).catch((e) => console.warn('Auto-sync cycle notice:', e));
+    await state.syncAll(false, wasOffline).catch((e) => console.warn('Auto-sync cycle notice:', e));
   }
 
   scheduleNextHeartbeat();
 }
 
 function handleOnline() {
-  useSyncQueueStore.getState().setOnline(true);
-  useSyncQueueStore.getState().syncAll(false).catch((e) => console.warn('Online sync notice:', e));
+  invalidateConnectivityCache();
+  const store = useSyncQueueStore.getState();
+  const wasOffline = !store.isOnline;
+  store.setOnline(true);
+  store.syncAll(false, wasOffline).catch((e) => console.warn('Online sync notice:', e));
   scheduleNextHeartbeat();
 }
 
 function handleOffline() {
+  invalidateConnectivityCache();
   useSyncQueueStore.getState().setOnline(false);
   scheduleNextHeartbeat();
 }
