@@ -28,8 +28,8 @@ function applyThemeToDOM(resolved: 'light' | 'dark') {
   }
 }
 
-// Initial setup on module load
-const initialStored = (typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) as ThemeMode : null) || 'light';
+// Initial setup on module load — defaults to 'system' so new visitors auto-adapt to device dark/light mode
+const initialStored = (typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) as ThemeMode : null) || 'system';
 const initialResolved = initialStored === 'system' ? getSystemTheme() : initialStored;
 applyThemeToDOM(initialResolved);
 

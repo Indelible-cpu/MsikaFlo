@@ -14,9 +14,12 @@ import {
   Landmark,
   Printer,
   Fingerprint,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { SAAS_API_URL } from '../lib/tenantContext';
 import { setCachedPlatformLogo, usePlatformLogo } from '../lib/platformBranding';
+import { useThemeStore } from '../store/themeStore';
 
 interface PackageItem {
   id: 'basic' | 'professional' | 'enterprise';
@@ -114,6 +117,7 @@ export default function Landing() {
   const [packages, setPackages] = useState<PackageItem[]>(FALLBACK_PACKAGES);
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
   const platformLogoUrl = usePlatformLogo();
+  const { resolvedTheme, toggleTheme } = useThemeStore();
 
   useEffect(() => {
     if (!SAAS_API_URL) return;
@@ -179,20 +183,29 @@ export default function Landing() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex flex-col transition-colors duration-200">
       {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-slate-200/90 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md transition-colors">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <img
               src={platformLogoUrl || '/pwa-512x512.png'}
               alt="MsikaFlo"
-              className="w-9 h-9 rounded-xl object-contain bg-white p-0.5 shadow-md"
+              className="w-9 h-9 rounded-xl object-contain bg-white border border-slate-200 dark:border-transparent p-0.5 shadow-md"
             />
-            <span className="font-black text-lg tracking-tight text-white">MsikaFlo</span>
+            <span className="font-black text-lg tracking-tight text-slate-900 dark:text-white">MsikaFlo</span>
           </div>
 
-          <div className="flex items-center">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition cursor-pointer"
+              title={`Switch to ${resolvedTheme === 'dark' ? 'Light' : 'Dark'} mode`}
+              aria-label={`Switch to ${resolvedTheme === 'dark' ? 'Light' : 'Dark'} mode`}
+            >
+              {resolvedTheme === 'dark' ? <Sun size={17} className="text-amber-400" /> : <Moon size={17} className="text-slate-700" />}
+            </button>
             <Link
               to="/login"
               className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-bold shadow-lg shadow-blue-600/25 transition"
@@ -205,16 +218,16 @@ export default function Landing() {
 
       {/* Hero */}
       <section className="relative overflow-hidden py-16 sm:py-24 px-4 sm:px-6">
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(37,99,235,0.22),_transparent_55%)] pointer-events-none" />
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(37,99,235,0.12),_transparent_58%)] dark:bg-[radial-gradient(circle_at_top,_rgba(37,99,235,0.22),_transparent_55%)] pointer-events-none" />
         <div className="max-w-5xl mx-auto text-center space-y-6 relative z-10">
-          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight text-white leading-tight">
+          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight text-slate-900 dark:text-white leading-tight">
             Run Your Entire Business From One{' '}
-            <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400">
+            <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-emerald-600 dark:from-blue-400 dark:to-emerald-400">
               Offline-First POS
             </span>
           </h1>
 
-          <p className="text-sm sm:text-lg text-slate-300 max-w-3xl mx-auto leading-relaxed">
+          <p className="text-sm sm:text-lg text-slate-600 dark:text-slate-300 max-w-3xl mx-auto leading-relaxed">
             Offline-first POS checkout, barcode &amp; OCR scanning, inventory &amp; smart reorder alerts,
             Airtel Money, TNM Mpamba &amp; bank sales tracking, expenses &amp; net profit
             reports, customer credit book, staff HR &amp; payroll, multi-branch control, biometric passkeys,
@@ -225,45 +238,45 @@ export default function Landing() {
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
             <Link
               to="/register?package=professional"
-              className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm sm:text-base shadow-xl shadow-blue-600/30 transition flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm sm:text-base shadow-xl shadow-blue-600/25 transition flex items-center justify-center gap-2"
             >
               <span>Start 14-Day Free Trial</span>
               <ArrowRight size={18} />
             </Link>
             <Link
               to="/login"
-              className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-bold text-sm sm:text-base transition"
+              className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-bold text-sm sm:text-base transition"
             >
               Existing Business Sign In
             </Link>
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-4 pt-4 text-xs text-slate-400 font-medium">
-            <span className="flex items-center gap-1.5"><ShieldCheck size={14} className="text-emerald-400" /> Isolated Business Workspace</span>
-            <span className="flex items-center gap-1.5"><Smartphone size={14} className="text-blue-400" /> Airtel Money, TNM Mpamba, NBS &amp; National Bank</span>
-            <span className="flex items-center gap-1.5"><WifiOff size={14} className="text-amber-400" /> Works Offline</span>
+          <div className="flex flex-wrap items-center justify-center gap-4 pt-4 text-xs text-slate-600 dark:text-slate-400 font-medium">
+            <span className="flex items-center gap-1.5"><ShieldCheck size={14} className="text-emerald-600 dark:text-emerald-400" /> Isolated Business Workspace</span>
+            <span className="flex items-center gap-1.5"><Smartphone size={14} className="text-blue-600 dark:text-blue-400" /> Airtel Money, TNM Mpamba, NBS &amp; National Bank</span>
+            <span className="flex items-center gap-1.5"><WifiOff size={14} className="text-amber-600 dark:text-amber-400" /> Works Offline</span>
           </div>
         </div>
       </section>
 
       {/* Capabilities */}
-      <section className="py-14 px-4 sm:px-6 border-t border-slate-800/80 bg-slate-900/40">
+      <section className="py-14 px-4 sm:px-6 border-t border-slate-200 dark:border-slate-800/80 bg-white/70 dark:bg-slate-900/40 transition-colors">
         <div className="max-w-7xl mx-auto">
           <div className="text-center mb-10">
-            <h2 className="text-2xl sm:text-3xl font-black text-white">Everything Already Built &amp; Proven in Production</h2>
-            <p className="text-sm text-slate-400 mt-2">Every business receives its own dedicated data environment with role-based permissions.</p>
+            <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">Everything Already Built &amp; Proven in Production</h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-2">Every business receives its own dedicated data environment with role-based permissions.</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {features.map((f) => {
               const Icon = f.icon;
               return (
-                <div key={f.title} className="p-6 rounded-2xl bg-slate-900/90 border border-slate-800 hover:border-blue-500/40 transition">
-                  <div className="w-11 h-11 rounded-xl bg-blue-500/15 text-blue-400 flex items-center justify-center mb-4">
+                <div key={f.title} className="p-6 rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-500/40 shadow-2xs dark:shadow-none transition">
+                  <div className="w-11 h-11 rounded-xl bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-4">
                     <Icon size={22} />
                   </div>
-                  <h3 className="font-bold text-base text-white mb-1.5">{f.title}</h3>
-                  <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">{f.desc}</p>
+                  <h3 className="font-bold text-base text-slate-900 dark:text-white mb-1.5">{f.title}</h3>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{f.desc}</p>
                 </div>
               );
             })}
@@ -272,19 +285,19 @@ export default function Landing() {
       </section>
 
       {/* Pricing */}
-      <section id="pricing" className="py-16 px-4 sm:px-6 border-t border-slate-800/80">
+      <section id="pricing" className="py-16 px-4 sm:px-6 border-t border-slate-200 dark:border-slate-800/80">
         <div className="max-w-7xl mx-auto">
           <div className="text-center space-y-4 mb-10">
-            <h2 className="text-2xl sm:text-4xl font-black text-white">Simple Malawi Kwacha Pricing</h2>
-            <p className="text-sm text-slate-400">Start with a 14-day free trial. No credit card needed upfront.</p>
+            <h2 className="text-2xl sm:text-4xl font-black text-slate-900 dark:text-white">Simple Malawi Kwacha Pricing</h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400">Start with a 14-day free trial. No credit card needed upfront.</p>
 
             {/* Billing Cycle Switch */}
-            <div className="inline-flex items-center p-1 rounded-xl bg-slate-900 border border-slate-800">
+            <div className="inline-flex items-center p-1 rounded-xl bg-slate-200/80 dark:bg-slate-900 border border-slate-300/80 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setBillingCycle('monthly')}
                 className={`px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
-                  billingCycle === 'monthly' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                  billingCycle === 'monthly' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Monthly
@@ -293,7 +306,7 @@ export default function Landing() {
                 type="button"
                 onClick={() => setBillingCycle('annual')}
                 className={`px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
-                  billingCycle === 'annual' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                  billingCycle === 'annual' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Annual (2 Months Free)
@@ -324,30 +337,30 @@ export default function Landing() {
                   key={pkg.id}
                   className={`rounded-3xl p-6 sm:p-7 flex flex-col justify-between border transition ${
                     isPopular
-                      ? 'bg-gradient-to-b from-blue-950/70 to-slate-900 border-blue-500 shadow-2xl shadow-blue-900/20'
-                      : 'bg-slate-900 border-slate-800'
+                      ? 'bg-gradient-to-b from-blue-50 to-white dark:from-blue-950/70 dark:to-slate-900 border-blue-500 shadow-xl shadow-blue-600/10 dark:shadow-2xl dark:shadow-blue-900/20'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 shadow-xs dark:shadow-none'
                   }`}
                 >
                   <div>
                     <div className="flex items-center justify-between mb-2">
-                      <h3 className="text-xl font-black text-white">{pkg.name}</h3>
+                      <h3 className="text-xl font-black text-slate-900 dark:text-white">{pkg.name}</h3>
                       {isPopular && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-500 text-white">
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-600 dark:bg-blue-500 text-white">
                           Most Popular
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-400 min-h-[34px]">{pkg.tagline}</p>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 min-h-[34px]">{pkg.tagline}</p>
 
-                    <div className="my-5 pb-5 border-b border-slate-800">
-                      <span className="text-3xl font-black text-white">MK {price.toLocaleString()}</span>
-                      <span className="text-xs text-slate-400 ml-1">{periodLabel}</span>
+                    <div className="my-5 pb-5 border-b border-slate-200 dark:border-slate-800">
+                      <span className="text-3xl font-black text-slate-900 dark:text-white">MK {price.toLocaleString()}</span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400 ml-1">{periodLabel}</span>
                     </div>
 
-                    <ul className="space-y-2.5 text-xs text-slate-300">
+                    <ul className="space-y-2.5 text-xs text-slate-700 dark:text-slate-300">
                       {bullets.map((item) => (
                         <li key={item} className="flex items-start gap-2">
-                          <CheckCircle2 size={15} className="text-emerald-400 shrink-0 mt-0.5" />
+                          <CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                           <span>{item}</span>
                         </li>
                       ))}
@@ -359,7 +372,7 @@ export default function Landing() {
                     className={`mt-7 w-full py-3 rounded-xl font-bold text-xs sm:text-sm text-center transition ${
                       isPopular
                         ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/30'
-                        : 'bg-slate-800 hover:bg-slate-700 text-white'
+                        : 'bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white'
                     }`}
                   >
                     Start {pkg.trialDays}-Day Free Trial
@@ -372,13 +385,13 @@ export default function Landing() {
       </section>
 
       {/* Footer */}
-      <footer className="mt-auto border-t border-slate-800/80 py-8 px-4 text-center text-xs text-slate-500 space-y-2">
-        <div className="flex items-center justify-center gap-4 text-slate-400 font-semibold">
-          <Link to="/terms" className="hover:text-white transition">Terms of Service</Link>
+      <footer className="mt-auto border-t border-slate-200 dark:border-slate-800/80 py-8 px-4 text-center text-xs text-slate-500 space-y-2 bg-white/60 dark:bg-transparent">
+        <div className="flex items-center justify-center gap-4 text-slate-600 dark:text-slate-400 font-semibold">
+          <Link to="/terms" className="hover:text-slate-900 dark:hover:text-white transition">Terms of Service</Link>
           <span>&bull;</span>
-          <Link to="/privacy" className="hover:text-white transition">Privacy Policy</Link>
+          <Link to="/privacy" className="hover:text-slate-900 dark:hover:text-white transition">Privacy Policy</Link>
           <span>&bull;</span>
-          <Link to="/login" className="hover:text-white transition">Sign In</Link>
+          <Link to="/login" className="hover:text-slate-900 dark:hover:text-white transition">Sign In</Link>
         </div>
         <p>&copy; 2026 MsikaFlo. All rights reserved. Powered by Indelible Technologies</p>
       </footer>
