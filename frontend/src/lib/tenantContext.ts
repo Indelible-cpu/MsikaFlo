@@ -43,6 +43,7 @@ const TENANT_STORAGE_KEY = 'msikaflo_tenant_context';
 const MAX_CLOCK_KEY = 'msikaflo_monotonic_clock';
 
 let memoryContext: TenantSessionContext | null = null;
+let isResettingTenantStores = false;
 const tenantResetListeners = new Set<(nextTenantId: string | null) => void>();
 
 export function registerTenantResetHandler(fn: (nextTenantId: string | null) => void): () => void {
@@ -53,13 +54,18 @@ export function registerTenantResetHandler(fn: (nextTenantId: string | null) => 
 }
 
 export function notifyTenantReset(nextTenantId: string | null): void {
-  tenantResetListeners.forEach((fn) => {
-    try {
-      fn(nextTenantId);
-    } catch (err) {
-      console.warn('Tenant reset handler notice:', err);
-    }
-  });
+  isResettingTenantStores = true;
+  try {
+    tenantResetListeners.forEach((fn) => {
+      try {
+        fn(nextTenantId);
+      } catch (err) {
+        console.warn('Tenant reset handler notice:', err);
+      }
+    });
+  } finally {
+    isResettingTenantStores = false;
+  }
 }
 
 function loadFromStorage(): TenantSessionContext | null {
@@ -187,12 +193,13 @@ export function createTenantStorage(options?: {
       }
     },
     setItem: (name, value) => {
+      if (isResettingTenantStores) return;
       const scope = resolveScope();
       const key = resolveKey(name, scope);
       if (!key) return;
 
       const write = () => {
-        if (resolveScope() !== scope) return;
+        if (isResettingTenantStores || resolveScope() !== scope) return;
         try {
           localStorage.setItem(key, value);
         } catch {

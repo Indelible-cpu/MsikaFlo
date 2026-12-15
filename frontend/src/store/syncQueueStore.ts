@@ -348,9 +348,11 @@ interface SyncQueueState {
   isSyncing: boolean;
   lastSyncedAt: number | null;
   syncError: string | null;
+  cloudReadError: string | null;
   consecutiveFailures: number;
 
   setOnline: (online: boolean) => void;
+  setCloudReadError: (error: string | null) => void;
   setPendingSales: (sales: any[]) => void;
   recalculatePending: () => void;
   syncSaleNow: (saleId: string) => Promise<boolean>;
@@ -469,9 +471,11 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
   isSyncing: false,
   lastSyncedAt: null,
   syncError: null,
+  cloudReadError: null,
   consecutiveFailures: 0,
 
   setOnline: (isOnline: boolean) => set({ isOnline }),
+  setCloudReadError: (cloudReadError: string | null) => set({ cloudReadError }),
 
   setPendingSales: (pendingSales: any[]) => {
     const backupSales = getOfflineSalesBackup();
@@ -747,9 +751,11 @@ registerTenantResetHandler((nextTenantId) => {
       pendingCount: 0,
       pendingOpsCount: 0,
       syncError: null,
+      cloudReadError: null,
       consecutiveFailures: 0,
     });
   } else {
+    useSyncQueueStore.setState({ cloudReadError: null });
     useSyncQueueStore.getState().recalculatePending();
   }
 });

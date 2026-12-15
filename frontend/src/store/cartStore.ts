@@ -20,12 +20,14 @@ import {
 } from '../lib/tenantContext';
 import { getLimit, isWithinLimit } from '../lib/entitlements';
 import { registerListener } from './authStore';
+import { useSyncQueueStore } from './syncQueueStore';
 
 const idleProductStorage = createTenantStorage({ debouncedMs: 200 });
 const cartStorage = createTenantStorage();
 
 let currentProductsUnsub: (() => void) | null = null;
 let currentProductsTenant: string | null = null;
+let productsRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let currentHeldCartsUnsub: (() => void) | null = null;
 let currentHeldCartsKey: string | null = null;
 
@@ -67,6 +69,10 @@ export const useProductStore = create<ProductState>()(
       isLoading: false,
 
       loadProducts: async () => {
+        if (productsRetryTimer) {
+          clearTimeout(productsRetryTimer);
+          productsRetryTimer = null;
+        }
         const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
         if (!tenantKey) return;
         if (currentProductsUnsub && currentProductsTenant === tenantKey) return;
@@ -77,6 +83,9 @@ export const useProductStore = create<ProductState>()(
         currentProductsTenant = tenantKey;
         set({ isLoading: get().products.length === 0 });
         const rawUnsub = onSnapshot(tenantCollection('products'), (snapshot) => {
+          if (!snapshot.metadata.fromCache) {
+            useSyncQueueStore.getState().setCloudReadError(null);
+          }
           const mapped = snapshot.docs.map((d) => {
             const p = d.data();
             return {
@@ -101,7 +110,16 @@ export const useProductStore = create<ProductState>()(
           set({ products: mapped, isLoading: false });
         }, (err) => {
           console.warn('Failed to load products from Firestore', err);
+          currentProductsUnsub = null;
+          currentProductsTenant = null;
+          useSyncQueueStore.getState().setCloudReadError(err?.message || 'Unable to load inventory from Firestore.');
           set({ isLoading: false });
+          if (!productsRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
+            productsRetryTimer = setTimeout(() => {
+              productsRetryTimer = null;
+              get().loadProducts().catch(() => {});
+            }, 8000);
+          }
         });
         const wrappedUnsub = () => {
           if (currentProductsUnsub === wrappedUnsub) {
@@ -396,6 +414,10 @@ export const useCartStore = create<CartState>()(
 );
 
 registerTenantResetHandler((nextTenantId) => {
+  if (productsRetryTimer) {
+    clearTimeout(productsRetryTimer);
+    productsRetryTimer = null;
+  }
   if (currentProductsUnsub) {
     try { currentProductsUnsub(); } catch {}
     currentProductsUnsub = null;

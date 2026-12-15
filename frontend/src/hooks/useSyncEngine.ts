@@ -138,6 +138,7 @@ export const useSyncEngine = () => {
   const pendingSales = useSyncQueueStore((s) => s.pendingSales);
   const lastSyncedAt = useSyncQueueStore((s) => s.lastSyncedAt);
   const syncError = useSyncQueueStore((s) => s.syncError);
+  const cloudReadError = useSyncQueueStore((s) => s.cloudReadError);
   const syncAll = useSyncQueueStore((s) => s.syncAll);
 
   useEffect(() => {
@@ -149,7 +150,7 @@ export const useSyncEngine = () => {
 
   const syncStatus: 'IDLE' | 'SYNCING' | 'ERROR' = isSyncing
     ? 'SYNCING'
-    : syncError
+    : syncError || cloudReadError
       ? 'ERROR'
       : 'IDLE';
 
@@ -160,6 +161,7 @@ export const useSyncEngine = () => {
     pendingSales,
     lastSyncedAt,
     syncStatus,
+    cloudReadError,
     syncAll,
     processQueue: syncAll,
   };

@@ -67,6 +67,7 @@ let currentProfileUnsub: (() => void) | null = null;
 let currentProfileUid: string | null = null;
 let currentUsersUnsub: (() => void) | null = null;
 let currentUsersTenant: string | null = null;
+let usersRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let currentPasswordReqsUnsub: (() => void) | null = null;
 let currentPasswordReqsTenant: string | null = null;
 
@@ -74,6 +75,10 @@ export function registerListener(unsub: () => void) {
   activeListeners.push(unsub);
 }
 export function unsubscribeAllListeners() {
+  if (usersRetryTimer) {
+    clearTimeout(usersRetryTimer);
+    usersRetryTimer = null;
+  }
   while (activeListeners.length > 0) {
     const unsub = activeListeners.pop();
     if (unsub) unsub();
@@ -719,6 +724,8 @@ export const useAuthStore = create<AuthState>()(
             }
           }, (err) => {
             console.warn('Failed to load profile from Firestore', err);
+            currentProfileUnsub = null;
+            currentProfileUid = null;
           });
           const wrappedUnsub = () => {
             if (currentProfileUnsub === wrappedUnsub) {
@@ -894,6 +901,10 @@ export const useAuthStore = create<AuthState>()(
       },
 
       loadUsers: async () => {
+        if (usersRetryTimer) {
+          clearTimeout(usersRetryTimer);
+          usersRetryTimer = null;
+        }
         const tenantKey = IS_SAAS_ENABLED ? getTenantContext()?.tenantId : 'legacy';
         if (!tenantKey) return;
         if (currentUsersUnsub && currentUsersTenant === tenantKey) return;
@@ -923,6 +934,14 @@ export const useAuthStore = create<AuthState>()(
             set({ users: loadedUsers });
           }, (err) => {
             console.warn('Failed to load users', err);
+            currentUsersUnsub = null;
+            currentUsersTenant = null;
+            if (!usersRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
+              usersRetryTimer = setTimeout(() => {
+                usersRetryTimer = null;
+                get().loadUsers().catch(() => {});
+              }, 8000);
+            }
           });
           const wrappedUnsub = () => {
             if (currentUsersUnsub === wrappedUnsub) {
@@ -1038,7 +1057,17 @@ export const useAuthStore = create<AuthState>()(
 );
 
 onAuthStateChanged(auth, async (firebaseUser) => {
-  if (!firebaseUser) return;
+  if (!firebaseUser) {
+    const state = useAuthStore.getState();
+    if (
+      state.isAuthenticated &&
+      state.token !== 'offline-cached-token' &&
+      !state.user?.id?.startsWith('local-')
+    ) {
+      await Promise.resolve(state.logout()).catch(() => {});
+    }
+    return;
+  }
   try {
     const token = await firebaseUser.getIdToken();
     useAuthStore.setState({ token });

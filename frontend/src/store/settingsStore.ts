@@ -10,6 +10,7 @@ import {
   registerTenantResetHandler,
 } from '../lib/tenantContext';
 import { registerListener } from './authStore';
+import { useSyncQueueStore } from './syncQueueStore';
 
 export interface CompanySettings {
   companyName: string;
@@ -91,10 +92,11 @@ const getDefaultSettingsValues = (businessName?: string) => ({
 
 let currentSettingsUnsub: (() => void) | null = null;
 let currentSettingsTenant: string | null = null;
+let settingsRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useSettingsStore = create<CompanySettings>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       ...getDefaultSettingsValues(),
       updateSettings: async (newSettings) => {
         set((state) => ({ ...state, ...newSettings }));
@@ -107,6 +109,10 @@ export const useSettingsStore = create<CompanySettings>()(
         }
       },
       loadSettings: async () => {
+        if (settingsRetryTimer) {
+          clearTimeout(settingsRetryTimer);
+          settingsRetryTimer = null;
+        }
         const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
         if (!tenantKey) return;
         if (currentSettingsUnsub && currentSettingsTenant === tenantKey) return;
@@ -116,11 +122,23 @@ export const useSettingsStore = create<CompanySettings>()(
         }
         currentSettingsTenant = tenantKey;
         const rawUnsub = onSnapshot(tenantDoc('settings', 'global'), (docSnap) => {
+          if (!docSnap.metadata.fromCache) {
+            useSyncQueueStore.getState().setCloudReadError(null);
+          }
           if (docSnap.exists()) {
             set((state) => ({ ...state, ...docSnap.data() }));
           }
         }, (error) => {
           console.error('Failed to load settings from Firestore', error);
+          currentSettingsUnsub = null;
+          currentSettingsTenant = null;
+          useSyncQueueStore.getState().setCloudReadError(error?.message || 'Unable to reach Firestore.');
+          if (!settingsRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
+            settingsRetryTimer = setTimeout(() => {
+              settingsRetryTimer = null;
+              get().loadSettings().catch(() => {});
+            }, 8000);
+          }
         });
         const wrappedUnsub = () => {
           if (currentSettingsUnsub === wrappedUnsub) {
@@ -141,6 +159,10 @@ export const useSettingsStore = create<CompanySettings>()(
 );
 
 registerTenantResetHandler((nextTenantId) => {
+  if (settingsRetryTimer) {
+    clearTimeout(settingsRetryTimer);
+    settingsRetryTimer = null;
+  }
   if (currentSettingsUnsub) {
     try { currentSettingsUnsub(); } catch {}
     currentSettingsUnsub = null;

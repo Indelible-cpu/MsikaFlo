@@ -83,12 +83,17 @@ interface ExpenseState {
 
 let currentExpensesUnsub: (() => void) | null = null;
 let currentExpensesKey: string | null = null;
+let expensesRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useExpenseStore = create<ExpenseState>()(
   (set, get) => ({
     expenses: [],
     isLoading: false,
     loadExpenses: async () => {
+      if (expensesRetryTimer) {
+        clearTimeout(expensesRetryTimer);
+        expensesRetryTimer = null;
+      }
       const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
       if (!tenantKey) return;
       const user = useAuthStore.getState().user;
@@ -168,7 +173,16 @@ export const useExpenseStore = create<ExpenseState>()(
         set({ expenses: mapped, isLoading: false });
       }, (err) => {
         console.error('Failed to load expenses from Firestore', err);
+        currentExpensesUnsub = null;
+        currentExpensesKey = null;
+        useSyncQueueStore.getState().setCloudReadError(err?.message || 'Unable to load expenses from Firestore.');
         set({ isLoading: false });
+        if (!expensesRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
+          expensesRetryTimer = setTimeout(() => {
+            expensesRetryTimer = null;
+            get().loadExpenses().catch(() => {});
+          }, 8000);
+        }
       });
       const wrappedUnsub = () => {
         if (currentExpensesUnsub === wrappedUnsub) {
@@ -582,6 +596,9 @@ export const useSaleStore = create<SaleState>()(
       const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
       const handleSnapshot = (snapshot: QuerySnapshot) => {
         const { consolidatedSales, pendingSalesList, isFromCache } = reconcileSalesSnapshot(snapshot, branchId);
+        if (!isFromCache) {
+          useSyncQueueStore.getState().setCloudReadError(null);
+        }
         saveSalesToCache(consolidatedSales);
         set({
           sales: consolidatedSales,
@@ -603,13 +620,16 @@ export const useSaleStore = create<SaleState>()(
               const rawQ = query(tenantCollection('sales'));
               const rawUnsub = onSnapshot(rawQ, { includeMetadataChanges: true }, handleSnapshot, (rawErr) => {
                 console.error('All sales queries failed:', rawErr);
+                currentSalesUnsub = null;
+                currentSalesKey = null;
+                useSyncQueueStore.getState().setCloudReadError(rawErr?.message || 'Unable to reach Firestore.');
                 set({ isLoading: false });
-                // Auto-recover listener after 10s so stale sessions heal automatically
-                if (!salesRetryTimer) {
+                // Auto-recover listener after 8s so stale sessions heal automatically
+                if (!salesRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
                   salesRetryTimer = setTimeout(() => {
                     salesRetryTimer = null;
                     get().loadSales().catch(() => {});
-                  }, 10000);
+                  }, 8000);
                 }
               });
               currentSalesUnsub = rawUnsub;
@@ -1062,12 +1082,17 @@ interface CreditState {
 
 let currentCreditsUnsub: (() => void) | null = null;
 let currentCreditsKey: string | null = null;
+let creditsRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useCreditStore = create<CreditState>()(
   (set, get) => ({
     credits: [],
     isLoading: false,
     loadCredits: async () => {
+      if (creditsRetryTimer) {
+        clearTimeout(creditsRetryTimer);
+        creditsRetryTimer = null;
+      }
       const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
       if (!tenantKey) return;
       const user = useAuthStore.getState().user;
@@ -1159,7 +1184,15 @@ export const useCreditStore = create<CreditState>()(
         set({ credits: active, isLoading: false });
       }, (err) => {
         console.warn('Failed to load credits from Firestore', err);
+        currentCreditsUnsub = null;
+        currentCreditsKey = null;
         set({ isLoading: false });
+        if (!creditsRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
+          creditsRetryTimer = setTimeout(() => {
+            creditsRetryTimer = null;
+            get().loadCredits().catch(() => {});
+          }, 8000);
+        }
       });
       const wrappedUnsub = () => {
         if (currentCreditsUnsub === wrappedUnsub) {
@@ -1354,12 +1387,17 @@ interface EmployeeState {
 
 let currentEmployeesUnsub: (() => void) | null = null;
 let currentEmployeesKey: string | null = null;
+let employeesRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useEmployeeStore = create<EmployeeState>()(
   (set, get) => ({
     employees: [],
     isLoading: false,
     loadEmployees: async () => {
+      if (employeesRetryTimer) {
+        clearTimeout(employeesRetryTimer);
+        employeesRetryTimer = null;
+      }
       const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
       if (!tenantKey) return;
       const user = useAuthStore.getState().user;
@@ -1416,7 +1454,15 @@ export const useEmployeeStore = create<EmployeeState>()(
         set({ employees: mapped, isLoading: false });
       }, (err) => {
         console.warn('Failed to load employees from Firestore', err);
+        currentEmployeesUnsub = null;
+        currentEmployeesKey = null;
         set({ isLoading: false });
+        if (!employeesRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
+          employeesRetryTimer = setTimeout(() => {
+            employeesRetryTimer = null;
+            get().loadEmployees().catch(() => {});
+          }, 8000);
+        }
       });
       const wrappedUnsub = () => {
         if (currentEmployeesUnsub === wrappedUnsub) {
@@ -1994,10 +2040,13 @@ export const useEmployeeStore = create<EmployeeState>()(
 );
 
 registerTenantResetHandler((nextTenantId) => {
-  if (salesRetryTimer) {
-    clearTimeout(salesRetryTimer);
-    salesRetryTimer = null;
-  }
+  [salesRetryTimer, expensesRetryTimer, creditsRetryTimer, employeesRetryTimer].forEach((timer) => {
+    if (timer) clearTimeout(timer);
+  });
+  salesRetryTimer = null;
+  expensesRetryTimer = null;
+  creditsRetryTimer = null;
+  employeesRetryTimer = null;
   if (salesCacheTimer) {
     clearTimeout(salesCacheTimer);
     salesCacheTimer = null;

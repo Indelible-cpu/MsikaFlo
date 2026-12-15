@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Shield, Sparkles, Landmark } from 'lucide-react';
 import { query, where, onSnapshot } from 'firebase/firestore';
-import { tenantCollection } from '../lib/firebase';
+import { nudgeFirestoreNetwork, tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
 import { hasFeature, getSubscriptionBannerState } from '../lib/entitlements';
 import { usePlatformLogo } from '../lib/platformBranding';
@@ -34,7 +34,7 @@ export default function Layout() {
   const loadCredits = useCreditStore(s => s.loadCredits);
   const { loadExpenses } = useExpenseStore();
   const { loadEmployees } = useEmployeeStore();
-  const { isOnline, isSyncing, pendingCount, syncAll } = useSyncEngine();
+  const { isOnline, isSyncing, pendingCount, cloudReadError, syncAll } = useSyncEngine();
   const { resolvedTheme, toggleTheme } = useThemeStore();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -283,6 +283,28 @@ export default function Layout() {
     return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
   }, []);
 
+  const reattachTenantListeners = () => {
+    if (IS_SAAS_ENABLED && !getTenantContext()?.tenantId) return;
+    loadSettings();
+    loadProducts();
+    loadSales();
+    loadProfile();
+    if (user?.id) loadHeldCarts(user.id);
+    loadExpenses();
+    loadCredits();
+    loadEmployees();
+    if (user?.id && user.role === 'ADMIN') {
+      loadPasswordRequests();
+      useAuthStore.getState().loadUsers();
+    }
+  };
+
+  const handleManualSync = async () => {
+    await nudgeFirestoreNetwork(true);
+    reattachTenantListeners();
+    await syncAll(true);
+  };
+
   useEffect(() => {
     if (IS_SAAS_ENABLED && !tenantCtx?.tenantId) return;
 
@@ -306,8 +328,14 @@ export default function Layout() {
       timers.push(setTimeout(() => useAuthStore.getState().loadUsers(), 2400));
     }
 
+    const onBrowserOnline = () => {
+      nudgeFirestoreNetwork(false).then(() => reattachTenantListeners()).catch(() => {});
+    };
+    window.addEventListener('online', onBrowserOnline);
+
     return () => {
       timers.forEach((t) => clearTimeout(t));
+      window.removeEventListener('online', onBrowserOnline);
     };
   }, [user?.id, user?.role, tenantCtx?.tenantId]);
 
@@ -737,16 +765,16 @@ export default function Layout() {
            {!isPlatformAdminOnly && (
              <>
                <button
-                 onClick={() => syncAll(true)}
+                 onClick={() => handleManualSync()}
                  disabled={isSyncing}
                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold backdrop-blur-sm transition active:scale-95 cursor-pointer ${
-                   pendingCount > 0
+                   pendingCount > 0 || (isOnline && cloudReadError)
                      ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40 hover:bg-amber-500/35 animate-pulse'
                      : isOnline
                        ? 'bg-black/20 text-green-200 border border-green-400/30'
                        : 'bg-red-500/25 text-red-200 border border-red-400/40'
                  }`}
-                 title={pendingCount > 0 ? `${pendingCount} offline record(s) pending. Tap to sync now.` : (isOnline ? 'All synced to cloud. Tap to force sync.' : 'Offline mode')}
+                 title={pendingCount > 0 ? `${pendingCount} offline record(s) pending. Tap to sync now.` : (cloudReadError ? 'Cloud connection interrupted. Tap to reconnect.' : (isOnline ? 'All synced to cloud. Tap to force sync.' : 'Offline mode'))}
                >
                  {isSyncing ? (
                    <>
@@ -757,6 +785,11 @@ export default function Layout() {
                    <>
                      <CloudUpload size={14} className="text-amber-300 shrink-0" />
                      <span className="text-amber-100 text-[11px] font-bold">{pendingCount} Pending</span>
+                   </>
+                 ) : isOnline && cloudReadError ? (
+                   <>
+                     <CloudOff size={14} className="text-amber-300 shrink-0" />
+                     <span className="text-amber-100 text-[11px] font-bold">Reconnecting</span>
                    </>
                  ) : isOnline ? (
                    <>
@@ -1024,7 +1057,7 @@ export default function Layout() {
               {/* Desktop Live Sync Status Widget */}
               <div className="mt-3 w-full px-1">
                 <div className={`p-2 rounded-xl border flex items-center justify-between gap-2 text-xs backdrop-blur-sm transition ${
-                  pendingCount > 0
+                  pendingCount > 0 || (isOnline && cloudReadError)
                     ? 'bg-amber-950/40 border-amber-500/50 text-amber-200 shadow-sm'
                     : isOnline
                       ? 'bg-blue-950/40 border-blue-500/30 text-blue-200'
@@ -1035,6 +1068,8 @@ export default function Layout() {
                       <CloudUpload size={16} className="animate-spin text-amber-300 shrink-0" />
                     ) : pendingCount > 0 ? (
                       <CloudUpload size={16} className="animate-bounce text-amber-400 shrink-0" />
+                    ) : isOnline && cloudReadError ? (
+                      <CloudOff size={16} className="text-amber-400 shrink-0" />
                     ) : isOnline ? (
                       <Cloud size={16} className="text-green-400 shrink-0" />
                     ) : (
@@ -1042,17 +1077,17 @@ export default function Layout() {
                     )}
                     <div className="flex flex-col truncate">
                       <span className="font-bold truncate text-[11px]">
-                        {isSyncing ? 'Syncing with cloud...' : (pendingCount > 0 ? `${pendingCount} Pending Sync` : (isOnline ? 'Cloud Synced' : 'Offline Mode'))}
+                        {isSyncing ? 'Syncing with cloud...' : (pendingCount > 0 ? `${pendingCount} Pending Sync` : (isOnline && cloudReadError ? 'Cloud Reconnecting...' : (isOnline ? 'Cloud Synced' : 'Offline Mode')))}
                       </span>
                       <span className="text-[9px] opacity-75 truncate">
-                        {pendingCount > 0 ? 'Saved locally on device' : (isOnline ? 'Auto-sync active' : 'Will sync on reconnect')}
+                        {pendingCount > 0 ? 'Saved locally on device' : (isOnline && cloudReadError ? 'Tap Sync to reload data' : (isOnline ? 'Auto-sync active' : 'Will sync on reconnect'))}
                       </span>
                     </div>
                   </div>
 
-                  {(pendingCount > 0 || !isOnline || isSyncing) && (
+                  {(pendingCount > 0 || !isOnline || isSyncing || !!cloudReadError) && (
                     <button
-                      onClick={() => syncAll(true)}
+                      onClick={() => handleManualSync()}
                       disabled={isSyncing}
                       className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 active:scale-95 text-blue-950 font-black text-[10px] rounded-lg transition disabled:opacity-50 shrink-0 shadow-xs cursor-pointer"
                       title="Force immediate synchronization with cloud"
