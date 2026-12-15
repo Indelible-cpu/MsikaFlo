@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Shield, Sparkles, Landmark } from 'lucide-react';
+import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Shield, Sparkles, Landmark, Building2, DollarSign, Image as ImageIcon, LifeBuoy } from 'lucide-react';
 import { query, where, onSnapshot } from 'firebase/firestore';
 import { nudgeFirestoreNetwork, tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
 import { hasFeature, getSubscriptionBannerState } from '../lib/entitlements';
-import { usePlatformLogo } from '../lib/platformBranding';
+import { useAdminNavCounts, usePlatformLogo } from '../lib/platformBranding';
 import MediaImage from './MediaImage';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -52,8 +52,13 @@ export default function Layout() {
         .catch(() => {});
     }
   }, [user?.id, user?.isSuperAdmin, tenantCtx?.tenantId]);
-  const isPlatformAdminOnly = IS_SAAS_ENABLED && !!user?.isSuperAdmin && !tenantCtx?.tenantId;
+  const isSuperAdminUser = IS_SAAS_ENABLED && (user?.isSuperAdmin === true || tenantCtx?.isSuperAdmin === true);
+  const isPlatformAdminOnly = isSuperAdminUser && !tenantCtx?.tenantId;
   const subBanner = getSubscriptionBannerState();
+  const isSuspendedTenant = IS_SAAS_ENABLED && subBanner.isBlocked && !isPlatformAdminOnly;
+  const hideShopBottomNav = isSuperAdminUser || isSuspendedTenant || location.pathname.startsWith('/admin');
+  const activeAdminTab = new URLSearchParams(location.search).get('tab') || 'tenants';
+  const adminCounts = useAdminNavCounts();
   const storefrontPath = IS_SAAS_ENABLED
     ? (tenantCtx?.slug ? `/s/${tenantCtx.slug}` : '')
     : '/store';
@@ -61,7 +66,7 @@ export default function Layout() {
 
   // Listen to pending online orders count in real time
   useEffect(() => {
-    if (IS_SAAS_ENABLED && !tenantCtx?.tenantId) return;
+    if (IS_SAAS_ENABLED && (!tenantCtx?.tenantId || subBanner.isBlocked)) return;
     if (!hasFeature('storefrontEnabled')) return;
     try {
       const q = query(tenantCollection('onlineOrders'), where('status', '==', 'PENDING'));
@@ -74,12 +79,12 @@ export default function Layout() {
     } catch (e) {
       console.warn('Error setting up online orders count', e);
     }
-  }, [tenantCtx?.tenantId]);
+  }, [tenantCtx?.tenantId, subBanner.isBlocked]);
 
   // Real-time in-app notifications for authorized managers & admins (when Staff Portal is open)
   useEffect(() => {
     if (!user || user.role === 'CASHIER') return;
-    if (IS_SAAS_ENABLED && !tenantCtx?.tenantId) return;
+    if (IS_SAAS_ENABLED && (!tenantCtx?.tenantId || subBanner.isBlocked)) return;
 
     const sessionStart = Date.now();
     const seenSaleIds = new Set<string>();
@@ -284,7 +289,7 @@ export default function Layout() {
   }, []);
 
   const reattachTenantListeners = () => {
-    if (IS_SAAS_ENABLED && !getTenantContext()?.tenantId) return;
+    if (IS_SAAS_ENABLED && (!getTenantContext()?.tenantId || getSubscriptionBannerState().isBlocked)) return;
     loadSettings();
     loadProducts();
     loadSales();
@@ -306,7 +311,7 @@ export default function Layout() {
   };
 
   useEffect(() => {
-    if (IS_SAAS_ENABLED && !tenantCtx?.tenantId) return;
+    if (IS_SAAS_ENABLED && (!tenantCtx?.tenantId || subBanner.isBlocked)) return;
 
     // Critical data — loads on mount
     loadSettings();
@@ -337,7 +342,7 @@ export default function Layout() {
       timers.forEach((t) => clearTimeout(t));
       window.removeEventListener('online', onBrowserOnline);
     };
-  }, [user?.id, user?.role, tenantCtx?.tenantId]);
+  }, [user?.id, user?.role, tenantCtx?.tenantId, subBanner.isBlocked]);
 
   // System Lock Logic
   useEffect(() => {
@@ -761,6 +766,18 @@ export default function Layout() {
           </div>
         </div>
         <div className="flex items-center gap-3">
+           {/* Super Admin mobile menu button (replaces shop bottom bar More button) */}
+           {hideShopBottomNav && (
+             <button
+               type="button"
+               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+               className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
+               title="Open Super Admin menu"
+               aria-label="Open Super Admin menu"
+             >
+               <Menu size={20} />
+             </button>
+           )}
            {/* Sync Status Badge & Action (hidden on standalone Super Admin) */}
            {!isPlatformAdminOnly && (
              <>
@@ -1107,7 +1124,7 @@ export default function Layout() {
           onKeyDown={handleNavKeyDown}
           className="flex-1 overflow-y-auto p-4 space-y-1.5 custom-scrollbar"
         >
-          {!isPlatformAdminOnly && (
+          {!isPlatformAdminOnly && !isSuspendedTenant && (
             <>
               <Link to="/" className={navLinkClass('/', true)}>
                 <LayoutDashboard size={20} /> <span>Dashboard</span>
@@ -1119,7 +1136,7 @@ export default function Layout() {
             </>
           )}
 
-          {hasFeature('storefrontEnabled') && !isPlatformAdminOnly && (
+          {hasFeature('storefrontEnabled') && !isPlatformAdminOnly && !isSuspendedTenant && (
             <>
               <Link to="/online-orders" className={navLinkClass('/online-orders')}>
                 <ShoppingBag size={20} /> 
@@ -1149,7 +1166,7 @@ export default function Layout() {
             </>
           )}
 
-          {!isPlatformAdminOnly && (
+          {!isPlatformAdminOnly && !isSuspendedTenant && (
             <>
               <Link to="/product-finder" className={navLinkClass('/product-finder', true)}>
                 <Search size={20} /> <span>Find Product</span>
@@ -1201,22 +1218,68 @@ export default function Layout() {
             </>
           )}
 
-          {IS_SAAS_ENABLED && (tenantCtx?.isSuperAdmin || user?.isSuperAdmin) && (
-            <Link to="/admin" className={navLinkClass('/admin')}>
-              <Shield size={20} className="text-emerald-300" /> <span>Super Admin</span>
+          {isSuspendedTenant && (
+            <Link to="/billing" onClick={() => setMobileMenuOpen(false)} className={navLinkClass('/billing')}>
+              <Sparkles size={20} className="text-amber-300" /> <span>Plan &amp; Billing</span>
             </Link>
+          )}
+
+          {IS_SAAS_ENABLED && isSuperAdminUser && (
+            <div className="space-y-1">
+              <div className="px-3 pt-1 pb-1.5 text-[10px] font-black uppercase tracking-wider text-emerald-300/90 flex items-center gap-1.5">
+                <Shield size={12} /> <span>System Administration</span>
+              </div>
+              {([
+                { id: 'tenants', label: 'Businesses', count: adminCounts.tenants, icon: Building2 },
+                { id: 'payments', label: 'Payments', count: adminCounts.payments, icon: CreditCard },
+                { id: 'accounts', label: 'Receiving Accounts', icon: DollarSign },
+                { id: 'branding', label: 'MsikaFlo Logo & Profile', icon: ImageIcon },
+                { id: 'packages', label: 'Packages', count: adminCounts.packages, icon: Package },
+                { id: 'support', label: 'Support', count: adminCounts.support, icon: LifeBuoy },
+                { id: 'logs', label: 'Provisioning', count: adminCounts.logs, icon: AlertTriangle },
+              ] as Array<{ id: string; label: string; count?: number; icon: any }>).map((item) => {
+                const Icon = item.icon;
+                const isActive = location.pathname === '/admin' && activeAdminTab === item.id;
+                return (
+                  <Link
+                    key={item.id}
+                    to={`/admin?tab=${item.id}`}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={`flex items-center justify-between gap-2.5 p-2.5 rounded-lg transition font-medium text-sm ${
+                      isActive
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'hover:bg-blue-800 text-blue-100 hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Icon size={18} className="shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {typeof item.count === 'number' && (
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                        isActive ? 'bg-white/20 text-white' : 'bg-blue-950/60 text-blue-200'
+                      }`}>
+                        {item.count}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
           )}
         </nav>
 
         {/* User Profile & Footer Actions */}
         <div className="p-4 border-t border-blue-700/50 bg-blue-900/30 pb-safe md:pb-4 mt-auto">
           <div className="flex items-center justify-between mb-3 gap-2">
-            {!isPlatformAdminOnly ? (
+            {!isPlatformAdminOnly && !isSuspendedTenant ? (
               <Link to="/settings" className="flex items-center gap-3 p-2.5 rounded-lg hover:bg-blue-800 text-blue-100 transition font-medium flex-1">
                 <SettingsIcon size={20} /> <span>Settings</span>
               </Link>
             ) : (
-              <div className="text-xs font-bold text-emerald-300 px-2">Platform Admin Mode</div>
+              <div className="text-xs font-bold text-emerald-300 px-2">
+                {isSuspendedTenant ? 'Subscription Restricted' : 'Platform Admin Mode'}
+              </div>
             )}
             <button
               onClick={toggleTheme}
@@ -1268,8 +1331,8 @@ export default function Layout() {
         </div>
       </aside>
       
-      <main className="flex-1 overflow-auto bg-gray-50 pt-24 md:pt-0 pb-16 md:pb-0 h-full w-full">
-        {IS_SAAS_ENABLED && (subBanner.isTrial || subBanner.isGrace) && !subBanner.isBlocked && (
+      <main className={`flex-1 overflow-auto bg-gray-50 pt-24 md:pt-0 ${hideShopBottomNav ? 'pb-4' : 'pb-16'} md:pb-0 h-full w-full`}>
+        {IS_SAAS_ENABLED && !isPlatformAdminOnly && (subBanner.isTrial || subBanner.isGrace) && !subBanner.isBlocked && (
           <div className={`px-4 py-2 text-xs font-bold flex items-center justify-between gap-2 ${
             subBanner.isGrace
               ? 'bg-rose-600 text-white'
@@ -1295,35 +1358,37 @@ export default function Layout() {
         <Outlet />
       </main>
 
-      {/* Mobile Bottom Navigation */}
-      <div className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t flex justify-around items-center pb-safe z-40 shadow-[0_-2px_10px_rgba(0,0,0,0.05)]">
-        <Link to="/" className={`flex flex-col items-center py-2 px-3 ${location.pathname === '/' ? 'text-primary' : 'text-gray-500'}`}>
-          <LayoutDashboard size={20} className="mb-1" />
-          <span className="text-[10px] font-medium">Dashboard</span>
-        </Link>
-        
-        <Link to="/product-finder" className={`flex flex-col items-center py-2 px-3 ${location.pathname === '/product-finder' ? 'text-primary' : 'text-gray-500'}`}>
-          <Search size={22} className="mb-1" />
-          <span className="text-[10px] font-medium mt-0.5">Find</span>
-        </Link>
-        
-        <Link to="/pos" className={`flex flex-col items-center py-2 px-3 ${location.pathname === '/pos' ? 'text-primary' : 'text-gray-500'}`}>
-          <ShoppingCart size={22} className="mb-1" />
-          <span className="text-[10px] font-medium mt-0.5">POS</span>
-        </Link>
-        
-        {isAdmin && (
-          <Link to="/inventory" className={`flex flex-col items-center py-2 px-3 ${location.pathname === '/inventory' ? 'text-primary' : 'text-gray-500'}`}>
-            <Package size={20} className="mb-1" />
-            <span className="text-[10px] font-medium">Inventory</span>
+      {/* Mobile Bottom Navigation (hidden for Super Admin & /admin routes) */}
+      {!hideShopBottomNav && (
+        <div className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t flex justify-around items-center pb-safe z-40 shadow-[0_-2px_10px_rgba(0,0,0,0.05)]">
+          <Link to="/" className={`flex flex-col items-center py-2 px-3 ${location.pathname === '/' ? 'text-primary' : 'text-gray-500'}`}>
+            <LayoutDashboard size={20} className="mb-1" />
+            <span className="text-[10px] font-medium">Dashboard</span>
           </Link>
-        )}
-        
-        <button onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className={`flex flex-col items-center py-2 px-3 text-gray-500`}>
-          <Menu size={20} className="mb-1" />
-          <span className="text-[10px] font-medium">More</span>
-        </button>
-      </div>
+          
+          <Link to="/product-finder" className={`flex flex-col items-center py-2 px-3 ${location.pathname === '/product-finder' ? 'text-primary' : 'text-gray-500'}`}>
+            <Search size={22} className="mb-1" />
+            <span className="text-[10px] font-medium mt-0.5">Find</span>
+          </Link>
+          
+          <Link to="/pos" className={`flex flex-col items-center py-2 px-3 ${location.pathname === '/pos' ? 'text-primary' : 'text-gray-500'}`}>
+            <ShoppingCart size={22} className="mb-1" />
+            <span className="text-[10px] font-medium mt-0.5">POS</span>
+          </Link>
+          
+          {isAdmin && (
+            <Link to="/inventory" className={`flex flex-col items-center py-2 px-3 ${location.pathname === '/inventory' ? 'text-primary' : 'text-gray-500'}`}>
+              <Package size={20} className="mb-1" />
+              <span className="text-[10px] font-medium">Inventory</span>
+            </Link>
+          )}
+          
+          <button onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className={`flex flex-col items-center py-2 px-3 text-gray-500`}>
+            <Menu size={20} className="mb-1" />
+            <span className="text-[10px] font-medium">More</span>
+          </button>
+        </div>
+      )}
 
       {/* Urgent Official Warning Modal Popup */}
       {activeWarningModal && (

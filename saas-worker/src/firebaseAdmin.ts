@@ -245,6 +245,61 @@ export async function fsListCollection<T = Record<string, any>>(
   }));
 }
 
+export async function fsListAllDocPaths(env: Env, collectionPath: string): Promise<string[]> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const cleanPath = collectionPath.replace(/^\/+/, '');
+  const prefix = `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/`;
+  const paths: string[] = [];
+  let pageToken = '';
+
+  while (true) {
+    const qs = new URLSearchParams({ pageSize: '300' });
+    if (pageToken) qs.set('pageToken', pageToken);
+    const url = `https://firestore.googleapis.com/v1/${prefix}${cleanPath}?${qs}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (res.status === 404) break;
+    if (!res.ok) throw new Error(`Firestore list failed (${res.status}): ${await res.text()}`);
+    const body = (await res.json()) as { documents?: Array<{ name: string }>; nextPageToken?: string };
+    for (const doc of body.documents || []) {
+      if (doc.name.startsWith(prefix)) {
+        paths.push(doc.name.slice(prefix.length));
+      }
+    }
+    if (!body.nextPageToken) break;
+    pageToken = body.nextPageToken;
+  }
+
+  return paths;
+}
+
+export async function fsBatchDelete(env: Env, docPaths: string[]): Promise<number> {
+  if (!docPaths.length) return 0;
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents:commit`;
+  const chunkSize = 200;
+  let deleted = 0;
+
+  for (let i = 0; i < docPaths.length; i += chunkSize) {
+    const chunk = docPaths.slice(i, i + chunkSize);
+    const writes = chunk.map((p) => ({
+      delete: `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${p.replace(/^\/+/, '')}`,
+    }));
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ writes }),
+    });
+    if (!res.ok) throw new Error(`Firestore batch delete failed (${res.status}): ${await res.text()}`);
+    deleted += chunk.length;
+  }
+  return deleted;
+}
+
 export async function fsBatchWrite(
   env: Env,
   writes: Array<{ docPath: string; data: Record<string, unknown>; createOnly?: boolean }>,

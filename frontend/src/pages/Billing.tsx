@@ -92,7 +92,7 @@ const FALLBACK_ACCOUNTS: BillingAccountChannel[] = [
 ];
 
 export default function Billing() {
-  const { refreshTenantSession, user } = useAuthStore();
+  const { refreshTenantSession, user, logout } = useAuthStore();
   const { pendingCount, isSyncing, syncAll } = useSyncEngine();
 
   const ctx = getTenantContext();
@@ -276,13 +276,35 @@ export default function Billing() {
 
       {/* Suspended / Clock Lock Notice with Offline Queue Rescue */}
       {banner.isBlocked && (
-        <div className="p-5 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-950 space-y-3 shadow-sm">
-          <div className="flex items-start gap-3">
-            <ShieldAlert className="text-rose-600 shrink-0 mt-0.5" size={24} />
-            <div className="flex-1">
-              <h2 className="font-black text-base text-rose-900">Workspace Access Restricted</h2>
-              <p className="text-xs sm:text-sm text-rose-800 mt-0.5">{banner.reason}</p>
+        <div className="p-5 sm:p-6 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-950 space-y-4 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-start gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center shrink-0">
+              <ShieldAlert className="text-rose-600" size={24} />
             </div>
+            <div className="flex-1 space-y-1.5">
+              <h2 className="font-black text-base sm:text-lg text-rose-900">
+                {ctx?.subscriptionStatus === 'suspended'
+                  ? `Account Suspended — ${ctx.businessName}`
+                  : 'Workspace Access Restricted'}
+              </h2>
+              <p className="text-xs sm:text-sm text-rose-800 leading-relaxed">
+                {ctx?.subscriptionStatus === 'suspended'
+                  ? `Your business subscription is currently suspended. POS checkout, Inventory, Sales, Reports, and Storefront cannot be used until your subscription is renewed and activated by Indelible Technologies.`
+                  : banner.reason}
+              </p>
+              <p className="text-xs text-rose-700 font-semibold">
+                {user?.role === 'ADMIN'
+                  ? 'Pay for your plan below and submit your payment proof to restore full access, or click Sync License Status if you have already been reactivated.'
+                  : 'Please ask your Business Administrator to renew the subscription, or sign out below.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => logout()}
+              className="px-3.5 py-2 rounded-xl bg-white hover:bg-rose-100 border border-rose-200 text-rose-800 text-xs font-bold shrink-0 self-start cursor-pointer"
+            >
+              Sign Out
+            </button>
           </div>
           {pendingCount > 0 && (
             <div className="p-3 rounded-xl bg-white border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

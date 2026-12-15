@@ -3,6 +3,37 @@ import { SAAS_API_URL } from './tenantContext';
 
 const BRANDING_CACHE_KEY = 'msikaflo-platform-logo';
 const BRANDING_EVENT = 'msikaflo-branding-updated';
+const ADMIN_COUNTS_EVENT = 'msikaflo-admin-counts';
+
+export interface AdminNavCounts {
+  tenants?: number;
+  payments?: number;
+  packages?: number;
+  support?: number;
+  logs?: number;
+}
+
+let cachedAdminCounts: AdminNavCounts = {};
+
+export function setAdminNavCounts(counts: AdminNavCounts): void {
+  cachedAdminCounts = counts;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(ADMIN_COUNTS_EVENT, { detail: counts }));
+  }
+}
+
+export function useAdminNavCounts(): AdminNavCounts {
+  const [counts, setCounts] = useState<AdminNavCounts>(() => cachedAdminCounts);
+  useEffect(() => {
+    const onUpdate = (e: Event) => {
+      const next = (e as CustomEvent<AdminNavCounts>).detail;
+      if (next) setCounts(next);
+    };
+    window.addEventListener(ADMIN_COUNTS_EVENT, onUpdate);
+    return () => window.removeEventListener(ADMIN_COUNTS_EVENT, onUpdate);
+  }, []);
+  return counts;
+}
 
 export function getCachedPlatformLogo(): string {
   try {

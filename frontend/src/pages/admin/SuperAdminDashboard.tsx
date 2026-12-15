@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
@@ -8,8 +9,7 @@ import {
   DollarSign,
   Eye,
   Image as ImageIcon,
-  LifeBuoy,
-  Package,
+  Loader2,
   Trash2,
   Upload,
   User,
@@ -19,7 +19,7 @@ import {
 import { toast } from 'sonner';
 import { auth } from '../../lib/firebase';
 import { SAAS_API_URL, type PackageId, type SubscriptionStatus } from '../../lib/tenantContext';
-import { setCachedPlatformLogo, usePlatformLogo } from '../../lib/platformBranding';
+import { setAdminNavCounts, setCachedPlatformLogo, usePlatformLogo } from '../../lib/platformBranding';
 import { useAuthStore } from '../../store/authStore';
 import { compressDataUrl } from '../../services/mediaService';
 
@@ -160,10 +160,45 @@ function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<strin
   });
 }
 
+const VALID_ADMIN_TABS: AdminTab[] = ['tenants', 'payments', 'accounts', 'branding', 'packages', 'support', 'logs'];
+
+const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = {
+  tenants: {
+    title: 'Businesses',
+    subtitle: 'Manage subscribed shops, activate or suspend access, extend periods, review payment proofs, or delete inactive tenants.',
+  },
+  payments: {
+    title: 'Payments',
+    subtitle: 'Verify external Airtel Money, TNM Mpamba, NBS Bank, and National Bank payment submissions.',
+  },
+  accounts: {
+    title: 'Receiving Accounts',
+    subtitle: 'Configure the official Indelible Technologies payment numbers shown to all tenants on Plan & Billing.',
+  },
+  branding: {
+    title: 'MsikaFlo Logo & Profile',
+    subtitle: 'Customize the MsikaFlo platform logo and your Super Admin display name and photo.',
+  },
+  packages: {
+    title: 'Subscription Packages',
+    subtitle: 'Review active MsikaFlo subscription tiers, pricing, and feature/quota limits.',
+  },
+  support: {
+    title: 'Support Tickets',
+    subtitle: 'Respond to and resolve support requests submitted by tenant businesses.',
+  },
+  logs: {
+    title: 'Provisioning Logs',
+    subtitle: 'Inspect automatic workspace creation status and any provisioning errors.',
+  },
+};
+
 export default function SuperAdminDashboard() {
+  const [searchParams] = useSearchParams();
+  const rawTab = (searchParams.get('tab') || 'tenants') as AdminTab;
+  const activeTab: AdminTab = VALID_ADMIN_TABS.includes(rawTab) ? rawTab : 'tenants';
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<AdminTab>('tenants');
   const [search, setSearch] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const platformLogoUrl = usePlatformLogo();
@@ -173,6 +208,8 @@ export default function SuperAdminDashboard() {
   const [logoDraft, setLogoDraft] = useState('');
   const [adminNameDraft, setAdminNameDraft] = useState(user?.name || 'Super Admin');
   const [adminPicDraft, setAdminPicDraft] = useState(user?.profilePic || '');
+  const [deleteTarget, setDeleteTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [proofModal, setProofModal] = useState<{
     businessName: string;
     records: OverviewResponse['payments'];
@@ -200,6 +237,13 @@ export default function SuperAdminDashboard() {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to load Indelible Admin Console.');
       setData(json);
+      setAdminNavCounts({
+        tenants: Array.isArray(json.tenants) ? json.tenants.length : 0,
+        payments: Array.isArray(json.payments) ? json.payments.length : 0,
+        packages: Array.isArray(json.packages) ? json.packages.length : 0,
+        support: Number(json.kpis?.openSupportTickets ?? 0),
+        logs: Array.isArray(json.provisioningLogs) ? json.provisioningLogs.length : 0,
+      });
       if (json.billingAccountsConfig) {
         setAccountsForm((prev) => ({ ...prev, ...json.billingAccountsConfig }));
       }
@@ -255,6 +299,34 @@ export default function SuperAdminDashboard() {
       await fetchOverview();
     } catch (err: any) {
       toast.error(err?.message || 'Update failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const confirmDeleteTenant = async () => {
+    if (!auth.currentUser || !deleteTarget) return;
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      toast.error('Please type DELETE to confirm permanent tenant removal.');
+      return;
+    }
+    setBusyKey(`del:${deleteTarget.id}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/tenants/${encodeURIComponent(deleteTarget.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Failed to delete tenant.');
+      toast.success(`Deleted "${deleteTarget.businessName}" permanently.`, {
+        description: `${json.deletedDocs ?? 0} records and ${json.deletedAuthUsers ?? 0} account(s) removed.`,
+      });
+      setDeleteTarget(null);
+      setDeleteConfirmText('');
+      await fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not delete tenant.');
     } finally {
       setBusyKey(null);
     }
@@ -481,34 +553,12 @@ export default function SuperAdminDashboard() {
             </div>
           </div>
 
-          {/* Tabs */}
-          <div className="flex flex-wrap gap-2">
-            {([
-              { id: 'tenants', label: `Businesses (${data.tenants.length})`, icon: Building2 },
-              { id: 'payments', label: `Payments (${data.payments.length})`, icon: CreditCard },
-              { id: 'accounts', label: 'Receiving Accounts', icon: DollarSign },
-              { id: 'branding', label: 'MsikaFlo Logo & Profile', icon: ImageIcon },
-              { id: 'packages', label: `Packages (${data.packages.length})`, icon: Package },
-              { id: 'support', label: `Support (${data.kpis.openSupportTickets})`, icon: LifeBuoy },
-              { id: 'logs', label: `Provisioning (${data.provisioningLogs.length})`, icon: AlertTriangle },
-            ] as const).map((t) => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setActiveTab(t.id)}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition ${
-                    activeTab === t.id
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <Icon size={14} />
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
+          {/* Active Section Heading (navigated from left sidebar) */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            <div>
+              <h2 className="text-lg font-black text-slate-900">{ADMIN_TAB_TITLES[activeTab].title}</h2>
+              <p className="text-xs text-slate-500">{ADMIN_TAB_TITLES[activeTab].subtitle}</p>
+            </div>
           </div>
 
           {/* Tenants Tab */}
@@ -615,6 +665,19 @@ export default function SuperAdminDashboard() {
                                 Reactivate
                               </button>
                             )}
+                            <button
+                              type="button"
+                              disabled={busyKey === t.id || busyKey === `del:${t.id}`}
+                              onClick={() => {
+                                setDeleteTarget(t);
+                                setDeleteConfirmText('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700 font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                              title="Permanently delete tenant workspace and user accounts"
+                            >
+                              <Trash2 size={12} />
+                              <span>Delete</span>
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1206,6 +1269,89 @@ export default function SuperAdminDashboard() {
                 </div>
               );
             })()}
+          </div>
+        </div>
+      )}
+
+      {/* Permanent Tenant Deletion Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!busyKey) setDeleteTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-rose-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-rose-100 bg-rose-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-rose-800">
+                <AlertTriangle size={18} className="shrink-0" />
+                <h3 className="font-black text-sm">Delete Business Permanently</h3>
+              </div>
+              <button
+                type="button"
+                disabled={!!busyKey}
+                onClick={() => setDeleteTarget(null)}
+                className="p-1 rounded-lg text-rose-500 hover:bg-rose-100 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <div className="font-black text-slate-900 text-sm">{deleteTarget.businessName}</div>
+                <div className="text-slate-600">{deleteTarget.ownerEmail}</div>
+                <div className="font-mono text-[11px] text-slate-400">
+                  ID: {deleteTarget.id} &bull; /s/{deleteTarget.slug} &bull; {deleteTarget.subscriptionStatus.toUpperCase()}
+                </div>
+              </div>
+              <p className="text-rose-800 leading-relaxed font-medium">
+                This will permanently remove this tenant&apos;s Firestore workspace (products, sales, expenses, staff, settings, storefront slug) and delete their shop user login accounts. This cannot be undone.
+              </p>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1.5">
+                  Type <span className="font-mono text-rose-700">DELETE</span> to confirm:
+                </label>
+                <input
+                  type="text"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="DELETE"
+                  autoFocus
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono text-xs focus:ring-2 focus:ring-rose-500 outline-none"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={!!busyKey}
+                  onClick={() => setDeleteTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!!busyKey || deleteConfirmText.trim().toUpperCase() !== 'DELETE'}
+                  onClick={confirmDeleteTenant}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {busyKey === `del:${deleteTarget.id}` ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      <span>Deleting...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 size={14} />
+                      <span>Delete Tenant</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

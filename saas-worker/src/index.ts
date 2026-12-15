@@ -4,9 +4,11 @@ import {
   adminSetCustomClaims,
   adminUpdateUserPasswordAndState,
   createFirebaseCustomToken,
+  fsBatchDelete,
   fsBatchWrite,
   fsDeleteDoc,
   fsGetDoc,
+  fsListAllDocPaths,
   fsListCollection,
   fsSetDoc,
   sendFcmMessages,
@@ -1180,6 +1182,110 @@ export default {
           }, false);
 
           return jsonResponse(request, env, { ok: true });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/tenants\/[^/]+$/) && request.method === 'DELETE') {
+          const tenantId = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+          if (!tenantId) return jsonResponse(request, env, { error: 'Tenant ID is required.' }, 400);
+
+          const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${tenantId}`);
+          if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
+
+          const tenantUsers = await fsListCollection<{ email?: string }>(env, `tenants/${tenantId}/users`, 300);
+          const tenantEmployees = await fsListCollection(env, `tenants/${tenantId}/employees`, 300);
+
+          const subcollectionPaths: string[] = [];
+          for (const u of tenantUsers) {
+            const held = await fsListAllDocPaths(env, `tenants/${tenantId}/users/${u.id}/heldCarts`);
+            subcollectionPaths.push(...held);
+          }
+          for (const emp of tenantEmployees) {
+            const [adv, sal] = await Promise.all([
+              fsListAllDocPaths(env, `tenants/${tenantId}/employees/${emp.id}/advanceHistory`),
+              fsListAllDocPaths(env, `tenants/${tenantId}/employees/${emp.id}/salaryHistory`),
+            ]);
+            subcollectionPaths.push(...adv, ...sal);
+          }
+
+          const collectionsToDelete = [
+            'settings',
+            'users',
+            'products',
+            'media',
+            'sales',
+            'expenses',
+            'stationeryServices',
+            'employees',
+            'branches',
+            'auditLogs',
+            'passwordRequests',
+            'onlineOrders',
+            'storefrontAnalytics',
+            'mraPayments',
+          ];
+
+          const tenantDocPaths: string[] = [...subcollectionPaths];
+          for (const col of collectionsToDelete) {
+            const paths = await fsListAllDocPaths(env, `tenants/${tenantId}/${col}`);
+            tenantDocPaths.push(...paths);
+          }
+
+          const deletedDocs = await fsBatchDelete(env, tenantDocPaths);
+
+          // Delete Firebase Auth users belonging strictly to this tenant (never Super Admins)
+          const superEmails = new Set(
+            String(env.SUPER_ADMIN_EMAILS || '')
+              .split(',')
+              .map((s) => s.trim().toLowerCase())
+              .filter(Boolean),
+          );
+          let deletedAuthUsers = 0;
+          for (const u of tenantUsers) {
+            const emailLower = String(u.email || '').trim().toLowerCase();
+            if (!u.id || u.id === caller.uid || (emailLower && superEmails.has(emailLower))) continue;
+            await adminDeleteAuthUser(env, u.id).catch(() => {});
+            deletedAuthUsers += 1;
+          }
+
+          // Delete slug reservation if pointing to this tenant
+          if (tenant.slug) {
+            const slugDoc = await fsGetDoc<{ tenantId?: string }>(env, `storeSlugs/${tenant.slug}`).catch(() => null);
+            if (slugDoc?.tenantId === tenantId) {
+              await fsDeleteDoc(env, `storeSlugs/${tenant.slug}`).catch(() => {});
+            }
+          }
+
+          // Delete open/closed support tickets belonging to this tenant
+          const tickets = await fsListCollection<{ tenantId?: string }>(env, 'supportTickets', 500).catch(() => []);
+          const ticketPaths = tickets.filter((tk) => tk.tenantId === tenantId).map((tk) => `supportTickets/${tk.id}`);
+          await fsBatchDelete(env, ticketPaths).catch(() => {});
+
+          // Delete R2 objects if configured
+          if (env.MEDIA_BUCKET) {
+            try {
+              const listed = await env.MEDIA_BUCKET.list({ prefix: `${tenantId}/` });
+              if (listed.objects.length > 0) {
+                await Promise.all(listed.objects.map((o) => env.MEDIA_BUCKET!.delete(o.key)));
+              }
+            } catch {
+              // ignore non-critical R2 cleanup errors
+            }
+          }
+
+          await fsDeleteDoc(env, `tenants/${tenantId}`);
+
+          await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: 'ADMIN_TENANT_DELETED',
+            tenantId,
+            businessName: tenant.businessName,
+            ownerEmail: tenant.ownerEmail,
+            deletedDocs,
+            deletedAuthUsers,
+            timestamp: Date.now(),
+          }, false);
+
+          return jsonResponse(request, env, { ok: true, deletedDocs, deletedAuthUsers });
         }
 
         if (url.pathname.match(/^\/v1\/admin\/payments\/[^/]+\/review$/) && request.method === 'POST') {

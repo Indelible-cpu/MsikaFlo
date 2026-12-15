@@ -60,7 +60,16 @@ async function runTests() {
     assert.equal(res.status, 400);
     const body = await res.json();
     assert.match(body.error, /Authentication required/);
-    console.log('✓ Test 3 Passed: Super Admin endpoint rejects unauthenticated access');
+
+    const delReq = new Request('http://worker.internal/v1/admin/tenants/t_demo_001', {
+      method: 'DELETE',
+      headers: { Origin: 'https://msikaflo.web.app' },
+    });
+    const delRes = await worker.fetch(delReq, mockEnv);
+    assert.equal(delRes.status, 400);
+    const delBody = await delRes.json();
+    assert.match(delBody.error, /Authentication required/);
+    console.log('✓ Test 3 Passed: Super Admin endpoints reject unauthenticated access');
   }
 
   // 4. Billing accounts & external payment submission require authentication

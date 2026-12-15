@@ -1,4 +1,4 @@
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
 import {
@@ -21,6 +21,7 @@ export default function ProtectedRoute({
   requiredFeature,
 }: ProtectedRouteProps) {
   const { isAuthenticated, user } = useAuthStore();
+  const location = useLocation();
 
   if (!isAuthenticated || !user) {
     return <Navigate to="/login" replace />;
@@ -33,12 +34,19 @@ export default function ProtectedRoute({
 
   const tenantCtx = getTenantContext();
   const isSuperAdmin = user.isSuperAdmin === true || tenantCtx?.isSuperAdmin === true;
+  const isStandaloneSuperAdmin = IS_SAAS_ENABLED && isSuperAdmin && !tenantCtx?.tenantId;
 
   if (requireSuperAdmin && !isSuperAdmin) {
     return <Navigate to="/" replace />;
   }
 
-  if (IS_SAAS_ENABLED && !allowWhenSuspended && !isSuperAdmin) {
+  // Standalone Super Admin only has access to /admin system management (never shop routes)
+  if (isStandaloneSuperAdmin && location.pathname !== '/admin' && !location.pathname.startsWith('/admin/')) {
+    return <Navigate to="/admin" replace />;
+  }
+
+  const isBillingRoute = location.pathname === '/billing';
+  if (IS_SAAS_ENABLED && !allowWhenSuspended && !isSuperAdmin && !isBillingRoute) {
     const sub = getSubscriptionBannerState();
     if (sub.isBlocked) {
       return <Navigate to="/billing" replace />;
