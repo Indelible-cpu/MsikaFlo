@@ -260,13 +260,17 @@ async function firestoreRestUpsert(
 
 let inFlightConnectivityCheck: Promise<boolean> | null = null;
 let lastConnectivityCheck: { ok: boolean; at: number } | null = null;
-const CONNECTIVITY_CACHE_TTL_MS = 2000;
+const CONNECTIVITY_CACHE_TTL_MS = 10000;
 
 export function invalidateConnectivityCache(): void {
   lastConnectivityCheck = null;
 }
 
-function probeUrl(url: string, timeoutMs: number): Promise<boolean> {
+function probeUrl(
+  url: string,
+  timeoutMs: number,
+  options?: { method?: 'GET' | 'HEAD'; mode?: RequestMode; requireOk?: boolean },
+): Promise<boolean> {
   return new Promise((resolve) => {
     const controller = new AbortController();
     const timer = setTimeout(() => {
@@ -275,14 +279,18 @@ function probeUrl(url: string, timeoutMs: number): Promise<boolean> {
     }, timeoutMs);
 
     fetch(url, {
-      method: 'HEAD',
+      method: options?.method ?? 'HEAD',
       cache: 'no-store',
-      mode: 'no-cors',
+      mode: options?.mode ?? 'no-cors',
       signal: controller.signal,
     })
-      .then(() => {
+      .then((res) => {
         clearTimeout(timer);
-        resolve(true);
+        if (options?.requireOk) {
+          resolve(res.ok);
+        } else {
+          resolve(true);
+        }
       })
       .catch(() => {
         clearTimeout(timer);
@@ -308,11 +316,16 @@ export const checkRealConnectivity = async (bypassCache = false): Promise<boolea
 
   inFlightConnectivityCheck = (async () => {
     const ts = Date.now();
-    // Use Google 204 endpoints only; API hosts like firestore.googleapis.com lack /favicon.ico and log 404 errors.
-    const primaryOk = await probeUrl(`https://www.gstatic.com/generate_204?t=${ts}`, 2500);
-    if (primaryOk) {
-      lastConnectivityCheck = { ok: true, at: Date.now() };
-      return true;
+    if (SAAS_API_URL) {
+      const apiOk = await probeUrl(`${SAAS_API_URL}/health?t=${ts}`, 3500, {
+        method: 'GET',
+        mode: 'cors',
+        requireOk: true,
+      });
+      if (apiOk) {
+        lastConnectivityCheck = { ok: true, at: Date.now() };
+        return true;
+      }
     }
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
