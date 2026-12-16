@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Sparkles, Landmark, Building2, DollarSign, Image as ImageIcon, LifeBuoy } from 'lucide-react';
+import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Sparkles, Landmark, Building2, LifeBuoy } from 'lucide-react';
 import { query, where, onSnapshot } from 'firebase/firestore';
 import { auth, nudgeFirestoreNetwork, tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, useTenantContext } from '../lib/tenantContext';
@@ -68,7 +68,8 @@ export default function Layout() {
   const subBanner = getSubscriptionBannerState();
   const isSuspendedTenant = IS_SAAS_ENABLED && subBanner.isBlocked && !isPlatformAdminOnly;
   const hideShopBottomNav = isSuperAdminUser || isSuspendedTenant || location.pathname.startsWith('/admin');
-  const activeAdminTab = new URLSearchParams(location.search).get('tab') || 'dashboard';
+  const rawAdminTab = new URLSearchParams(location.search).get('tab') || 'dashboard';
+  const activeAdminTab = (rawAdminTab === 'accounts' || rawAdminTab === 'branding') ? 'settings' : rawAdminTab;
   const adminCounts = useAdminNavCounts();
   const adminNotifications = useAdminNotifications();
   const unreadAdminNotifications = useMemo(
@@ -1531,11 +1532,9 @@ export default function Layout() {
                 { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
                 { id: 'tenants', label: 'Businesses', count: adminCounts.tenants, icon: Building2 },
                 { id: 'payments', label: 'Payments', count: adminCounts.payments, icon: CreditCard },
-                { id: 'accounts', label: 'Receiving Accounts', icon: DollarSign },
-                { id: 'branding', label: 'MsikaFlo Logo & Profile', icon: ImageIcon },
                 { id: 'packages', label: 'Packages', count: adminCounts.packages, icon: Package },
-                { id: 'support', label: 'Support', count: adminCounts.support, icon: LifeBuoy },
                 { id: 'logs', label: 'Provisioning', count: adminCounts.logs, icon: AlertTriangle },
+                { id: 'support', label: 'Support Ticket', count: adminCounts.support, icon: LifeBuoy },
               ] as Array<{ id: string; label: string; count?: number; icon: any }>).map((item) => {
                 const Icon = item.icon;
                 const isActive = location.pathname === '/admin' && activeAdminTab === item.id;
@@ -1580,7 +1579,18 @@ export default function Layout() {
                 Workspace Locked
               </div>
             ) : (
-              <div className="flex-1" />
+              <Link
+                to="/admin?tab=settings"
+                onClick={() => setMobileMenuOpen(false)}
+                className={`flex items-center gap-3 p-2.5 rounded-lg transition font-medium flex-1 ${
+                  location.pathname === '/admin' && activeAdminTab === 'settings'
+                    ? 'bg-blue-700 text-white shadow-xs'
+                    : 'hover:bg-blue-800 text-blue-100 hover:text-white'
+                }`}
+              >
+                <SettingsIcon size={20} className="shrink-0" />
+                <span>Settings</span>
+              </Link>
             )}
             <button
               onClick={toggleTheme}

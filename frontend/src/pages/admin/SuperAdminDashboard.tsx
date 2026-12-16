@@ -137,7 +137,7 @@ interface OverviewResponse {
   };
 }
 
-type AdminTab = 'dashboard' | 'tenants' | 'payments' | 'packages' | 'accounts' | 'branding' | 'support' | 'logs';
+type AdminTab = 'dashboard' | 'tenants' | 'payments' | 'packages' | 'settings' | 'support' | 'logs';
 
 function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -176,7 +176,7 @@ function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<strin
   });
 }
 
-const VALID_ADMIN_TABS: AdminTab[] = ['dashboard', 'tenants', 'payments', 'accounts', 'branding', 'packages', 'support', 'logs'];
+const VALID_ADMIN_TABS: AdminTab[] = ['dashboard', 'tenants', 'payments', 'packages', 'settings', 'support', 'logs'];
 
 const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = {
   dashboard: {
@@ -191,13 +191,9 @@ const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = 
     title: 'Payments',
     subtitle: 'Verify external Airtel Money, TNM Mpamba, NBS Bank, and National Bank payment submissions.',
   },
-  accounts: {
-    title: 'Receiving Accounts',
-    subtitle: 'Configure the official Indelible Technologies payment numbers shown to all tenants on Plan & Billing.',
-  },
-  branding: {
-    title: 'MsikaFlo Logo & Profile',
-    subtitle: 'Customize the MsikaFlo platform logo and your Super Admin display name and photo.',
+  settings: {
+    title: 'Settings',
+    subtitle: 'Configure Indelible Technologies receiving accounts, the MsikaFlo system logo, and your Super Admin profile.',
   },
   packages: {
     title: 'Subscription Packages',
@@ -218,8 +214,9 @@ let inFlightOverview: Promise<void> | null = null;
 
 export default function SuperAdminDashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const rawTab = (searchParams.get('tab') || 'dashboard') as AdminTab;
-  const activeTab: AdminTab = VALID_ADMIN_TABS.includes(rawTab) ? rawTab : 'dashboard';
+  const rawQueryTab = searchParams.get('tab') || 'dashboard';
+  const normalizedTab = (rawQueryTab === 'accounts' || rawQueryTab === 'branding' ? 'settings' : rawQueryTab) as AdminTab;
+  const activeTab: AdminTab = VALID_ADMIN_TABS.includes(normalizedTab) ? normalizedTab : 'dashboard';
   const [data, setData] = useState<OverviewResponse | null>(() => cachedAdminOverview);
   const [loading, setLoading] = useState(() => !cachedAdminOverview);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1077,244 +1074,243 @@ export default function SuperAdminDashboard() {
             </div>
           )}
 
-          {/* Receiving Accounts Tab */}
-          {activeTab === 'accounts' && (
-            <form onSubmit={saveAccountsConfig} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
-              <div>
-                <h3 className="font-black text-slate-900 text-sm">Indelible Technologies Receiving Accounts</h3>
-                <p className="text-xs text-slate-500">
-                  Customers pay externally to these Airtel Money, TNM Mpamba, NBS Bank, and National Bank (NBM) accounts before submitting their transaction reference.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          {/* Settings Tab (Receiving Accounts + MsikaFlo Logo & Super Admin Profile) */}
+          {activeTab === 'settings' && (
+            <div className="space-y-6">
+              <form onSubmit={saveAccountsConfig} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Airtel Money Number / Merchant Code</label>
-                  <input
-                    type="text"
-                    value={accountsForm.airtelNumber}
-                    onChange={(e) => setAccountsForm((f) => ({ ...f, airtelNumber: e.target.value }))}
-                    placeholder="e.g. 0999 000 000"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Airtel Money Account Name</label>
-                  <input
-                    type="text"
-                    value={accountsForm.airtelName}
-                    onChange={(e) => setAccountsForm((f) => ({ ...f, airtelName: e.target.value }))}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">TNM Mpamba Number / Merchant Code</label>
-                  <input
-                    type="text"
-                    value={accountsForm.mpambaNumber}
-                    onChange={(e) => setAccountsForm((f) => ({ ...f, mpambaNumber: e.target.value }))}
-                    placeholder="e.g. 0888 000 000"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">TNM Mpamba Account Name</label>
-                  <input
-                    type="text"
-                    value={accountsForm.mpambaName}
-                    onChange={(e) => setAccountsForm((f) => ({ ...f, mpambaName: e.target.value }))}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">NBS Bank Account Number</label>
-                  <input
-                    type="text"
-                    value={accountsForm.nbsAccountNumber}
-                    onChange={(e) => setAccountsForm((f) => ({ ...f, nbsAccountNumber: e.target.value }))}
-                    placeholder="e.g. 1450001234567"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">NBS Bank Account Name</label>
-                  <input
-                    type="text"
-                    value={accountsForm.nbsAccountName}
-                    onChange={(e) => setAccountsForm((f) => ({ ...f, nbsAccountName: e.target.value }))}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">National Bank (NBM / Mo626) Account Number</label>
-                  <input
-                    type="text"
-                    value={accountsForm.nbmAccountNumber}
-                    onChange={(e) => setAccountsForm((f) => ({ ...f, nbmAccountNumber: e.target.value }))}
-                    placeholder="e.g. 1005678901"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">National Bank Account Name</label>
-                  <input
-                    type="text"
-                    value={accountsForm.nbmAccountName}
-                    onChange={(e) => setAccountsForm((f) => ({ ...f, nbmAccountName: e.target.value }))}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
-                  />
-                </div>
-              </div>
-              <button
-                type="submit"
-                disabled={busyKey === 'accounts'}
-                className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-              >
-                {busyKey === 'accounts' ? 'Saving...' : 'Save Receiving Accounts'}
-              </button>
-            </form>
-          )}
-
-          {/* MsikaFlo Logo & Super Admin Profile Tab */}
-          {activeTab === 'branding' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
-                <div>
-                  <h3 className="font-black text-slate-900 text-sm flex items-center gap-2">
-                    <ImageIcon size={16} className="text-blue-600" /> MsikaFlo System Logo
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Displayed across the landing page, login screen, registration, and Super Admin portal so tenants recognize MsikaFlo.
+                  <h3 className="font-black text-slate-900 text-sm">Indelible Technologies Receiving Accounts</h3>
+                  <p className="text-xs text-slate-500">
+                    Customers pay externally to these Airtel Money, TNM Mpamba, NBS Bank, and National Bank (NBM) accounts before submitting their transaction reference.
                   </p>
                 </div>
-
-                <div className="flex items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                  <div className="w-20 h-20 rounded-2xl bg-white border border-slate-200 flex items-center justify-center p-2 shadow-2xs shrink-0 overflow-hidden">
-                    <img
-                      src={logoDraft || platformLogoUrl || '/pwa-512x512.png'}
-                      alt="MsikaFlo Logo Preview"
-                      className="w-full h-full object-contain"
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <input
-                      ref={logoInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleLogoFileSelect}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => logoInputRef.current?.click()}
-                      className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Upload size={14} /> Upload Logo Image
-                    </button>
-                    <p className="text-[11px] text-slate-500">
-                      Recommended: square PNG or WebP (transparent or clean background).
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busyKey === 'branding'}
-                    onClick={() => saveBrandingLogo()}
-                    className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-                  >
-                    {busyKey === 'branding' ? 'Saving...' : 'Save MsikaFlo Logo'}
-                  </button>
-                  {(logoDraft || platformLogoUrl) && (
-                    <button
-                      type="button"
-                      disabled={busyKey === 'branding'}
-                      onClick={() => saveBrandingLogo('')}
-                      className="px-3.5 py-2.5 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Trash2 size={14} /> Reset to Default
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <form onSubmit={saveAdminProfile} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
-                <div>
-                  <h3 className="font-black text-slate-900 text-sm flex items-center gap-2">
-                    <User size={16} className="text-emerald-600" /> Super Admin Profile
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Manage your MsikaFlo Super Admin identity and avatar.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                  <div className="w-16 h-16 rounded-full bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
-                    {adminPicDraft ? (
-                      <img src={adminPicDraft} alt="Super Admin Avatar" className="w-full h-full object-cover" />
-                    ) : (
-                      <User size={26} className="text-slate-400" />
-                    )}
-                  </div>
-                  <div className="space-y-2">
-                    <input
-                      ref={adminAvatarInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleAdminAvatarSelect}
-                      className="hidden"
-                    />
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => adminAvatarInputRef.current?.click()}
-                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Upload size={13} /> Change Photo
-                      </button>
-                      {adminPicDraft && (
-                        <button
-                          type="button"
-                          onClick={() => setAdminPicDraft('')}
-                          className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold cursor-pointer"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Display Name</label>
+                    <label className="block font-bold text-slate-700 mb-1">Airtel Money Number / Merchant Code</label>
                     <input
                       type="text"
-                      required
-                      value={adminNameDraft}
-                      onChange={(e) => setAdminNameDraft(e.target.value)}
+                      value={accountsForm.airtelNumber}
+                      onChange={(e) => setAccountsForm((f) => ({ ...f, airtelNumber: e.target.value }))}
+                      placeholder="e.g. 0999 000 000"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Airtel Money Account Name</label>
+                    <input
+                      type="text"
+                      value={accountsForm.airtelName}
+                      onChange={(e) => setAccountsForm((f) => ({ ...f, airtelName: e.target.value }))}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Super Admin Email</label>
+                    <label className="block font-bold text-slate-700 mb-1">TNM Mpamba Number / Merchant Code</label>
                     <input
-                      type="email"
-                      readOnly
-                      value={data.adminProfile?.email || user?.email || ''}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-slate-50 text-slate-500"
+                      type="text"
+                      value={accountsForm.mpambaNumber}
+                      onChange={(e) => setAccountsForm((f) => ({ ...f, mpambaNumber: e.target.value }))}
+                      placeholder="e.g. 0888 000 000"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">TNM Mpamba Account Name</label>
+                    <input
+                      type="text"
+                      value={accountsForm.mpambaName}
+                      onChange={(e) => setAccountsForm((f) => ({ ...f, mpambaName: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">NBS Bank Account Number</label>
+                    <input
+                      type="text"
+                      value={accountsForm.nbsAccountNumber}
+                      onChange={(e) => setAccountsForm((f) => ({ ...f, nbsAccountNumber: e.target.value }))}
+                      placeholder="e.g. 1450001234567"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">NBS Bank Account Name</label>
+                    <input
+                      type="text"
+                      value={accountsForm.nbsAccountName}
+                      onChange={(e) => setAccountsForm((f) => ({ ...f, nbsAccountName: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">National Bank (NBM / Mo626) Account Number</label>
+                    <input
+                      type="text"
+                      value={accountsForm.nbmAccountNumber}
+                      onChange={(e) => setAccountsForm((f) => ({ ...f, nbmAccountNumber: e.target.value }))}
+                      placeholder="e.g. 1005678901"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">National Bank Account Name</label>
+                    <input
+                      type="text"
+                      value={accountsForm.nbmAccountName}
+                      onChange={(e) => setAccountsForm((f) => ({ ...f, nbmAccountName: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
                     />
                   </div>
                 </div>
-
                 <button
                   type="submit"
-                  disabled={busyKey === 'adminProfile'}
-                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  disabled={busyKey === 'accounts'}
+                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
                 >
-                  {busyKey === 'adminProfile' ? 'Saving...' : 'Save Super Admin Profile'}
+                  {busyKey === 'accounts' ? 'Saving...' : 'Save Receiving Accounts'}
                 </button>
               </form>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+                  <div>
+                    <h3 className="font-black text-slate-900 text-sm flex items-center gap-2">
+                      <ImageIcon size={16} className="text-blue-600" /> MsikaFlo System Logo
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Displayed across the landing page, login screen, registration, and Super Admin portal so tenants recognize MsikaFlo.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                    <div className="w-20 h-20 rounded-2xl bg-white border border-slate-200 flex items-center justify-center p-2 shadow-2xs shrink-0 overflow-hidden">
+                      <img
+                        src={logoDraft || platformLogoUrl || '/pwa-512x512.png'}
+                        alt="MsikaFlo Logo Preview"
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <input
+                        ref={logoInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleLogoFileSelect}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => logoInputRef.current?.click()}
+                        className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Upload size={14} /> Upload Logo Image
+                      </button>
+                      <p className="text-[11px] text-slate-500">
+                        Recommended: square PNG or WebP (transparent or clean background).
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyKey === 'branding'}
+                      onClick={() => saveBrandingLogo()}
+                      className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {busyKey === 'branding' ? 'Saving...' : 'Save MsikaFlo Logo'}
+                    </button>
+                    {(logoDraft || platformLogoUrl) && (
+                      <button
+                        type="button"
+                        disabled={busyKey === 'branding'}
+                        onClick={() => saveBrandingLogo('')}
+                        className="px-3.5 py-2.5 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 size={14} /> Reset to Default
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <form onSubmit={saveAdminProfile} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+                  <div>
+                    <h3 className="font-black text-slate-900 text-sm flex items-center gap-2">
+                      <User size={16} className="text-emerald-600" /> Super Admin Profile
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Manage your MsikaFlo Super Admin identity and avatar.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                    <div className="w-16 h-16 rounded-full bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
+                      {adminPicDraft ? (
+                        <img src={adminPicDraft} alt="Super Admin Avatar" className="w-full h-full object-cover" />
+                      ) : (
+                        <User size={26} className="text-slate-400" />
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      <input
+                        ref={adminAvatarInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleAdminAvatarSelect}
+                        className="hidden"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => adminAvatarInputRef.current?.click()}
+                          className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Upload size={13} /> Change Photo
+                        </button>
+                        {adminPicDraft && (
+                          <button
+                            type="button"
+                            onClick={() => setAdminPicDraft('')}
+                            className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Display Name</label>
+                      <input
+                        type="text"
+                        required
+                        value={adminNameDraft}
+                        onChange={(e) => setAdminNameDraft(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Super Admin Email</label>
+                      <input
+                        type="email"
+                        readOnly
+                        value={data.adminProfile?.email || user?.email || ''}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-slate-50 text-slate-500"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={busyKey === 'adminProfile'}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {busyKey === 'adminProfile' ? 'Saving...' : 'Save Super Admin Profile'}
+                  </button>
+                </form>
+              </div>
             </div>
           )}
 
