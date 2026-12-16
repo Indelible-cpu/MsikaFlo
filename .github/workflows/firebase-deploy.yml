@@ -124,9 +124,9 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.target_env == 'staging'
         run: firebase hosting:channel:deploy staging --only msikaflo --expires 7d --project jefinvestment-e1fc1
 
-      - name: Deploy Production Firebase Rules, Indexes, Storage & Hosting
+      - name: Deploy Production Firebase Rules, Indexes & Hosting
         if: github.event_name == 'push' || inputs.target_env == 'production'
-        run: firebase deploy --only hosting,firestore:rules,firestore:indexes,storage --project jefinvestment-e1fc1
+        run: firebase deploy --only hosting,firestore:rules,firestore:indexes --project jefinvestment-e1fc1
 
       - name: Cleanup Temporary Credentials
         if: always()

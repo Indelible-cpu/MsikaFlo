@@ -62,7 +62,8 @@ Verify secrets exist in Cloudflare Workers and GitHub Actions (never commit secr
    - Login, page refresh retention on `/admin`, retry UI when offline.
    - Multi-device sync, logo upload refresh across tabs, normal refresh without false `"Reload site?"` prompt.
    - Stock limit check (`5/5` allow, `5/6` reject, `0/1` reject, concurrent sale rejection `409`).
-3. Merge / dispatch `production` release (`firebase deploy --only hosting,firestore:rules,firestore:indexes,storage --project jefinvestment-e1fc1`).
+3. Merge / dispatch `production` release (`firebase deploy --only hosting,firestore:rules,firestore:indexes --project jefinvestment-e1fc1`).
+   - Note on `storage.rules`: The `FIREBASE_SERVICE_ACCOUNT_JEFINVESTMENT` CI service account currently lacks `firebasestorage.buckets.list` IAM permission (`403 PERMISSION_DENIED`), so `storage.rules` must be published via Firebase Console → Storage → Rules (or after granting `Firebase Storage Admin` to the CI service account and adding `,storage` back to the deploy target). MsikaFlo uses Cloudflare R2 / Firestore `media` docs for runtime assets on Spark tier.
 4. Post-deploy health verification:
    - Confirm `https://msikaflo-saas-api.dicksonpetroj1.workers.dev/health` returns `{"ok":true}`.
    - Confirm `https://msikaflo-passkeys.dicksonpetroj1.workers.dev/health` returns `{"ok":true}`.
