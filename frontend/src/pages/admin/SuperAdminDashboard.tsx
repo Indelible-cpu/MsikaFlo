@@ -137,7 +137,7 @@ interface OverviewResponse {
   };
 }
 
-type AdminTab = 'tenants' | 'payments' | 'packages' | 'accounts' | 'branding' | 'support' | 'logs';
+type AdminTab = 'dashboard' | 'tenants' | 'payments' | 'packages' | 'accounts' | 'branding' | 'support' | 'logs';
 
 function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -176,9 +176,13 @@ function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<strin
   });
 }
 
-const VALID_ADMIN_TABS: AdminTab[] = ['tenants', 'payments', 'accounts', 'branding', 'packages', 'support', 'logs'];
+const VALID_ADMIN_TABS: AdminTab[] = ['dashboard', 'tenants', 'payments', 'accounts', 'branding', 'packages', 'support', 'logs'];
 
 const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = {
+  dashboard: {
+    title: 'Dashboard',
+    subtitle: 'Platform overview of recurring revenue, subscribed businesses, verified collections, and system health.',
+  },
   tenants: {
     title: 'Businesses',
     subtitle: 'Manage subscribed shops, lock or unlock access, extend periods, review payment proofs, or remove inactive workspaces.',
@@ -213,9 +217,9 @@ let cachedAdminOverview: OverviewResponse | null = null;
 let inFlightOverview: Promise<void> | null = null;
 
 export default function SuperAdminDashboard() {
-  const [searchParams] = useSearchParams();
-  const rawTab = (searchParams.get('tab') || 'tenants') as AdminTab;
-  const activeTab: AdminTab = VALID_ADMIN_TABS.includes(rawTab) ? rawTab : 'tenants';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = (searchParams.get('tab') || 'dashboard') as AdminTab;
+  const activeTab: AdminTab = VALID_ADMIN_TABS.includes(rawTab) ? rawTab : 'dashboard';
   const [data, setData] = useState<OverviewResponse | null>(() => cachedAdminOverview);
   const [loading, setLoading] = useState(() => !cachedAdminOverview);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -647,121 +651,6 @@ export default function SuperAdminDashboard() {
 
       {data && (
         <>
-          {/* Unread Locked Tenant Alerts */}
-          {(data.notifications || []).some((n) => n.read !== true) && (
-            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-2 shadow-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-amber-900 font-black text-xs sm:text-sm">
-                  <Bell size={16} className="text-amber-700 shrink-0" />
-                  <span>
-                    Workspace Lock Alerts ({(data.notifications || []).filter((n) => n.read !== true).length})
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await markAdminNotificationsRead();
-                    setData((prev) =>
-                      prev
-                        ? { ...prev, notifications: (prev.notifications || []).map((n) => ({ ...n, read: true })) }
-                        : prev,
-                    );
-                  }}
-                  className="px-3 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 text-amber-800 text-[11px] font-bold cursor-pointer"
-                >
-                  Mark All Read
-                </button>
-              </div>
-              <div className="space-y-1.5">
-                {(data.notifications || [])
-                  .filter((n) => n.read !== true)
-                  .slice(0, 5)
-                  .map((n) => (
-                    <div
-                      key={n.id}
-                      className="p-2.5 rounded-xl bg-white border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                    >
-                      <div>
-                        <span className="font-black text-slate-900">{n.businessName}</span>{' '}
-                        <span className="text-slate-500">({n.ownerEmail})</span>
-                        <div className="text-slate-700 font-medium">{n.reason}</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await markAdminNotificationsRead(n.id);
-                          setData((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  notifications: (prev.notifications || []).map((x) =>
-                                    x.id === n.id ? { ...x, read: true } : x,
-                                  ),
-                                }
-                              : prev,
-                          );
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] shrink-0 cursor-pointer self-start sm:self-center"
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  ))}
-              </div>
-            </div>
-          )}
-
-          {/* KPI Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-              <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
-                <span>Monthly Recurring Revenue</span>
-                <DollarSign size={16} className="text-emerald-600" />
-              </div>
-              <p className="text-2xl font-black text-slate-900 mt-1">
-                MK {data.kpis.mrrMwk.toLocaleString()}
-              </p>
-              <span className="text-[11px] text-slate-500">ARR: MK {data.kpis.arrMwk.toLocaleString()}</span>
-            </div>
-
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-              <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
-                <span>Subscribed Businesses</span>
-                <Building2 size={16} className="text-blue-600" />
-              </div>
-              <p className="text-2xl font-black text-slate-900 mt-1">{data.kpis.totalTenants}</p>
-              <span className="text-[11px] text-slate-500">
-                {data.kpis.active} Active &bull; {data.kpis.trial} Trial &bull; {data.kpis.suspended} Suspended
-              </span>
-            </div>
-
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-              <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
-                <span>Verified Collections</span>
-                <CreditCard size={16} className="text-indigo-600" />
-              </div>
-              <p className="text-2xl font-black text-slate-900 mt-1">
-                MK {data.kpis.verifiedRevenueMwk.toLocaleString()}
-              </p>
-              <span className="text-[11px] text-amber-700 font-bold">
-                {data.kpis.pendingManualPayments} manual proof(s) awaiting review
-              </span>
-            </div>
-
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-              <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
-                <span>Platform Health</span>
-                <Activity size={16} className="text-rose-600" />
-              </div>
-              <p className="text-2xl font-black text-slate-900 mt-1">
-                {data.kpis.openSupportTickets} Open Tickets
-              </p>
-              <span className="text-[11px] text-slate-500">
-                {data.kpis.failedProvisions} failed provision log(s)
-              </span>
-            </div>
-          </div>
-
           {/* Active Section Heading (navigated from left sidebar) */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
             <div>
@@ -783,6 +672,137 @@ export default function SuperAdminDashboard() {
               </button>
             )}
           </div>
+
+          {/* Dashboard Tab (KPI Summary + Lock Alerts + Quick Links) */}
+          {activeTab === 'dashboard' && (
+            <div className="space-y-6">
+              {(data.notifications || []).some((n) => n.read !== true) && (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-2 shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-amber-900 font-black text-xs sm:text-sm">
+                      <Bell size={16} className="text-amber-700 shrink-0" />
+                      <span>
+                        Workspace Lock Alerts ({(data.notifications || []).filter((n) => n.read !== true).length})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await markAdminNotificationsRead();
+                        setData((prev) =>
+                          prev
+                            ? { ...prev, notifications: (prev.notifications || []).map((n) => ({ ...n, read: true })) }
+                            : prev,
+                        );
+                      }}
+                      className="px-3 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 text-amber-800 text-[11px] font-bold cursor-pointer"
+                    >
+                      Mark All Read
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {(data.notifications || [])
+                      .filter((n) => n.read !== true)
+                      .slice(0, 5)
+                      .map((n) => (
+                        <div
+                          key={n.id}
+                          className="p-2.5 rounded-xl bg-white border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <span className="font-black text-slate-900">{n.businessName}</span>{' '}
+                            <span className="text-slate-500">({n.ownerEmail})</span>
+                            <div className="text-slate-700 font-medium">{n.reason}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await markAdminNotificationsRead(n.id);
+                              setData((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      notifications: (prev.notifications || []).map((x) =>
+                                        x.id === n.id ? { ...x, read: true } : x,
+                                      ),
+                                    }
+                                  : prev,
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] shrink-0 cursor-pointer self-start sm:self-center"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {/* KPI Cards (shown exclusively on Dashboard) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
+                  <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
+                    <span>Monthly Recurring Revenue</span>
+                    <DollarSign size={16} className="text-emerald-600 shrink-0" />
+                  </div>
+                  <p className="text-2xl font-black text-slate-900 mt-1">
+                    MK {data.kpis.mrrMwk.toLocaleString()}
+                  </p>
+                  <span className="text-[11px] text-slate-500">ARR: MK {data.kpis.arrMwk.toLocaleString()}</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSearchParams({ tab: 'tenants' })}
+                  className="bg-white hover:border-blue-300 rounded-2xl border border-slate-200 p-4 shadow-xs text-left transition cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
+                    <span>Subscribed Businesses</span>
+                    <Building2 size={16} className="text-blue-600 shrink-0" />
+                  </div>
+                  <p className="text-2xl font-black text-slate-900 mt-1">{data.kpis.totalTenants}</p>
+                  <span className="text-[11px] text-slate-500">
+                    {data.kpis.active} Active &bull; {data.kpis.trial} Trial &bull; {data.kpis.suspended} Locked
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSearchParams({ tab: 'payments' })}
+                  className="bg-white hover:border-indigo-300 rounded-2xl border border-slate-200 p-4 shadow-xs text-left transition cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
+                    <span>Verified Collections</span>
+                    <CreditCard size={16} className="text-indigo-600 shrink-0" />
+                  </div>
+                  <p className="text-2xl font-black text-slate-900 mt-1">
+                    MK {data.kpis.verifiedRevenueMwk.toLocaleString()}
+                  </p>
+                  <span className="text-[11px] text-amber-700 font-bold">
+                    {data.kpis.pendingManualPayments} manual proof(s) awaiting review
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSearchParams({ tab: 'support' })}
+                  className="bg-white hover:border-slate-300 rounded-2xl border border-slate-200 p-4 shadow-xs text-left transition cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
+                    <span>Platform Health</span>
+                    <Activity size={16} className="text-rose-600 shrink-0" />
+                  </div>
+                  <p className="text-2xl font-black text-slate-900 mt-1">
+                    {data.kpis.openSupportTickets} Open Tickets
+                  </p>
+                  <span className="text-[11px] text-slate-500">
+                    {data.kpis.failedProvisions} failed provision log(s)
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Tenants Tab */}
           {activeTab === 'tenants' && (

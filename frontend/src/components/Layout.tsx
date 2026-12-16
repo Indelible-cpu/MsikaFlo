@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Shield, Sparkles, Landmark, Building2, DollarSign, Image as ImageIcon, LifeBuoy } from 'lucide-react';
+import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Sparkles, Landmark, Building2, DollarSign, Image as ImageIcon, LifeBuoy } from 'lucide-react';
 import { query, where, onSnapshot } from 'firebase/firestore';
 import { auth, nudgeFirestoreNetwork, tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, useTenantContext } from '../lib/tenantContext';
@@ -68,7 +68,7 @@ export default function Layout() {
   const subBanner = getSubscriptionBannerState();
   const isSuspendedTenant = IS_SAAS_ENABLED && subBanner.isBlocked && !isPlatformAdminOnly;
   const hideShopBottomNav = isSuperAdminUser || isSuspendedTenant || location.pathname.startsWith('/admin');
-  const activeAdminTab = new URLSearchParams(location.search).get('tab') || 'tenants';
+  const activeAdminTab = new URLSearchParams(location.search).get('tab') || 'dashboard';
   const adminCounts = useAdminNavCounts();
   const adminNotifications = useAdminNotifications();
   const unreadAdminNotifications = useMemo(
@@ -944,29 +944,29 @@ export default function Layout() {
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
     >
-      <div className="md:hidden absolute top-0 left-0 right-0 h-24 bg-[#004bb4] text-white flex items-start justify-between px-4 pt-4 z-20">
-        <div className="flex items-start">
-          <div className="flex flex-col mt-0.5 max-w-[calc(100vw-120px)]">
-            <div className="flex items-center gap-2">
-              <h1 className="font-bold text-xl leading-tight truncate max-w-[200px]">MsikaFlo</h1>
+      <div className="md:hidden absolute top-0 left-0 right-0 h-24 bg-[#004bb4] text-white flex items-start justify-between gap-2 px-3 sm:px-4 pt-4 z-20 overflow-hidden">
+        <div className="flex items-start min-w-0 flex-1 overflow-hidden">
+          <div className="flex flex-col mt-0.5 min-w-0 w-full">
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="font-bold text-xl leading-tight truncate">MsikaFlo</h1>
               {isOnline ? (
-                <div className="w-2.5 h-2.5 bg-green-400 rounded-full shadow-[0_0_0_2px_rgba(74,222,128,0.2)] animate-pulse mt-1" title="Online"></div>
+                <div className="w-2.5 h-2.5 bg-green-400 rounded-full shadow-[0_0_0_2px_rgba(74,222,128,0.2)] animate-pulse mt-1 shrink-0" title="Online"></div>
               ) : (
-                <div className="w-2.5 h-2.5 bg-red-400 rounded-full mt-1" title="Offline"></div>
+                <div className="w-2.5 h-2.5 bg-red-400 rounded-full mt-1 shrink-0" title="Offline"></div>
               )}
             </div>
-            <div className="animate-float-lr mt-0.5">
-              <p className="text-sm text-blue-100 whitespace-nowrap">{greeting}, {user?.name?.split(' ').at(-1) || 'Team'} 👋</p>
+            <div className="animate-float-lr mt-0.5 max-w-full overflow-hidden">
+              <p className="text-sm text-blue-100 truncate">{greeting}, {user?.name?.split(' ').at(-1) || 'Team'} 👋</p>
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
            {/* Super Admin mobile menu button (replaces shop bottom bar More button) */}
            {hideShopBottomNav && (
              <button
                type="button"
                onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-               className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
+               className="p-1.5 sm:p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer shrink-0"
                title="Open Super Admin menu"
                aria-label="Open Super Admin menu"
              >
@@ -1016,7 +1016,7 @@ export default function Layout() {
              </button>
            )}
 
-           <div className="relative" ref={mobileNotifRef}>
+           <div className="relative shrink-0" ref={mobileNotifRef}>
              <button onClick={() => setShowNotifications(!showNotifications)} className="relative cursor-pointer p-1">
                <Bell size={24} />
                {notificationCount > 0 && (
@@ -1168,7 +1168,7 @@ export default function Layout() {
            <button
               type="button"
               onClick={() => setShowProfilePhotoModal(true)}
-              className="w-9 h-9 bg-white rounded-full flex items-center justify-center text-[#004bb4] overflow-hidden shadow-sm hover:ring-2 hover:ring-white/80 active:scale-95 transition cursor-pointer"
+              className="w-9 h-9 bg-white rounded-full flex items-center justify-center text-[#004bb4] overflow-hidden shadow-sm hover:ring-2 hover:ring-white/80 active:scale-95 transition cursor-pointer shrink-0"
               title="Click to view or change profile photo"
             >
              {user?.profilePic ? (
@@ -1527,10 +1527,8 @@ export default function Layout() {
 
           {IS_SAAS_ENABLED && isSuperAdminUser && (
             <div className="space-y-1">
-              <div className="px-3 pt-1 pb-1.5 text-[10px] font-black uppercase tracking-wider text-emerald-300/90 flex items-center gap-1.5">
-                <Shield size={12} /> <span>System Administration</span>
-              </div>
               {([
+                { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
                 { id: 'tenants', label: 'Businesses', count: adminCounts.tenants, icon: Building2 },
                 { id: 'payments', label: 'Payments', count: adminCounts.payments, icon: CreditCard },
                 { id: 'accounts', label: 'Receiving Accounts', icon: DollarSign },
@@ -1577,10 +1575,12 @@ export default function Layout() {
               <Link to="/settings" className="flex items-center gap-3 p-2.5 rounded-lg hover:bg-blue-800 text-blue-100 transition font-medium flex-1">
                 <SettingsIcon size={20} /> <span>Settings</span>
               </Link>
-            ) : (
+            ) : isSuspendedTenant ? (
               <div className="text-xs font-bold text-amber-300 px-2">
-                {isSuspendedTenant ? 'Workspace Locked' : 'Platform Admin Mode'}
+                Workspace Locked
               </div>
+            ) : (
+              <div className="flex-1" />
             )}
             <button
               onClick={toggleTheme}
