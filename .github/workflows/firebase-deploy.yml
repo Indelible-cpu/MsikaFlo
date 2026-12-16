@@ -48,7 +48,6 @@ jobs:
           npx tsx ../frontend/src/utils/profitUtils.test.ts
           cd ../frontend
           BUILD_DATE=$(date -u +"%d %B %Y")
-          SHORT_SHA=${GITHUB_SHA::7}
           echo "VITE_SAAS_ENABLED=true" > .env.production.local
           echo "VITE_SAAS_API_URL=https://msikaflo-saas-api.dicksonpetroj1.workers.dev" >> .env.production.local
           echo "VITE_FIREBASE_API_KEY=AIzaSyDQx0Jq6BglTBel-IqXAA_lo8BWNMA3IjQ" >> .env.production.local
@@ -61,7 +60,7 @@ jobs:
           echo "VITE_RECAPTCHA_SITE_KEY=6Ld1VKctAAAAAKumuGcc_7c7M7kn_EE9evkv7Duo" >> .env.production.local
           echo "VITE_API_URL=https://jef-erp-backend.dicksonpetroj1.workers.dev" >> .env.production.local
           echo "VITE_PASSKEY_API_URL=https://msikaflo-passkeys.dicksonpetroj1.workers.dev" >> .env.production.local
-          echo "VITE_APP_VERSION=2.6.0-${SHORT_SHA}" >> .env.production.local
+          echo "VITE_APP_VERSION=3.0.1" >> .env.production.local
           echo "VITE_BUILD_DATE=${BUILD_DATE}" >> .env.production.local
           npm ci --no-audit --no-fund
           npm run build
