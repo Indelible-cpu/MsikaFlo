@@ -310,6 +310,10 @@ export default function Layout() {
   };
 
   const handleManualSync = async () => {
+    if (auth.currentUser) {
+      await auth.currentUser.getIdToken(true).catch(() => {});
+      await useAuthStore.getState().refreshTenantSession().catch(() => {});
+    }
     await nudgeFirestoreNetwork(true);
     reattachTenantListeners();
     await syncAll(true);
@@ -1358,6 +1362,33 @@ export default function Layout() {
             >
               Sign In to Sync
             </button>
+          </div>
+        )}
+        {IS_SAAS_ENABLED && isOnline && cloudReadError && !needsOnlineReauth && !isPlatformAdminOnly && (
+          <div className="px-4 py-2.5 text-xs font-bold flex flex-wrap items-center justify-between gap-2 bg-red-600 text-white">
+            <span className="truncate">
+              {cloudReadError.toLowerCase().includes('permission')
+                ? 'Workspace cloud sync denied for this session. Tap Reconnect or sign out and sign in again to load your brand logo and products.'
+                : `Cloud sync interrupted: ${cloudReadError}`}
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleManualSync}
+                className="px-3 py-1 rounded-lg bg-white text-red-700 hover:bg-red-50 font-bold transition cursor-pointer"
+              >
+                Reconnect
+              </button>
+              {cloudReadError.toLowerCase().includes('permission') && (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="px-3 py-1 rounded-lg bg-red-900/60 hover:bg-red-900 text-white font-bold transition cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              )}
+            </div>
           </div>
         )}
         {IS_SAAS_ENABLED && !isPlatformAdminOnly && (subBanner.isTrial || subBanner.isGrace) && !subBanner.isBlocked && (

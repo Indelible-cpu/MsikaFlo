@@ -1124,7 +1124,8 @@ onAuthStateChanged(auth, async (firebaseUser) => {
     const existingCtx = getTenantContext();
     const mismatch =
       (claimTenantId && existingCtx?.tenantId !== claimTenantId) ||
-      (!claimTenantId && claimIsSuperAdmin && !existingCtx?.isSuperAdmin);
+      (!claimTenantId && claimIsSuperAdmin && !existingCtx?.isSuperAdmin) ||
+      (!claimTenantId && !claimIsSuperAdmin);
 
     if (!existingCtx || mismatch) {
       await syncTenantSessionFromFirebaseUser(firebaseUser).catch((err) => {

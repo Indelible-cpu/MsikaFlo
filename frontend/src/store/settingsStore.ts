@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { setDoc, onSnapshot } from 'firebase/firestore';
-import { tenantDoc } from '../lib/firebase';
+import { auth, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
   createTenantStorage,
@@ -140,6 +140,9 @@ export const useSettingsStore = create<CompanySettings>()(
           currentSettingsUnsub = null;
           currentSettingsTenant = null;
           useSyncQueueStore.getState().setCloudReadError(error?.message || 'Unable to reach Firestore.');
+          if (error?.code === 'permission-denied' && auth.currentUser) {
+            auth.currentUser.getIdToken(true).catch(() => {});
+          }
           if (!settingsRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
             settingsRetryTimer = setTimeout(() => {
               settingsRetryTimer = null;

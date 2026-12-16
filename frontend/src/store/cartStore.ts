@@ -10,7 +10,7 @@ import {
   increment,
   setDoc,
 } from 'firebase/firestore';
-import { db, tenantCollection, tenantDoc } from '../lib/firebase';
+import { auth, db, tenantCollection, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
   createTenantStorage,
@@ -116,6 +116,9 @@ export const useProductStore = create<ProductState>()(
           currentProductsTenant = null;
           useSyncQueueStore.getState().setCloudReadError(err?.message || 'Unable to load inventory from Firestore.');
           set({ isLoading: false });
+          if (err?.code === 'permission-denied' && auth.currentUser) {
+            auth.currentUser.getIdToken(true).catch(() => {});
+          }
           if (!productsRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
             productsRetryTimer = setTimeout(() => {
               productsRetryTimer = null;
