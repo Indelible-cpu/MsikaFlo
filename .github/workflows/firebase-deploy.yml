@@ -90,12 +90,18 @@ jobs:
           name: frontend-dist
           path: frontend/dist
 
+      - name: Install SaaS Worker Dependencies
+        if: github.event_name == 'push' || inputs.target_env == 'production'
+        working-directory: saas-worker
+        run: npm ci --no-audit --no-fund
+
       - name: Deploy SaaS Worker (Production Push or Production Dispatch)
         if: github.event_name == 'push' || inputs.target_env == 'production'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '3.114.1'
           workingDirectory: saas-worker
           secrets: |
             FIREBASE_SERVICE_ACCOUNT_JSON
