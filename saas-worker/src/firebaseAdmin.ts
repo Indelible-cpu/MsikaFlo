@@ -331,6 +331,97 @@ export async function fsQueryEquals<T = Record<string, any>>(
   return docs;
 }
 
+export async function fsAggregateTenantCollection(
+  env: Env,
+  tenantId: string,
+  collectionId: string,
+  options?: { sinceField?: string; sinceMs?: number; sumField?: string },
+): Promise<{ count: number; sum: number }> {
+  try {
+    const { accessToken } = await getAdminAccessToken(env);
+    const parent = `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/tenants/${encodeURIComponent(tenantId)}`;
+    const url = `https://firestore.googleapis.com/v1/${parent}:runAggregationQuery`;
+    const structuredQuery: Record<string, any> = {
+      from: [{ collectionId }],
+    };
+    if (options?.sinceField && typeof options.sinceMs === 'number') {
+      structuredQuery.where = {
+        fieldFilter: {
+          field: { fieldPath: options.sinceField },
+          op: 'GREATER_THAN_OR_EQUAL',
+          value: encodeFsValue(options.sinceMs),
+        },
+      };
+    }
+    const aggregations: Array<Record<string, any>> = [{ alias: 'totalCount', count: {} }];
+    if (options?.sumField) {
+      aggregations.push({
+        alias: 'totalSum',
+        sum: { field: { fieldPath: options.sumField } },
+      });
+    }
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredAggregationQuery: {
+          structuredQuery,
+          aggregations,
+        },
+      }),
+    });
+    if (!res.ok) return { count: 0, sum: 0 };
+    const rows = (await res.json()) as Array<{ result?: { aggregateFields?: Record<string, any> } }>;
+    const fields = rows?.[0]?.result?.aggregateFields || {};
+    const countVal = fields.totalCount?.integerValue ?? fields.totalCount?.doubleValue ?? 0;
+    const sumVal = fields.totalSum?.doubleValue ?? fields.totalSum?.integerValue ?? 0;
+    return {
+      count: Number(countVal) || 0,
+      sum: Number(sumVal) || 0,
+    };
+  } catch {
+    return { count: 0, sum: 0 };
+  }
+}
+
+export async function fsQueryLatestCreatedAt(
+  env: Env,
+  tenantId: string,
+  collectionId: string,
+): Promise<number | null> {
+  try {
+    const { accessToken } = await getAdminAccessToken(env);
+    const parent = `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/tenants/${encodeURIComponent(tenantId)}`;
+    const url = `https://firestore.googleapis.com/v1/${parent}:runQuery`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }],
+          limit: 1,
+        },
+      }),
+    });
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{ document?: { fields?: Record<string, any> } }>;
+    const docFields = rows?.[0]?.document?.fields;
+    if (!docFields) return null;
+    const decoded = decodeFsDoc(docFields);
+    return typeof decoded.createdAt === 'number' ? decoded.createdAt : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fsListAllDocPaths(env: Env, collectionPath: string): Promise<string[]> {
   const { accessToken } = await getAdminAccessToken(env);
   const cleanPath = collectionPath.replace(/^\/+/, '');

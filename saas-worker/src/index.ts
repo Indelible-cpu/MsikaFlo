@@ -4,6 +4,7 @@ import {
   adminSetCustomClaims,
   adminUpdateUserPasswordAndState,
   createFirebaseCustomToken,
+  fsAggregateTenantCollection,
   fsBatchDelete,
   fsBatchWrite,
   fsBeginTransaction,
@@ -15,6 +16,7 @@ import {
   fsListAllDocs,
   fsListCollection,
   fsQueryEquals,
+  fsQueryLatestCreatedAt,
   fsRollbackTx,
   fsSetDoc,
   FsTxConflictError,
@@ -28,6 +30,7 @@ import {
   computeNewPeriodEnd,
   expectedPackageAmountMwk,
   EXTERNAL_PAYMENT_CHANNELS,
+  getEffectivePackagePrices,
 } from './payments';
 import type {
   BillingCycle,
@@ -160,18 +163,49 @@ async function sha256Hex(value: string): Promise<string> {
     .join('');
 }
 
+function mergePackageWithDefault(packageId: PackageId, doc?: Partial<SubscriptionPackage> | null): SubscriptionPackage {
+  const base = DEFAULT_PACKAGES[packageId];
+  const mergedEntitlements = {
+    ...base.entitlements,
+    ...(doc?.entitlements || {}),
+  };
+  const promo = doc?.promotion
+    ? {
+        enabled: Boolean(doc.promotion.enabled),
+        label: String(doc.promotion.label || '').trim(),
+        discountPercent: Number(doc.promotion.discountPercent || 0) || 0,
+        promoMonthlyPriceMwk: Number(doc.promotion.promoMonthlyPriceMwk || 0) || 0,
+        promoAnnualPriceMwk: Number(doc.promotion.promoAnnualPriceMwk || 0) || 0,
+        endsAt: typeof doc.promotion.endsAt === 'number' && doc.promotion.endsAt > 0 ? doc.promotion.endsAt : null,
+      }
+    : undefined;
+  return {
+    ...base,
+    ...(doc || {}),
+    id: packageId,
+    name: String(doc?.name || base.name).trim() || base.name,
+    tagline: String(doc?.tagline ?? base.tagline).trim(),
+    monthlyPriceMwk: Number(doc?.monthlyPriceMwk) > 0 ? Number(doc?.monthlyPriceMwk) : base.monthlyPriceMwk,
+    annualPriceMwk: Number(doc?.annualPriceMwk) > 0 ? Number(doc?.annualPriceMwk) : base.annualPriceMwk,
+    trialDays: Number(doc?.trialDays) > 0 ? Number(doc?.trialDays) : base.trialDays,
+    isActive: doc?.isActive !== undefined ? Boolean(doc.isActive) : base.isActive,
+    entitlements: mergedEntitlements,
+    ...(promo ? { promotion: promo } : {}),
+  };
+}
+
 async function getPackageConfig(env: Env, packageId: PackageId): Promise<SubscriptionPackage> {
   const doc = await fsGetDoc<SubscriptionPackage>(env, `packages/${packageId}`).catch(() => null);
-  if (doc && doc.monthlyPriceMwk) return doc;
-  return DEFAULT_PACKAGES[packageId];
+  return mergePackageWithDefault(packageId, doc);
 }
 
 async function getAllPackages(env: Env): Promise<SubscriptionPackage[]> {
   const stored = await fsListCollection<SubscriptionPackage>(env, 'packages').catch(() => []);
-  const map = new Map<string, SubscriptionPackage>();
-  for (const pkg of Object.values(DEFAULT_PACKAGES)) map.set(pkg.id, pkg);
-  for (const pkg of stored) map.set(pkg.id, pkg);
-  return ['basic', 'professional', 'enterprise'].map((id) => map.get(id)!).filter(Boolean);
+  const storedMap = new Map<string, SubscriptionPackage>();
+  for (const pkg of stored) storedMap.set(pkg.id, pkg);
+  return (['basic', 'professional', 'enterprise'] as PackageId[]).map((id) =>
+    mergePackageWithDefault(id, storedMap.get(id) || null),
+  );
 }
 
 async function sendEmailIfConfigured(env: Env, to: string, subject: string, html: string): Promise<void> {
@@ -1812,7 +1846,8 @@ export default {
             if (t.subscriptionStatus === 'active' || t.subscriptionStatus === 'grace') {
               const pkg = pkgMap.get(t.packageId);
               if (pkg) {
-                mrrMwk += t.billingCycle === 'annual' ? Math.round(pkg.annualPriceMwk / 12) : pkg.monthlyPriceMwk;
+                const eff = getEffectivePackagePrices(pkg);
+                mrrMwk += t.billingCycle === 'annual' ? Math.round(eff.annualPriceMwk / 12) : eff.monthlyPriceMwk;
               }
             }
           }
@@ -1870,6 +1905,114 @@ export default {
               nbmAccountNumber: env.NBM_BANK_ACCOUNT || '',
               nbmAccountName: env.NBM_BANK_NAME || 'Indelible Technologies',
             },
+          });
+        }
+
+        if (url.pathname === '/v1/admin/analytics' && request.method === 'GET') {
+          const nowMs = Date.now();
+          const sevenDaysAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+          const [tenants, payments, provLogs] = await Promise.all([
+            fsListAllDocs<TenantRecord>(env, 'tenants'),
+            fsListAllDocs<any>(env, 'payments'),
+            fsListAllDocs<any>(env, 'provisioningLogs', 500),
+          ]);
+
+          const prioritizedTenants = [...tenants]
+            .sort((a, b) => {
+              const aActive = a.subscriptionStatus === 'suspended' ? 0 : 1;
+              const bActive = b.subscriptionStatus === 'suspended' ? 0 : 1;
+              if (aActive !== bActive) return bActive - aActive;
+              return Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0);
+            })
+            .slice(0, 8);
+
+          const tenantUsageResults = await Promise.all(
+            prioritizedTenants.map(async (t) => {
+              const [salesAll, sales7d, productsAgg, ordersAgg, latestSaleAt] = await Promise.all([
+                fsAggregateTenantCollection(env, t.id, 'sales'),
+                fsAggregateTenantCollection(env, t.id, 'sales', {
+                  sinceField: 'createdAt',
+                  sinceMs: sevenDaysAgoMs,
+                  sumField: 'total',
+                }),
+                fsAggregateTenantCollection(env, t.id, 'products'),
+                fsAggregateTenantCollection(env, t.id, 'onlineOrders'),
+                fsQueryLatestCreatedAt(env, t.id, 'sales'),
+              ]);
+              const productCount = Math.max(productsAgg.count, Number(t.productCount || 0));
+              return {
+                tenantId: t.id,
+                businessName: t.businessName,
+                packageId: t.packageId,
+                subscriptionStatus: t.subscriptionStatus,
+                userCount: Number(t.userCount || 0),
+                branchCount: Number(t.branchCount || 1),
+                productCount,
+                maxProducts: Number(t.entitlements?.maxProducts || 0),
+                totalSalesCount: salesAll.count,
+                salesLast7dCount: sales7d.count,
+                salesLast7dVolumeMwk: Math.round(sales7d.sum || 0),
+                onlineOrdersCount: ordersAgg.count,
+                lastSaleAt: latestSaleAt,
+                lastSeenAt: Math.max(latestSaleAt || 0, Number(t.updatedAt || 0), Number(t.createdAt || 0)),
+              };
+            }),
+          );
+
+          tenantUsageResults.sort(
+            (a, b) => b.salesLast7dCount - a.salesLast7dCount || b.totalSalesCount - a.totalSalesCount || b.productCount - a.productCount,
+          );
+
+          const dailyMap = new Map<string, { date: string; label: string; signups: number; verifiedPaymentsMwk: number }>();
+          for (let i = 6; i >= 0; i--) {
+            const d = new Date(nowMs - i * 24 * 60 * 60 * 1000);
+            const key = d.toISOString().slice(0, 10);
+            const label = d.toLocaleDateString('en-US', { weekday: 'short' });
+            dailyMap.set(key, { date: key, label, signups: 0, verifiedPaymentsMwk: 0 });
+          }
+          for (const t of tenants) {
+            const key = new Date(Number(t.createdAt || 0)).toISOString().slice(0, 10);
+            const row = dailyMap.get(key);
+            if (row) row.signups += 1;
+          }
+          for (const p of payments) {
+            if (p.status !== 'VERIFIED') continue;
+            const key = new Date(Number(p.verifiedAt || p.updatedAt || p.createdAt || 0)).toISOString().slice(0, 10);
+            const row = dailyMap.get(key);
+            if (row) row.verifiedPaymentsMwk += Number(p.paidAmountMwk || p.expectedAmountMwk || 0);
+          }
+
+          const packageBreakdown = (['basic', 'professional', 'enterprise'] as PackageId[]).map((pid) => ({
+            packageId: pid,
+            label: pid.charAt(0).toUpperCase() + pid.slice(1),
+            total: tenants.filter((t) => t.packageId === pid).length,
+            active: tenants.filter((t) => t.packageId === pid && (t.subscriptionStatus === 'active' || t.subscriptionStatus === 'grace')).length,
+            trial: tenants.filter((t) => t.packageId === pid && t.subscriptionStatus === 'trial').length,
+            locked: tenants.filter((t) => t.packageId === pid && t.subscriptionStatus === 'suspended').length,
+          }));
+
+          const totalProvisionLogs = provLogs.length;
+          const successProvisionLogs = provLogs.filter((l) => l.status !== 'FAILED').length;
+          const provisioningSuccessRate =
+            totalProvisionLogs > 0 ? Math.round((successProvisionLogs / totalProvisionLogs) * 100) : 100;
+
+          return jsonResponse(request, env, {
+            generatedAt: nowMs,
+            sampledTenantsCount: tenantUsageResults.length,
+            totalTenantsCount: tenants.length,
+            summary: {
+              totalSalesCount: tenantUsageResults.reduce((s, r) => s + r.totalSalesCount, 0),
+              salesLast7dCount: tenantUsageResults.reduce((s, r) => s + r.salesLast7dCount, 0),
+              salesLast7dVolumeMwk: tenantUsageResults.reduce((s, r) => s + r.salesLast7dVolumeMwk, 0),
+              totalOnlineOrdersCount: tenantUsageResults.reduce((s, r) => s + r.onlineOrdersCount, 0),
+              totalProductsCount: tenants.reduce((s, t) => s + Number(t.productCount || 0), 0),
+              totalUsersCount: tenants.reduce((s, t) => s + Number(t.userCount || 0), 0),
+              activeLast7dTenants: tenantUsageResults.filter((r) => r.salesLast7dCount > 0 || (r.lastSeenAt >= sevenDaysAgoMs)).length,
+              provisioningSuccessRate,
+            },
+            tenantUsage: tenantUsageResults,
+            packageBreakdown,
+            dailyTrend: Array.from(dailyMap.values()),
           });
         }
 
@@ -2152,9 +2295,84 @@ export default {
 
         if (url.pathname.match(/^\/v1\/admin\/packages\/(basic|professional|enterprise)$/) && request.method === 'PUT') {
           const pkgId = url.pathname.split('/')[4] as PackageId;
-          const input = await readJsonBody<SubscriptionPackage>(request);
-          await fsSetDoc(env, `packages/${pkgId}`, { ...input, id: pkgId, updatedAt: Date.now() }, false);
-          return jsonResponse(request, env, { ok: true });
+          const input = await readJsonBody<Partial<SubscriptionPackage>>(request);
+          const existing = await getPackageConfig(env, pkgId);
+          const monthlyPriceMwk = Math.round(Number(input.monthlyPriceMwk ?? existing.monthlyPriceMwk));
+          const annualPriceMwk = Math.round(Number(input.annualPriceMwk ?? existing.annualPriceMwk));
+          const trialDays = Math.round(Number(input.trialDays ?? existing.trialDays));
+
+          if (!Number.isFinite(monthlyPriceMwk) || monthlyPriceMwk < 100) {
+            return jsonResponse(request, env, { error: 'Monthly price must be at least MK 100.' }, 400);
+          }
+          if (!Number.isFinite(annualPriceMwk) || annualPriceMwk < 100) {
+            return jsonResponse(request, env, { error: 'Annual price must be at least MK 100.' }, 400);
+          }
+          if (!Number.isFinite(trialDays) || trialDays < 1 || trialDays > 90) {
+            return jsonResponse(request, env, { error: 'Trial days must be between 1 and 90.' }, 400);
+          }
+
+          const rawEnt = { ...existing.entitlements, ...(input.entitlements || {}) };
+          const entitlements = {
+            ...rawEnt,
+            maxBranches: Math.max(1, Math.round(Number(rawEnt.maxBranches || existing.entitlements.maxBranches))),
+            maxUsers: Math.max(1, Math.round(Number(rawEnt.maxUsers || existing.entitlements.maxUsers))),
+            maxProducts: Math.max(10, Math.round(Number(rawEnt.maxProducts || existing.entitlements.maxProducts))),
+            maxEmployees: Math.max(1, Math.round(Number(rawEnt.maxEmployees || existing.entitlements.maxEmployees))),
+          };
+
+          const promoIn = input.promotion;
+          const promoEnabled = Boolean(promoIn?.enabled);
+          const promoMonthly = Math.max(0, Math.round(Number(promoIn?.promoMonthlyPriceMwk || 0)));
+          const promoAnnual = Math.max(0, Math.round(Number(promoIn?.promoAnnualPriceMwk || 0)));
+          const discountPercent = Math.min(95, Math.max(0, Math.round(Number(promoIn?.discountPercent || 0))));
+          const promoLabel = String(promoIn?.label || '').trim().slice(0, 40);
+          const endsAt = typeof promoIn?.endsAt === 'number' && promoIn.endsAt > 0 ? promoIn.endsAt : null;
+
+          if (promoEnabled) {
+            if (promoMonthly > 0 && promoMonthly >= monthlyPriceMwk) {
+              return jsonResponse(request, env, { error: 'Promotional monthly price must be lower than regular monthly price.' }, 400);
+            }
+            if (promoAnnual > 0 && promoAnnual >= annualPriceMwk) {
+              return jsonResponse(request, env, { error: 'Promotional annual price must be lower than regular annual price.' }, 400);
+            }
+            if (promoMonthly <= 0 && promoAnnual <= 0) {
+              return jsonResponse(request, env, { error: 'Enter a discounted promotional monthly or annual price.' }, 400);
+            }
+          }
+
+          const updatedAt = Date.now();
+          const savedPackage: SubscriptionPackage & { updatedAt: number; updatedBy: string } = {
+            id: pkgId,
+            name: String(input.name ?? existing.name).trim().slice(0, 40) || existing.name,
+            tagline: String(input.tagline ?? existing.tagline).trim().slice(0, 160),
+            monthlyPriceMwk,
+            annualPriceMwk,
+            trialDays,
+            isActive: input.isActive !== undefined ? Boolean(input.isActive) : existing.isActive,
+            entitlements,
+            promotion: {
+              enabled: promoEnabled,
+              label: promoLabel || (discountPercent > 0 ? `${discountPercent}% OFF` : 'Special Promo'),
+              discountPercent,
+              promoMonthlyPriceMwk: promoMonthly,
+              promoAnnualPriceMwk: promoAnnual,
+              endsAt,
+            },
+            updatedAt,
+            updatedBy: caller.email,
+          };
+
+          await fsSetDoc(env, `packages/${pkgId}`, savedPackage as unknown as Record<string, unknown>, false);
+          await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: 'ADMIN_PACKAGE_UPDATE',
+            packageId: pkgId,
+            promoEnabled,
+            monthlyPriceMwk,
+            promoMonthlyPriceMwk: promoMonthly,
+            timestamp: updatedAt,
+          }, false);
+          return jsonResponse(request, env, { ok: true, package: savedPackage });
         }
 
         if (url.pathname === '/v1/admin/push-token' && request.method === 'POST') {

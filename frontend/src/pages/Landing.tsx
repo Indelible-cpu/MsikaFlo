@@ -14,106 +14,24 @@ import {
   Landmark,
   Printer,
   Fingerprint,
+  Sparkles,
+  Tag,
 } from 'lucide-react';
 import { SAAS_API_URL } from '../lib/tenantContext';
 import { setCachedPlatformLogo, usePlatformLogo } from '../lib/platformBranding';
-
-interface PackageItem {
-  id: 'basic' | 'professional' | 'enterprise';
-  name: string;
-  tagline: string;
-  monthlyPriceMwk: number;
-  annualPriceMwk: number;
-  trialDays: number;
-  entitlements: {
-    maxBranches: number;
-    maxUsers: number;
-    maxProducts: number;
-    maxEmployees: number;
-    creditsEnabled: boolean;
-    payrollEnabled: boolean;
-    stationeryEnabled: boolean;
-    storefrontEnabled: boolean;
-    pushNotificationsEnabled: boolean;
-    passkeysEnabled: boolean;
-    aiFinderEnabled: boolean;
-    fullReportsEnabled: boolean;
-  };
-}
-
-const FALLBACK_PACKAGES: PackageItem[] = [
-  {
-    id: 'basic',
-    name: 'Basic',
-    tagline: 'Essential POS & stock control for single-shop retailers',
-    monthlyPriceMwk: 10000,
-    annualPriceMwk: 100000,
-    trialDays: 14,
-    entitlements: {
-      maxBranches: 1,
-      maxUsers: 3,
-      maxProducts: 300,
-      maxEmployees: 3,
-      creditsEnabled: false,
-      payrollEnabled: false,
-      stationeryEnabled: false,
-      storefrontEnabled: false,
-      pushNotificationsEnabled: false,
-      passkeysEnabled: false,
-      aiFinderEnabled: false,
-      fullReportsEnabled: false,
-    },
-  },
-  {
-    id: 'professional',
-    name: 'Professional',
-    tagline: 'Complete SME suite with credit, HR payroll, storefront & alerts',
-    monthlyPriceMwk: 20000,
-    annualPriceMwk: 200000,
-    trialDays: 14,
-    entitlements: {
-      maxBranches: 3,
-      maxUsers: 10,
-      maxProducts: 2000,
-      maxEmployees: 15,
-      creditsEnabled: true,
-      payrollEnabled: true,
-      stationeryEnabled: true,
-      storefrontEnabled: true,
-      pushNotificationsEnabled: true,
-      passkeysEnabled: true,
-      aiFinderEnabled: false,
-      fullReportsEnabled: true,
-    },
-  },
-  {
-    id: 'enterprise',
-    name: 'Enterprise',
-    tagline: 'Multi-branch scale with AI visual finder & priority support',
-    monthlyPriceMwk: 40000,
-    annualPriceMwk: 400000,
-    trialDays: 14,
-    entitlements: {
-      maxBranches: 10,
-      maxUsers: 30,
-      maxProducts: 25000,
-      maxEmployees: 100,
-      creditsEnabled: true,
-      payrollEnabled: true,
-      stationeryEnabled: true,
-      storefrontEnabled: true,
-      pushNotificationsEnabled: true,
-      passkeysEnabled: true,
-      aiFinderEnabled: true,
-      fullReportsEnabled: true,
-    },
-  },
-];
+import {
+  DEFAULT_PUBLIC_PACKAGES,
+  getPackageEffectivePricing,
+  type SubscriptionPackageItem,
+} from '../lib/packagePricing';
 
 export default function Landing() {
-  const [packages, setPackages] = useState<PackageItem[]>(FALLBACK_PACKAGES);
+  const [packages, setPackages] = useState<SubscriptionPackageItem[]>(DEFAULT_PUBLIC_PACKAGES);
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
   const platformLogoUrl = usePlatformLogo();
+  const activePromos = packages
+    .map((pkg) => ({ pkg, pricing: getPackageEffectivePricing(pkg) }))
+    .filter((entry) => entry.pricing.promoActive);
 
   useEffect(() => {
     if (!SAAS_API_URL) return;
@@ -278,6 +196,16 @@ export default function Landing() {
             <h2 className="text-2xl sm:text-4xl font-black text-slate-900">Simple Malawi Kwacha Pricing</h2>
             <p className="text-sm text-slate-600">Start with a 14-day free trial. No credit card needed upfront.</p>
 
+            {activePromos.length > 0 && (
+              <div className="inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold shadow-2xs">
+                <Sparkles size={15} className="text-amber-600 shrink-0" />
+                <span>
+                  Limited-Time Promotion Live on{' '}
+                  {activePromos.map((a) => `${a.pkg.name} (${a.pricing.promoLabel})`).join(' • ')}
+                </span>
+              </div>
+            )}
+
             {/* Billing Cycle Switch */}
             <div className="inline-flex items-center p-1 rounded-xl bg-slate-200/80 border border-slate-300/70">
               <button
@@ -304,7 +232,9 @@ export default function Landing() {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {packages.map((pkg) => {
               const isPopular = pkg.id === 'professional';
-              const price = billingCycle === 'annual' ? pkg.annualPriceMwk : pkg.monthlyPriceMwk;
+              const pricing = getPackageEffectivePricing(pkg);
+              const price = billingCycle === 'annual' ? pricing.annualPriceMwk : pricing.monthlyPriceMwk;
+              const regularPrice = billingCycle === 'annual' ? pricing.regularAnnual : pricing.regularMonthly;
               const periodLabel = billingCycle === 'annual' ? '/year' : '/month';
               const e = pkg.entitlements;
 
@@ -329,19 +259,38 @@ export default function Landing() {
                   }`}
                 >
                   <div>
-                    <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center justify-between gap-2 mb-2">
                       <h3 className="text-xl font-black text-slate-900">{pkg.name}</h3>
-                      {isPopular && (
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-600 text-white">
-                          Most Popular
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                        {pricing.promoActive && (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500 text-white inline-flex items-center gap-1 shadow-2xs">
+                            <Tag size={10} /> {pricing.promoLabel}
+                          </span>
+                        )}
+                        {isPopular && (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-600 text-white">
+                            Most Popular
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <p className="text-xs text-slate-600 min-h-[34px]">{pkg.tagline}</p>
 
                     <div className="my-5 pb-5 border-b border-slate-200">
-                      <span className="text-3xl font-black text-slate-900">MK {price.toLocaleString()}</span>
-                      <span className="text-xs text-slate-500 ml-1">{periodLabel}</span>
+                      {pricing.promoActive && price < regularPrice && (
+                        <div className="text-xs font-semibold text-slate-400 line-through mb-0.5">
+                          MK {regularPrice.toLocaleString()} {periodLabel}
+                        </div>
+                      )}
+                      <div>
+                        <span className="text-3xl font-black text-slate-900">MK {price.toLocaleString()}</span>
+                        <span className="text-xs text-slate-500 ml-1">{periodLabel}</span>
+                      </div>
+                      {pricing.promoActive && pricing.endsAt && (
+                        <div className="text-[11px] font-bold text-amber-700 mt-1">
+                          Promo ends {new Date(pricing.endsAt).toLocaleDateString()}
+                        </div>
+                      )}
                     </div>
 
                     <ul className="space-y-2.5 text-xs text-slate-700">

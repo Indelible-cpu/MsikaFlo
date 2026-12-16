@@ -28,6 +28,11 @@ import {
   type PackageId,
 } from '../lib/tenantContext';
 import { getSubscriptionBannerState } from '../lib/entitlements';
+import {
+  DEFAULT_PUBLIC_PACKAGES,
+  getPackageEffectivePricing,
+  type SubscriptionPackageItem,
+} from '../lib/packagePricing';
 import { useAuthStore } from '../store/authStore';
 import { useSyncEngine } from '../hooks/useSyncEngine';
 
@@ -55,12 +60,6 @@ interface PaymentRecord {
   status: string;
   createdAt: number;
 }
-
-const PLAN_OPTIONS: Array<{ id: PackageId; name: string; monthly: number; annual: number }> = [
-  { id: 'basic', name: 'Basic', monthly: 10000, annual: 100000 },
-  { id: 'professional', name: 'Professional', monthly: 20000, annual: 200000 },
-  { id: 'enterprise', name: 'Enterprise', monthly: 40000, annual: 400000 },
-];
 
 const FALLBACK_ACCOUNTS: BillingAccountChannel[] = [
   {
@@ -112,6 +111,7 @@ export default function Billing() {
   const ctx = useTenantContext();
   const banner = getSubscriptionBannerState();
 
+  const [packages, setPackages] = useState<SubscriptionPackageItem[]>(DEFAULT_PUBLIC_PACKAGES);
   const [selectedPkg, setSelectedPkg] = useState<PackageId>(ctx?.packageId || 'professional');
   const [selectedCycle, setSelectedCycle] = useState<BillingCycle>(ctx?.billingCycle || 'monthly');
   const [accounts, setAccounts] = useState<BillingAccountChannel[]>(FALLBACK_ACCOUNTS);
@@ -149,13 +149,14 @@ export default function Billing() {
     setLoadingHistory(true);
     try {
       const token = await getBearer();
-      const [histRes, accRes] = await Promise.all([
+      const [histRes, accRes, pkgRes] = await Promise.all([
         fetch(`${SAAS_API_URL}/v1/billing/history`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
         fetch(`${SAAS_API_URL}/v1/billing/accounts`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
+        fetch(`${SAAS_API_URL}/v1/packages`).catch(() => null),
       ]);
       if (histRes.ok) {
         const data = await histRes.json();
@@ -165,6 +166,12 @@ export default function Billing() {
         const data = await accRes.json();
         if (Array.isArray(data.accounts) && data.accounts.length > 0) {
           setAccounts(data.accounts);
+        }
+      }
+      if (pkgRes && pkgRes.ok) {
+        const data = await pkgRes.json();
+        if (Array.isArray(data.packages) && data.packages.length > 0) {
+          setPackages(data.packages);
         }
       }
     } catch {
@@ -178,8 +185,9 @@ export default function Billing() {
     fetchBillingData();
   }, [fetchBillingData]);
 
-  const activePlan = PLAN_OPTIONS.find((p) => p.id === selectedPkg) || PLAN_OPTIONS[1];
-  const payableAmount = selectedCycle === 'annual' ? activePlan.annual : activePlan.monthly;
+  const activePlan = packages.find((p) => p.id === selectedPkg) || packages[1] || DEFAULT_PUBLIC_PACKAGES[1];
+  const activePricing = getPackageEffectivePricing(activePlan);
+  const payableAmount = selectedCycle === 'annual' ? activePricing.annualPriceMwk : activePricing.monthlyPriceMwk;
   const activeAccount = accounts.find((a) => a.channel === selectedChannel) || accounts[0];
 
   const handleSubmitProof = async (e: React.FormEvent) => {
@@ -247,14 +255,14 @@ export default function Billing() {
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Failed to submit support ticket.');
+      if (!res.ok) throw new Error(data.error || 'Failed to send help request.');
       setTicketSubject('');
       setTicketMessage('');
-      toast.success('Support ticket sent to Indelible Technologies.', {
-        description: `Ticket ID: ${data.ticketId}`,
+      toast.success('Help request sent to Indelible Technologies.', {
+        description: `Reference ID: ${data.ticketId}`,
       });
     } catch (err: any) {
-      toast.error(err?.message || 'Could not send support ticket.');
+      toast.error(err?.message || 'Could not send help request.');
     } finally {
       setTicketBusy(false);
     }
@@ -507,8 +515,10 @@ export default function Billing() {
           <div className="p-5 space-y-5">
             {/* Step 1: Package Selection */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {PLAN_OPTIONS.map((p) => {
-                const amt = selectedCycle === 'annual' ? p.annual : p.monthly;
+              {packages.map((p) => {
+                const pricing = getPackageEffectivePricing(p);
+                const amt = selectedCycle === 'annual' ? pricing.annualPriceMwk : pricing.monthlyPriceMwk;
+                const regularAmt = selectedCycle === 'annual' ? pricing.regularAnnual : pricing.regularMonthly;
                 return (
                   <button
                     key={p.id}
@@ -520,12 +530,26 @@ export default function Billing() {
                         : 'border-slate-200 hover:bg-slate-50'
                     }`}
                   >
-                    <div className="font-black text-slate-900">{p.name}</div>
-                    <div className="text-lg font-black text-blue-700 mt-1">
-                      MK {amt.toLocaleString()}
-                      <span className="text-xs font-medium text-slate-500">
-                        /{selectedCycle === 'annual' ? 'yr' : 'mo'}
-                      </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black text-slate-900">{p.name}</span>
+                      {pricing.promoActive && (
+                        <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-amber-500 text-white">
+                          {pricing.promoLabel}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1">
+                      {pricing.promoActive && amt < regularAmt && (
+                        <div className="text-[11px] font-semibold text-slate-400 line-through">
+                          MK {regularAmt.toLocaleString()}
+                        </div>
+                      )}
+                      <div className="text-lg font-black text-blue-700">
+                        MK {amt.toLocaleString()}
+                        <span className="text-xs font-medium text-slate-500">
+                          /{selectedCycle === 'annual' ? 'yr' : 'mo'}
+                        </span>
+                      </div>
                     </div>
                   </button>
                 );
@@ -785,7 +809,7 @@ export default function Billing() {
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-black text-slate-800 text-sm flex items-center gap-2">
-            <HelpCircle size={17} className="text-blue-600" /> Contact Indelible Technologies Support
+            <HelpCircle size={17} className="text-blue-600" /> Ask for Help (Indelible Support)
           </h3>
           <div className="flex flex-wrap items-center gap-2">
             <a
@@ -849,7 +873,7 @@ export default function Billing() {
             className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
             {ticketBusy ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-            <span>Send Support Ticket</span>
+            <span>Send Help Request</span>
           </button>
         </form>
       </div>

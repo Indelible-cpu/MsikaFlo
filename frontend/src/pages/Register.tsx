@@ -5,6 +5,11 @@ import { toast } from 'sonner';
 import { SAAS_API_URL } from '../lib/tenantContext';
 import { usePlatformLogo } from '../lib/platformBranding';
 import { useAuthStore } from '../store/authStore';
+import {
+  DEFAULT_PUBLIC_PACKAGES,
+  getPackageEffectivePricing,
+  type SubscriptionPackageItem,
+} from '../lib/packagePricing';
 
 export default function Register() {
   const [searchParams] = useSearchParams();
@@ -39,6 +44,19 @@ export default function Register() {
   const [agreed, setAgreed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [packages, setPackages] = useState<SubscriptionPackageItem[]>(DEFAULT_PUBLIC_PACKAGES);
+
+  useEffect(() => {
+    if (!SAAS_API_URL) return;
+    fetch(`${SAAS_API_URL}/v1/packages`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.packages) && data.packages.length > 0) {
+          setPackages(data.packages);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const previewSlug = useMemo(() => {
     return (businessName || 'your-business')
@@ -168,27 +186,42 @@ export default function Register() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {([
-                { id: 'basic', name: 'Basic', m: 'MK 10k', y: 'MK 100k' },
-                { id: 'professional', name: 'Professional', m: 'MK 20k', y: 'MK 200k' },
-                { id: 'enterprise', name: 'Enterprise', m: 'MK 40k', y: 'MK 400k' },
-              ] as const).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setPackageId(p.id)}
-                  className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
-                    packageId === p.id
-                      ? 'border-blue-600 bg-blue-50 text-blue-900 ring-1 ring-blue-600'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="text-xs font-black">{p.name}</div>
-                  <div className="text-[11px] text-slate-500 font-semibold">
-                    {billingCycle === 'annual' ? `${p.y}/yr` : `${p.m}/mo`}
-                  </div>
-                </button>
-              ))}
+              {packages.map((pkg) => {
+                const pricing = getPackageEffectivePricing(pkg);
+                const price = billingCycle === 'annual' ? pricing.annualPriceMwk : pricing.monthlyPriceMwk;
+                const regularPrice = billingCycle === 'annual' ? pricing.regularAnnual : pricing.regularMonthly;
+                return (
+                  <button
+                    key={pkg.id}
+                    type="button"
+                    onClick={() => setPackageId(pkg.id)}
+                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                      packageId === pkg.id
+                        ? 'border-blue-600 bg-blue-50 text-blue-900 ring-1 ring-blue-600'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-black">{pkg.name}</span>
+                      {pricing.promoActive && (
+                        <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase bg-amber-500 text-white">
+                          {pricing.promoLabel}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-semibold mt-0.5">
+                      {pricing.promoActive && price < regularPrice && (
+                        <span className="line-through text-slate-400 mr-1">
+                          MK {regularPrice.toLocaleString()}
+                        </span>
+                      )}
+                      <span>
+                        MK {price.toLocaleString()}/{billingCycle === 'annual' ? 'yr' : 'mo'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

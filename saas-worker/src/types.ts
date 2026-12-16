@@ -19,6 +19,15 @@ export interface PackageEntitlements {
   fullReportsEnabled: boolean;
 }
 
+export interface PackagePromotion {
+  enabled: boolean;
+  label: string;
+  discountPercent?: number;
+  promoMonthlyPriceMwk?: number;
+  promoAnnualPriceMwk?: number;
+  endsAt?: number | null;
+}
+
 export interface SubscriptionPackage {
   id: PackageId;
   name: string;
@@ -28,6 +37,7 @@ export interface SubscriptionPackage {
   trialDays: number;
   isActive: boolean;
   entitlements: PackageEntitlements;
+  promotion?: PackagePromotion;
 }
 
 export interface BillingAccountChannel {

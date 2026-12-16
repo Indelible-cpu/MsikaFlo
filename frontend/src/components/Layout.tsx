@@ -1534,7 +1534,7 @@ export default function Layout() {
                 { id: 'payments', label: 'Payments', count: adminCounts.payments, icon: CreditCard },
                 { id: 'packages', label: 'Packages', count: adminCounts.packages, icon: Package },
                 { id: 'logs', label: 'Provisioning', count: adminCounts.logs, icon: AlertTriangle },
-                { id: 'support', label: 'Support Ticket', count: adminCounts.support, icon: LifeBuoy },
+                { id: 'support', label: 'Help Requests', count: adminCounts.support, icon: LifeBuoy },
               ] as Array<{ id: string; label: string; count?: number; icon: any }>).map((item) => {
                 const Icon = item.icon;
                 const isActive = location.pathname === '/admin' && activeAdminTab === item.id;

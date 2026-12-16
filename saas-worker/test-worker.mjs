@@ -2,6 +2,7 @@ import worker from './src/index.ts';
 import { signOfflineLease, verifyOfflineLease } from './src/lease.ts';
 import { encodeFsFields, decodeFsDoc } from './src/firebaseAdmin.ts';
 import { DEFAULT_PACKAGES } from './src/packages.ts';
+import { expectedPackageAmountMwk, getEffectivePackagePrices } from './src/payments.ts';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { exportJWK, importPKCS8, SignJWT } from 'jose';
@@ -538,11 +539,54 @@ async function runTests() {
       assert.equal(savedOrder.status, 'PENDING');
       console.log('✓ Test 14 Passed: Storefront order ignores client price/status tampering and enforces server totals');
     }
+
+    // 15. Promotional package pricing, expiry fallback, and admin analytics/package auth guard
+    {
+      const nowMs = Date.now();
+      const promoPkg = {
+        ...DEFAULT_PACKAGES.professional,
+        promotion: {
+          enabled: true,
+          label: 'Launch Promo',
+          discountPercent: 25,
+          promoMonthlyPriceMwk: 15000,
+          promoAnnualPriceMwk: 150000,
+          endsAt: nowMs + 86400000,
+        },
+      };
+      const effActive = getEffectivePackagePrices(promoPkg, nowMs);
+      assert.equal(effActive.promoActive, true);
+      assert.equal(effActive.monthlyPriceMwk, 15000);
+      assert.equal(expectedPackageAmountMwk(promoPkg, 'monthly', 'professional', nowMs), 15000);
+      assert.equal(expectedPackageAmountMwk(promoPkg, 'annual', 'professional', nowMs), 150000);
+
+      const expiredPromoPkg = {
+        ...promoPkg,
+        promotion: { ...promoPkg.promotion, endsAt: nowMs - 1000 },
+      };
+      const effExpired = getEffectivePackagePrices(expiredPromoPkg, nowMs);
+      assert.equal(effExpired.promoActive, false);
+      assert.equal(expectedPackageAmountMwk(expiredPromoPkg, 'monthly', 'professional', nowMs), 20000);
+
+      const nonAdminAnalytics = await worker.fetch(new Request('http://worker.internal/v1/admin/analytics', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}` },
+      }), realEnv);
+      assert.equal(nonAdminAnalytics.status, 403);
+
+      const nonAdminPkgEdit = await worker.fetch(new Request('http://worker.internal/v1/admin/packages/basic', {
+        method: 'PUT',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ monthlyPriceMwk: 12000 }),
+      }), realEnv);
+      assert.equal(nonAdminPkgEdit.status, 403);
+      console.log('✓ Test 15 Passed: Package promotion pricing, expiry fallback, and admin guards enforced');
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (14/14) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (15/15) ---');
 }
 
 runTests().catch((err) => {

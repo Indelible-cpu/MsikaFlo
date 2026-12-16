@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   Bell,
   Building2,
   CheckCircle2,
@@ -10,19 +11,39 @@ import {
   ChevronRight,
   CreditCard,
   DollarSign,
+  Edit3,
   Eye,
   Image as ImageIcon,
   Loader2,
   RefreshCw,
+  ShoppingBag,
+  Sparkles,
+  Tag,
   Trash2,
+  TrendingUp,
   Upload,
   User,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+} from 'recharts';
 import { toast } from 'sonner';
 import { auth } from '../../lib/firebase';
 import { SAAS_API_URL, type PackageId, type SubscriptionStatus } from '../../lib/tenantContext';
+import {
+  getPackageEffectivePricing,
+  type PackagePromotion,
+  type SubscriptionPackageItem,
+} from '../../lib/packagePricing';
 import {
   setAdminNavCounts,
   setAdminNotifications,
@@ -115,16 +136,7 @@ interface OverviewResponse {
     status: string;
     createdAt: number;
   }>;
-  packages: Array<{
-    id: PackageId;
-    name: string;
-    tagline: string;
-    monthlyPriceMwk: number;
-    annualPriceMwk: number;
-    trialDays: number;
-    isActive: boolean;
-    entitlements: Record<string, any>;
-  }>;
+  packages: Array<SubscriptionPackageItem & { isActive: boolean; promotion?: PackagePromotion }>;
   branding?: {
     logoUrl: string;
     updatedAt: number;
@@ -135,6 +147,52 @@ interface OverviewResponse {
     name: string;
     profilePic?: string;
   };
+}
+
+interface AdminAnalyticsResponse {
+  generatedAt: number;
+  sampledTenantsCount: number;
+  totalTenantsCount: number;
+  summary: {
+    totalSalesCount: number;
+    salesLast7dCount: number;
+    salesLast7dVolumeMwk: number;
+    totalOnlineOrdersCount: number;
+    totalProductsCount: number;
+    totalUsersCount: number;
+    activeLast7dTenants: number;
+    provisioningSuccessRate: number;
+  };
+  tenantUsage: Array<{
+    tenantId: string;
+    businessName: string;
+    packageId: PackageId;
+    subscriptionStatus: SubscriptionStatus;
+    userCount: number;
+    branchCount: number;
+    productCount: number;
+    maxProducts: number;
+    totalSalesCount: number;
+    salesLast7dCount: number;
+    salesLast7dVolumeMwk: number;
+    onlineOrdersCount: number;
+    lastSaleAt: number | null;
+    lastSeenAt: number;
+  }>;
+  packageBreakdown: Array<{
+    packageId: PackageId;
+    label: string;
+    total: number;
+    active: number;
+    trial: number;
+    locked: number;
+  }>;
+  dailyTrend: Array<{
+    date: string;
+    label: string;
+    signups: number;
+    verifiedPaymentsMwk: number;
+  }>;
 }
 
 type AdminTab = 'dashboard' | 'tenants' | 'payments' | 'packages' | 'settings' | 'support' | 'logs';
@@ -196,12 +254,12 @@ const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = 
     subtitle: 'Configure Indelible Technologies receiving accounts, the MsikaFlo system logo, and your Super Admin profile.',
   },
   packages: {
-    title: 'Subscription Packages',
-    subtitle: 'Review active MsikaFlo subscription tiers, pricing, and feature/quota limits.',
+    title: 'Subscription Packages & Promotions',
+    subtitle: 'Edit plan prices, workspace limits, features, and live promotions displayed on the Landing page and Billing.',
   },
   support: {
-    title: 'Support Tickets',
-    subtitle: 'Respond to and resolve support requests submitted by tenant businesses.',
+    title: 'Help Requests',
+    subtitle: 'Review and respond to help messages sent by tenant businesses.',
   },
   logs: {
     title: 'Provisioning Logs',
@@ -211,6 +269,8 @@ const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = 
 
 let cachedAdminOverview: OverviewResponse | null = null;
 let inFlightOverview: Promise<void> | null = null;
+let cachedAdminAnalytics: AdminAnalyticsResponse | null = null;
+let inFlightAnalytics: Promise<void> | null = null;
 
 export default function SuperAdminDashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -218,7 +278,25 @@ export default function SuperAdminDashboard() {
   const normalizedTab = (rawQueryTab === 'accounts' || rawQueryTab === 'branding' ? 'settings' : rawQueryTab) as AdminTab;
   const activeTab: AdminTab = VALID_ADMIN_TABS.includes(normalizedTab) ? normalizedTab : 'dashboard';
   const [data, setData] = useState<OverviewResponse | null>(() => cachedAdminOverview);
+  const [analytics, setAnalytics] = useState<AdminAnalyticsResponse | null>(() => cachedAdminAnalytics);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [loading, setLoading] = useState(() => !cachedAdminOverview);
+  const [editingPkg, setEditingPkg] = useState<{
+    id: PackageId;
+    name: string;
+    tagline: string;
+    monthlyPriceMwk: number;
+    annualPriceMwk: number;
+    trialDays: number;
+    isActive: boolean;
+    entitlements: SubscriptionPackageItem['entitlements'];
+    promoEnabled: boolean;
+    promoLabel: string;
+    discountPercent: number;
+    promoMonthlyPriceMwk: number;
+    promoAnnualPriceMwk: number;
+    promoEndsAtDate: string;
+  } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [tenantPage, setTenantPage] = useState(1);
@@ -359,6 +437,56 @@ export default function SuperAdminDashboard() {
     return run;
   }, []);
 
+  const fetchAnalytics = useCallback(async (force = false) => {
+    if (!force && cachedAdminAnalytics && !analytics) {
+      setAnalytics(cachedAdminAnalytics);
+    }
+    if (inFlightAnalytics) return inFlightAnalytics;
+    if (!cachedAdminAnalytics || force) setAnalyticsLoading(true);
+
+    const run = (async () => {
+      try {
+        if (!SAAS_API_URL) return;
+        let token = useAuthStore.getState().token || '';
+        if (auth.currentUser) {
+          token = await Promise.race([
+            auth.currentUser.getIdToken(),
+            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('Token timeout')), 5000)),
+          ]).catch(() => token);
+        }
+        if (!token) return;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+        try {
+          const res = await fetch(`${SAAS_API_URL}/v1/admin/analytics`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          });
+          if (!res.ok) return;
+          const json = (await res.json()) as AdminAnalyticsResponse;
+          cachedAdminAnalytics = json;
+          if (mountedRef.current) setAnalytics(json);
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        // non-blocking
+      } finally {
+        inFlightAnalytics = null;
+        if (mountedRef.current) setAnalyticsLoading(false);
+      }
+    })();
+
+    inFlightAnalytics = run;
+    return run;
+  }, [analytics]);
+
+  useEffect(() => {
+    if (authReady && activeTab === 'dashboard') {
+      void fetchAnalytics();
+    }
+  }, [authReady, activeTab, fetchAnalytics]);
+
   useEffect(() => {
     if (authReady) {
       void fetchOverview();
@@ -463,11 +591,122 @@ export default function SuperAdminDashboard() {
         },
         body: JSON.stringify({ status: 'RESOLVED' }),
       });
-      if (!res.ok) throw new Error('Failed to close ticket.');
-      toast.success('Support ticket marked resolved.');
+      if (!res.ok) throw new Error('Failed to mark help request resolved.');
+      toast.success('Help request marked resolved.');
       await fetchOverview();
     } catch (err: any) {
       toast.error(err?.message || 'Failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const openPackageEditor = (pkg: OverviewResponse['packages'][number]) => {
+    const endsAtMs = pkg.promotion?.endsAt;
+    const endsAtDate =
+      typeof endsAtMs === 'number' && endsAtMs > 0
+        ? new Date(endsAtMs).toISOString().slice(0, 10)
+        : '';
+    setEditingPkg({
+      id: pkg.id,
+      name: pkg.name,
+      tagline: pkg.tagline,
+      monthlyPriceMwk: Number(pkg.monthlyPriceMwk) || 0,
+      annualPriceMwk: Number(pkg.annualPriceMwk) || 0,
+      trialDays: Number(pkg.trialDays) || 14,
+      isActive: pkg.isActive !== false,
+      entitlements: { ...pkg.entitlements },
+      promoEnabled: Boolean(pkg.promotion?.enabled),
+      promoLabel: String(pkg.promotion?.label || 'Limited Promo'),
+      discountPercent: Number(pkg.promotion?.discountPercent || 20),
+      promoMonthlyPriceMwk:
+        Number(pkg.promotion?.promoMonthlyPriceMwk || 0) ||
+        Math.round((Number(pkg.monthlyPriceMwk) || 0) * 0.8),
+      promoAnnualPriceMwk:
+        Number(pkg.promotion?.promoAnnualPriceMwk || 0) ||
+        Math.round((Number(pkg.annualPriceMwk) || 0) * 0.8),
+      promoEndsAtDate: endsAtDate,
+    });
+  };
+
+  const savePackageChanges = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPkg || !auth.currentUser) return;
+    setBusyKey(`pkg:${editingPkg.id}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const endsAt = editingPkg.promoEndsAtDate
+        ? new Date(`${editingPkg.promoEndsAtDate}T23:59:59.999Z`).getTime()
+        : null;
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/packages/${editingPkg.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          name: editingPkg.name.trim(),
+          tagline: editingPkg.tagline.trim(),
+          monthlyPriceMwk: Number(editingPkg.monthlyPriceMwk),
+          annualPriceMwk: Number(editingPkg.annualPriceMwk),
+          trialDays: Number(editingPkg.trialDays),
+          isActive: editingPkg.isActive,
+          entitlements: editingPkg.entitlements,
+          promotion: {
+            enabled: editingPkg.promoEnabled,
+            label: editingPkg.promoLabel.trim(),
+            discountPercent: Number(editingPkg.discountPercent) || 0,
+            promoMonthlyPriceMwk: Number(editingPkg.promoMonthlyPriceMwk) || 0,
+            promoAnnualPriceMwk: Number(editingPkg.promoAnnualPriceMwk) || 0,
+            endsAt,
+          },
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not save package changes.');
+      toast.success(
+        editingPkg.promoEnabled
+          ? `${editingPkg.name} updated with live promotion!`
+          : `${editingPkg.name} package updated.`,
+      );
+      setEditingPkg(null);
+      await fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Package save failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const togglePackagePromoQuick = async (pkg: OverviewResponse['packages'][number], enable: boolean) => {
+    if (!auth.currentUser) return;
+    setBusyKey(`pkg:${pkg.id}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/packages/${pkg.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...pkg,
+          promotion: {
+            enabled: enable,
+            label: pkg.promotion?.label || '20% OFF',
+            discountPercent: pkg.promotion?.discountPercent || 20,
+            promoMonthlyPriceMwk: pkg.promotion?.promoMonthlyPriceMwk || Math.round(pkg.monthlyPriceMwk * 0.8),
+            promoAnnualPriceMwk: pkg.promotion?.promoAnnualPriceMwk || Math.round(pkg.annualPriceMwk * 0.8),
+            endsAt: pkg.promotion?.endsAt || null,
+          },
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not toggle promotion.');
+      toast.success(enable ? `${pkg.name} promotion activated on Landing page.` : `${pkg.name} promotion ended.`);
+      await fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not update promotion.');
     } finally {
       setBusyKey(null);
     }
@@ -791,12 +1030,222 @@ export default function SuperAdminDashboard() {
                     <Activity size={16} className="text-rose-600 shrink-0" />
                   </div>
                   <p className="text-2xl font-black text-slate-900 mt-1">
-                    {data.kpis.openSupportTickets} Open Tickets
+                    {data.kpis.openSupportTickets} Open Help Request{data.kpis.openSupportTickets === 1 ? '' : 's'}
                   </p>
                   <span className="text-[11px] text-slate-500">
                     {data.kpis.failedProvisions} failed provision log(s)
                   </span>
                 </button>
+              </div>
+
+              {/* Tenant System Usage & Performance Analytics */}
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-black text-sm text-slate-900 flex items-center gap-2">
+                      <TrendingUp size={16} className="text-blue-600" /> System Usage &amp; Tenant Performance Analytics
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Live 7-day transaction volume, storefront activity, and busiest workspaces across MsikaFlo.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={analyticsLoading}
+                    onClick={() => void fetchAnalytics(true)}
+                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw size={13} className={analyticsLoading ? 'animate-spin' : ''} />
+                    <span>{analyticsLoading ? 'Updating...' : 'Refresh Analytics'}</span>
+                  </button>
+                </div>
+
+                {analytics ? (
+                  <>
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs">
+                        <div className="text-[10px] font-bold uppercase text-slate-400 flex items-center justify-between">
+                          <span>7-Day POS Sales</span>
+                          <BarChart3 size={14} className="text-blue-600" />
+                        </div>
+                        <div className="text-xl font-black text-slate-900 mt-1">
+                          {analytics.summary.salesLast7dCount.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {analytics.summary.totalSalesCount.toLocaleString()} total in top {analytics.sampledTenantsCount} shops
+                        </div>
+                      </div>
+
+                      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs">
+                        <div className="text-[10px] font-bold uppercase text-slate-400 flex items-center justify-between">
+                          <span>7-Day Sales Value</span>
+                          <DollarSign size={14} className="text-emerald-600" />
+                        </div>
+                        <div className="text-xl font-black text-slate-900 mt-1">
+                          MK {analytics.summary.salesLast7dVolumeMwk.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {analytics.summary.activeLast7dTenants} / {analytics.totalTenantsCount} shops active this week
+                        </div>
+                      </div>
+
+                      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs">
+                        <div className="text-[10px] font-bold uppercase text-slate-400 flex items-center justify-between">
+                          <span>Online Storefront Orders</span>
+                          <ShoppingBag size={14} className="text-indigo-600" />
+                        </div>
+                        <div className="text-xl font-black text-slate-900 mt-1">
+                          {analytics.summary.totalOnlineOrdersCount.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {analytics.summary.totalProductsCount.toLocaleString()} catalog items listed
+                        </div>
+                      </div>
+
+                      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs">
+                        <div className="text-[10px] font-bold uppercase text-slate-400 flex items-center justify-between">
+                          <span>Staff &amp; System Health</span>
+                          <Users size={14} className="text-amber-600" />
+                        </div>
+                        <div className="text-xl font-black text-slate-900 mt-1">
+                          {analytics.summary.totalUsersCount.toLocaleString()} Users
+                        </div>
+                        <div className="text-[11px] text-emerald-700 font-semibold">
+                          {analytics.summary.provisioningSuccessRate}% setup reliability
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h4 className="font-black text-xs text-slate-800">Busiest Workspaces (7-Day vs Total Sales)</h4>
+                          <span className="text-[10px] text-slate-400">Transactions</span>
+                        </div>
+                        <div className="h-56 w-full">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <BarChart
+                              data={analytics.tenantUsage.slice(0, 6).map((t) => ({
+                                name: t.businessName.length > 14 ? `${t.businessName.slice(0, 12)}…` : t.businessName,
+                                last7d: t.salesLast7dCount,
+                                total: t.totalSalesCount,
+                              }))}
+                              margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
+                            >
+                              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                              <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748b' }} />
+                              <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} />
+                              <Tooltip contentStyle={{ fontSize: '12px', borderRadius: '10px' }} />
+                              <Bar dataKey="last7d" name="7-Day Sales" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                              <Bar dataKey="total" name="Total Sales" fill="#cbd5e1" radius={[4, 4, 0, 0]} />
+                            </BarChart>
+                          </ResponsiveContainer>
+                        </div>
+                      </div>
+
+                      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h4 className="font-black text-xs text-slate-800">Plan Mix &amp; 7-Day New Business Signups</h4>
+                          <span className="text-[10px] text-slate-400">Platform Growth</span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          {analytics.packageBreakdown.map((pkg) => (
+                            <div key={pkg.packageId} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                              <div className="font-black text-slate-800">{pkg.label}</div>
+                              <div className="text-lg font-black text-blue-700">{pkg.total}</div>
+                              <div className="text-[10px] text-slate-500">
+                                {pkg.active}A &bull; {pkg.trial}T &bull; {pkg.locked}L
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="h-36 w-full">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={analytics.dailyTrend} margin={{ top: 6, right: 8, left: -20, bottom: 0 }}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                              <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#64748b' }} />
+                              <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} />
+                              <Tooltip contentStyle={{ fontSize: '12px', borderRadius: '10px' }} />
+                              <Bar dataKey="signups" name="New Signups" fill="#10b981" radius={[4, 4, 0, 0]} />
+                            </BarChart>
+                          </ResponsiveContainer>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Per-Tenant Performance Table */}
+                    <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                      <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                        <span className="font-black text-xs text-slate-800">Workspace Activity Leaderboard</span>
+                        <span className="text-[11px] text-slate-400">
+                          Updated {new Date(analytics.generatedAt).toLocaleTimeString()}
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
+                            <tr>
+                              <th className="p-3">Business</th>
+                              <th className="p-3">Plan / Status</th>
+                              <th className="p-3">Staff / Catalog</th>
+                              <th className="p-3">7-Day Sales</th>
+                              <th className="p-3">All Sales</th>
+                              <th className="p-3">Online Orders</th>
+                              <th className="p-3">7-Day GMV</th>
+                              <th className="p-3">Last Activity</th>
+                              <th className="p-3">Busyness</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {analytics.tenantUsage.map((row) => {
+                              const activityTier =
+                                row.salesLast7dCount >= 20
+                                  ? { label: 'Very Busy', cls: 'bg-emerald-100 text-emerald-800' }
+                                  : row.salesLast7dCount >= 1
+                                    ? { label: 'Active', cls: 'bg-blue-100 text-blue-800' }
+                                    : { label: 'Quiet', cls: 'bg-slate-100 text-slate-600' };
+                              return (
+                                <tr key={row.tenantId} className="hover:bg-slate-50/70">
+                                  <td className="p-3 font-bold text-slate-900">{row.businessName}</td>
+                                  <td className="p-3">
+                                    <span className="font-semibold uppercase text-slate-700">{row.packageId}</span>{' '}
+                                    <span className="text-[10px] text-slate-500">
+                                      ({row.subscriptionStatus === 'suspended' ? 'locked' : row.subscriptionStatus})
+                                    </span>
+                                  </td>
+                                  <td className="p-3 text-slate-600">
+                                    {row.userCount} staff &bull; {row.productCount}/{row.maxProducts} items
+                                  </td>
+                                  <td className="p-3 font-black text-blue-700">{row.salesLast7dCount}</td>
+                                  <td className="p-3 font-semibold text-slate-700">{row.totalSalesCount}</td>
+                                  <td className="p-3 text-slate-600">{row.onlineOrdersCount}</td>
+                                  <td className="p-3 font-bold text-slate-900">
+                                    MK {row.salesLast7dVolumeMwk.toLocaleString()}
+                                  </td>
+                                  <td className="p-3 text-slate-500">
+                                    {row.lastSaleAt
+                                      ? new Date(row.lastSaleAt).toLocaleDateString()
+                                      : new Date(row.lastSeenAt).toLocaleDateString()}
+                                  </td>
+                                  <td className="p-3">
+                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${activityTier.cls}`}>
+                                      {activityTier.label}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="bg-white rounded-2xl border border-slate-200 p-6 flex items-center justify-center gap-2 text-xs text-slate-500">
+                    <Loader2 size={16} className="animate-spin text-blue-600" />
+                    <span>Loading tenant usage analytics...</span>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1317,31 +1766,95 @@ export default function SuperAdminDashboard() {
           {/* Packages Tab */}
           {activeTab === 'packages' && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {data.packages.map((pkg) => (
-                <div key={pkg.id} className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2 shadow-xs">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-black text-slate-900">{pkg.name}</h3>
-                    <span className="text-xs font-mono text-slate-400">{pkg.id}</span>
+              {data.packages.map((pkg) => {
+                const pricing = getPackageEffectivePricing(pkg);
+                return (
+                  <div key={pkg.id} className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between gap-4 shadow-xs">
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="font-black text-slate-900">{pkg.name}</h3>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${pkg.isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                              {pkg.isActive ? 'Active' : 'Hidden'}
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-mono text-slate-400">{pkg.id} &bull; {pkg.trialDays}-day trial</span>
+                        </div>
+                        {pricing.promoActive && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500 text-white inline-flex items-center gap-1">
+                            <Tag size={10} /> {pricing.promoLabel}
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-xs text-slate-500">{pkg.tagline}</p>
+
+                      <div className="pt-2 space-y-0.5">
+                        {pricing.promoActive && (
+                          <div className="text-xs text-slate-400 line-through">
+                            Regular: MK {pricing.regularMonthly.toLocaleString()}/mo &bull; MK {pricing.regularAnnual.toLocaleString()}/yr
+                          </div>
+                        )}
+                        <div className="text-sm font-black text-blue-700">
+                          MK {pricing.monthlyPriceMwk.toLocaleString()}/mo &bull; MK {pricing.annualPriceMwk.toLocaleString()}/yr
+                        </div>
+                        {pricing.promoActive && pricing.endsAt && (
+                          <div className="text-[11px] font-bold text-amber-700">
+                            Promo ends {new Date(pricing.endsAt).toLocaleDateString()}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="text-xs text-slate-600 pt-2 border-t border-slate-100 space-y-1">
+                        <div>Branches: {pkg.entitlements.maxBranches} &bull; Users: {pkg.entitlements.maxUsers}</div>
+                        <div>Products: {pkg.entitlements.maxProducts.toLocaleString()} &bull; Employees: {pkg.entitlements.maxEmployees}</div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        disabled={busyKey === `pkg:${pkg.id}`}
+                        onClick={() => openPackageEditor(pkg)}
+                        className="flex-1 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Edit3 size={13} />
+                        <span>Edit &amp; Promo</span>
+                      </button>
+                      {pkg.promotion?.enabled ? (
+                        <button
+                          type="button"
+                          disabled={busyKey === `pkg:${pkg.id}`}
+                          onClick={() => void togglePackagePromoQuick(pkg, false)}
+                          className="px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          End Promo
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyKey === `pkg:${pkg.id}`}
+                          onClick={() => openPackageEditor({ ...pkg, promotion: { enabled: true, label: pkg.promotion?.label || '20% OFF', discountPercent: pkg.promotion?.discountPercent || 20, promoMonthlyPriceMwk: pkg.promotion?.promoMonthlyPriceMwk || Math.round(pkg.monthlyPriceMwk * 0.8), promoAnnualPriceMwk: pkg.promotion?.promoAnnualPriceMwk || Math.round(pkg.annualPriceMwk * 0.8), endsAt: pkg.promotion?.endsAt || null } })}
+                          className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Sparkles size={13} className="text-amber-500" />
+                          <span>Set Promo</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-500">{pkg.tagline}</p>
-                  <div className="pt-2 text-sm font-black text-blue-700">
-                    MK {pkg.monthlyPriceMwk.toLocaleString()}/mo &bull; MK {pkg.annualPriceMwk.toLocaleString()}/yr
-                  </div>
-                  <div className="text-xs text-slate-600 pt-2 border-t border-slate-100 space-y-1">
-                    <div>Branches: {pkg.entitlements.maxBranches} &bull; Users: {pkg.entitlements.maxUsers}</div>
-                    <div>Products: {pkg.entitlements.maxProducts} &bull; Employees: {pkg.entitlements.maxEmployees}</div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
-          {/* Support Tab */}
+          {/* Help Requests Tab */}
           {activeTab === 'support' && (
             <div className="space-y-3">
               {data.supportTickets.length === 0 ? (
                 <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">
-                  No support tickets submitted yet.
+                  No help requests submitted yet.
                 </div>
               ) : (
                 data.supportTickets.map((tk) => (
@@ -1728,6 +2241,314 @@ export default function SuperAdminDashboard() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Edit Subscription Package & Promotion Modal */}
+      {editingPkg && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!busyKey) setEditingPkg(null);
+          }}
+        >
+          <form
+            onSubmit={savePackageChanges}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div>
+                <h3 className="font-black text-sm text-slate-900">
+                  Edit {editingPkg.name} Package ({editingPkg.id})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Updates apply immediately across Landing Page pricing, Signup, and Plan &amp; Billing.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!!busyKey}
+                onClick={() => setEditingPkg(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Package Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingPkg.name}
+                    onChange={(e) => setEditingPkg({ ...editingPkg, name: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Free Trial (Days)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={90}
+                    required
+                    value={editingPkg.trialDays}
+                    onChange={(e) => setEditingPkg({ ...editingPkg, trialDays: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
+                </div>
+                <div className="flex items-end pb-1">
+                  <label className="inline-flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingPkg.isActive}
+                      onChange={(e) => setEditingPkg({ ...editingPkg, isActive: e.target.checked })}
+                      className="rounded border-slate-300"
+                    />
+                    <span>Show on Landing &amp; Billing</span>
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Tagline</label>
+                <input
+                  type="text"
+                  value={editingPkg.tagline}
+                  onChange={(e) => setEditingPkg({ ...editingPkg, tagline: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Regular Monthly Price (MK)</label>
+                  <input
+                    type="number"
+                    min={100}
+                    required
+                    value={editingPkg.monthlyPriceMwk}
+                    onChange={(e) => setEditingPkg({ ...editingPkg, monthlyPriceMwk: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Regular Annual Price (MK)</label>
+                  <input
+                    type="number"
+                    min={100}
+                    required
+                    value={editingPkg.annualPriceMwk}
+                    onChange={(e) => setEditingPkg({ ...editingPkg, annualPriceMwk: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                  />
+                </div>
+              </div>
+
+              {/* Promotion Section */}
+              <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 font-black text-amber-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingPkg.promoEnabled}
+                      onChange={(e) => setEditingPkg({ ...editingPkg, promoEnabled: e.target.checked })}
+                      className="rounded border-amber-400"
+                    />
+                    <Sparkles size={14} className="text-amber-600" />
+                    <span>Put Package on Promotion (Visible on Landing Page)</span>
+                  </label>
+                  {editingPkg.promoEnabled && (
+                    <div className="flex items-center gap-1">
+                      {[10, 20, 25, 30, 50].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() =>
+                            setEditingPkg({
+                              ...editingPkg,
+                              discountPercent: pct,
+                              promoLabel: `${pct}% OFF`,
+                              promoMonthlyPriceMwk: Math.max(100, Math.round(editingPkg.monthlyPriceMwk * (1 - pct / 100))),
+                              promoAnnualPriceMwk: Math.max(100, Math.round(editingPkg.annualPriceMwk * (1 - pct / 100))),
+                            })
+                          }
+                          className="px-2 py-0.5 rounded-md bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[10px] cursor-pointer"
+                        >
+                          -{pct}%
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {editingPkg.promoEnabled && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label className="block font-bold text-amber-900 mb-1">Promotion Badge Text</label>
+                      <input
+                        type="text"
+                        value={editingPkg.promoLabel}
+                        onChange={(e) => setEditingPkg({ ...editingPkg, promoLabel: e.target.value })}
+                        placeholder="e.g. 25% OFF or Launch Promo"
+                        className="w-full px-3 py-2 border border-amber-200 bg-white rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-amber-900 mb-1">Promo End Date (Optional)</label>
+                      <input
+                        type="date"
+                        value={editingPkg.promoEndsAtDate}
+                        onChange={(e) => setEditingPkg({ ...editingPkg, promoEndsAtDate: e.target.value })}
+                        className="w-full px-3 py-2 border border-amber-200 bg-white rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-amber-900 mb-1">Promo Monthly Price (MK)</label>
+                      <input
+                        type="number"
+                        min={100}
+                        value={editingPkg.promoMonthlyPriceMwk}
+                        onChange={(e) => setEditingPkg({ ...editingPkg, promoMonthlyPriceMwk: Number(e.target.value) })}
+                        className="w-full px-3 py-2 border border-amber-200 bg-white rounded-xl font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-amber-900 mb-1">Promo Annual Price (MK)</label>
+                      <input
+                        type="number"
+                        min={100}
+                        value={editingPkg.promoAnnualPriceMwk}
+                        onChange={(e) => setEditingPkg({ ...editingPkg, promoAnnualPriceMwk: Number(e.target.value) })}
+                        className="w-full px-3 py-2 border border-amber-200 bg-white rounded-xl font-mono"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Quotas */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Max Branches</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={editingPkg.entitlements.maxBranches}
+                    onChange={(e) =>
+                      setEditingPkg({
+                        ...editingPkg,
+                        entitlements: { ...editingPkg.entitlements, maxBranches: Number(e.target.value) },
+                      })
+                    }
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Max Staff Users</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={editingPkg.entitlements.maxUsers}
+                    onChange={(e) =>
+                      setEditingPkg({
+                        ...editingPkg,
+                        entitlements: { ...editingPkg.entitlements, maxUsers: Number(e.target.value) },
+                      })
+                    }
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Max Products</label>
+                  <input
+                    type="number"
+                    min={10}
+                    value={editingPkg.entitlements.maxProducts}
+                    onChange={(e) =>
+                      setEditingPkg({
+                        ...editingPkg,
+                        entitlements: { ...editingPkg.entitlements, maxProducts: Number(e.target.value) },
+                      })
+                    }
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Max Employees</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={editingPkg.entitlements.maxEmployees}
+                    onChange={(e) =>
+                      setEditingPkg({
+                        ...editingPkg,
+                        entitlements: { ...editingPkg.entitlements, maxEmployees: Number(e.target.value) },
+                      })
+                    }
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
+                </div>
+              </div>
+
+              {/* Feature Toggles */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                {([
+                  ['storefrontEnabled', 'Storefront'],
+                  ['creditsEnabled', 'Credit Book'],
+                  ['payrollEnabled', 'HR & Payroll'],
+                  ['stationeryEnabled', 'Stationery'],
+                  ['pushNotificationsEnabled', 'Push Alerts'],
+                  ['passkeysEnabled', 'Passkeys'],
+                  ['aiFinderEnabled', 'AI Finder'],
+                  ['fullReportsEnabled', 'Full Reports'],
+                ] as const).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2 p-2 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingPkg.entitlements[key])}
+                      onChange={(e) =>
+                        setEditingPkg({
+                          ...editingPkg,
+                          entitlements: { ...editingPkg.entitlements, [key]: e.target.checked },
+                        })
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    <span className="font-semibold text-slate-700">{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 text-xs">
+              <button
+                type="button"
+                disabled={!!busyKey}
+                onClick={() => setEditingPkg(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busyKey === `pkg:${editingPkg.id}`}
+                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {busyKey === `pkg:${editingPkg.id}` ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>Saving...</span>
+                  </>
+                ) : (
+                  <span>Save Package</span>
+                )}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

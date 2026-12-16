@@ -4,6 +4,7 @@ import type {
   Env,
   ExternalPaymentChannel,
   PackageId,
+  SubscriptionPackage,
 } from './types';
 
 export const EXTERNAL_PAYMENT_CHANNELS: ExternalPaymentChannel[] = [
@@ -71,10 +72,46 @@ export function computeNewPeriodEnd(
   return { startMs: nowMs, endMs, graceEndsAt };
 }
 
+export function isPromotionActive(
+  pkg: Pick<SubscriptionPackage, 'promotion'>,
+  nowMs = Date.now(),
+): boolean {
+  const promo = pkg.promotion;
+  if (!promo || promo.enabled !== true) return false;
+  if (typeof promo.endsAt === 'number' && promo.endsAt > 0 && nowMs > promo.endsAt) {
+    return false;
+  }
+  return true;
+}
+
+export function getEffectivePackagePrices(
+  pkg: Pick<SubscriptionPackage, 'monthlyPriceMwk' | 'annualPriceMwk' | 'promotion'>,
+  nowMs = Date.now(),
+): {
+  monthlyPriceMwk: number;
+  annualPriceMwk: number;
+  promoActive: boolean;
+} {
+  const baseMonthly = Number(pkg.monthlyPriceMwk) || 0;
+  const baseAnnual = Number(pkg.annualPriceMwk) || 0;
+  if (!isPromotionActive(pkg, nowMs)) {
+    return { monthlyPriceMwk: baseMonthly, annualPriceMwk: baseAnnual, promoActive: false };
+  }
+  const promoMonthly = Number(pkg.promotion?.promoMonthlyPriceMwk || 0);
+  const promoAnnual = Number(pkg.promotion?.promoAnnualPriceMwk || 0);
+  return {
+    monthlyPriceMwk: promoMonthly > 0 ? promoMonthly : baseMonthly,
+    annualPriceMwk: promoAnnual > 0 ? promoAnnual : baseAnnual,
+    promoActive: (promoMonthly > 0 && promoMonthly < baseMonthly) || (promoAnnual > 0 && promoAnnual < baseAnnual) || Boolean(pkg.promotion?.label),
+  };
+}
+
 export function expectedPackageAmountMwk(
-  pkg: { monthlyPriceMwk: number; annualPriceMwk: number },
+  pkg: Pick<SubscriptionPackage, 'monthlyPriceMwk' | 'annualPriceMwk' | 'promotion'>,
   cycle: BillingCycle,
   _packageId: PackageId,
+  nowMs = Date.now(),
 ): number {
-  return cycle === 'annual' ? Number(pkg.annualPriceMwk) : Number(pkg.monthlyPriceMwk);
+  const effective = getEffectivePackagePrices(pkg, nowMs);
+  return cycle === 'annual' ? effective.annualPriceMwk : effective.monthlyPriceMwk;
 }
