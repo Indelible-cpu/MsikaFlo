@@ -3,7 +3,6 @@ import { useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
-  BarChart3,
   Bell,
   Building2,
   CheckCircle2,
@@ -19,14 +18,12 @@ import {
   Loader2,
   RefreshCw,
   Settings as SettingsIcon,
-  ShoppingBag,
   Sparkles,
   Tag,
   Trash2,
   TrendingUp,
   Upload,
   User,
-  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -154,34 +151,8 @@ interface OverviewResponse {
 
 interface AdminAnalyticsResponse {
   generatedAt: number;
-  sampledTenantsCount: number;
   totalTenantsCount: number;
-  summary: {
-    totalSalesCount: number;
-    salesLast7dCount: number;
-    salesLast7dVolumeMwk: number;
-    totalOnlineOrdersCount: number;
-    totalProductsCount: number;
-    totalUsersCount: number;
-    activeLast7dTenants: number;
-    provisioningSuccessRate: number;
-  };
-  tenantUsage: Array<{
-    tenantId: string;
-    businessName: string;
-    packageId: PackageId;
-    subscriptionStatus: SubscriptionStatus;
-    userCount: number;
-    branchCount: number;
-    productCount: number;
-    maxProducts: number;
-    totalSalesCount: number;
-    salesLast7dCount: number;
-    salesLast7dVolumeMwk: number;
-    onlineOrdersCount: number;
-    lastSaleAt: number | null;
-    lastSeenAt: number;
-  }>;
+  provisioningSuccessRate: number;
   packageBreakdown: Array<{
     packageId: PackageId;
     label: string;
@@ -1080,212 +1051,91 @@ export default function SuperAdminDashboard() {
                 </button>
               </div>
 
-              {/* Tenant System Usage & Performance Analytics */}
+              {/* Subscription & Platform Growth Analytics (privacy-safe: no private shop sales data) */}
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="font-black text-sm text-slate-900 flex items-center gap-2">
-                      <TrendingUp size={16} className="text-blue-600" /> System Usage &amp; Tenant Performance Analytics
+                      <TrendingUp size={16} className="text-blue-600" /> Subscription &amp; Platform Growth
                     </h3>
                     <p className="text-[11px] text-slate-500">
-                      Live 7-day transaction volume, storefront activity, and busiest workspaces across MsikaFlo.
+                      7-day onboarding, plan distribution, and verified subscription collections across MsikaFlo.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={analyticsLoading}
-                    onClick={() => void fetchAnalytics(true)}
-                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    <RefreshCw size={13} className={analyticsLoading ? 'animate-spin' : ''} />
-                    <span>{analyticsLoading ? 'Updating...' : 'Refresh Analytics'}</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {analytics && (
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                        {analytics.provisioningSuccessRate}% Setup Reliability
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={analyticsLoading}
+                      onClick={() => void fetchAnalytics(true)}
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw size={13} className={analyticsLoading ? 'animate-spin' : ''} />
+                      <span>{analyticsLoading ? 'Updating...' : 'Refresh Growth'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {analytics ? (
-                  <>
-                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-                      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
-                          <span>7-Day POS Sales</span>
-                          <span className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center"><BarChart3 size={14} /></span>
-                        </div>
-                        <div className="text-xl font-black text-slate-900 mt-1.5 tabular-nums">
-                          {analytics.summary.salesLast7dCount.toLocaleString()}
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          {analytics.summary.totalSalesCount.toLocaleString()} total in top {analytics.sampledTenantsCount} shops
-                        </div>
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-black text-xs text-slate-800">Plan Mix &amp; 7-Day New Business Signups</h4>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-[10px] font-bold text-emerald-700">Onboarding</span>
                       </div>
-
-                      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
-                          <span>7-Day Sales Value</span>
-                          <span className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center"><DollarSign size={14} /></span>
-                        </div>
-                        <div className="text-xl font-black text-slate-900 mt-1.5 tabular-nums">
-                          MK {analytics.summary.salesLast7dVolumeMwk.toLocaleString()}
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          {analytics.summary.activeLast7dTenants} / {analytics.totalTenantsCount} shops active this week
-                        </div>
-                      </div>
-
-                      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
-                          <span>Online Storefront Orders</span>
-                          <span className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center"><ShoppingBag size={14} /></span>
-                        </div>
-                        <div className="text-xl font-black text-slate-900 mt-1.5 tabular-nums">
-                          {analytics.summary.totalOnlineOrdersCount.toLocaleString()}
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          {analytics.summary.totalProductsCount.toLocaleString()} catalog items listed
-                        </div>
-                      </div>
-
-                      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
-                          <span>Staff &amp; System Health</span>
-                          <span className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center"><Users size={14} /></span>
-                        </div>
-                        <div className="text-xl font-black text-slate-900 mt-1.5 tabular-nums">
-                          {analytics.summary.totalUsersCount.toLocaleString()} Users
-                        </div>
-                        <div className="text-[11px] text-emerald-700 font-semibold mt-0.5">
-                          {analytics.summary.provisioningSuccessRate}% setup reliability
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3">
-                        <div className="flex items-center justify-between">
-                          <h4 className="font-black text-xs text-slate-800">Busiest Workspaces (7-Day vs Total Sales)</h4>
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[10px] font-bold text-slate-500">Transactions</span>
-                        </div>
-                        <div className="h-56 w-full">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <BarChart
-                              data={analytics.tenantUsage.slice(0, 6).map((t) => ({
-                                name: t.businessName.length > 14 ? `${t.businessName.slice(0, 12)}…` : t.businessName,
-                                last7d: t.salesLast7dCount,
-                                total: t.totalSalesCount,
-                              }))}
-                              margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
-                            >
-                              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-                              <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                              <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} axisLine={false} tickLine={false} />
-                              <Tooltip contentStyle={{ fontSize: '12px', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 8px 20px -4px rgba(15,23,42,0.08)' }} />
-                              <Bar dataKey="last7d" name="7-Day Sales" fill="#2563eb" radius={[6, 6, 0, 0]} />
-                              <Bar dataKey="total" name="Total Sales" fill="#cbd5e1" radius={[6, 6, 0, 0]} />
-                            </BarChart>
-                          </ResponsiveContainer>
-                        </div>
-                      </div>
-
-                      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3">
-                        <div className="flex items-center justify-between">
-                          <h4 className="font-black text-xs text-slate-800">Plan Mix &amp; 7-Day New Business Signups</h4>
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-[10px] font-bold text-emerald-700">Growth</span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-2.5">
-                          {analytics.packageBreakdown.map((pkg) => (
-                            <div key={pkg.packageId} className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 text-xs">
-                              <div className="font-bold text-slate-600 text-[11px]">{pkg.label}</div>
-                              <div className="text-lg font-black text-blue-700 tabular-nums mt-0.5">{pkg.total}</div>
-                              <div className="text-[10px] text-slate-500">
-                                {pkg.active}A &bull; {pkg.trial}T &bull; {pkg.locked}L
-                              </div>
+                      <div className="grid grid-cols-3 gap-2.5">
+                        {analytics.packageBreakdown.map((pkg) => (
+                          <div key={pkg.packageId} className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 text-xs">
+                            <div className="font-bold text-slate-600 text-[11px]">{pkg.label}</div>
+                            <div className="text-lg font-black text-blue-700 tabular-nums mt-0.5">{pkg.total}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {pkg.active}A &bull; {pkg.trial}T &bull; {pkg.locked}L
                             </div>
-                          ))}
-                        </div>
-                        <div className="h-36 w-full">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={analytics.dailyTrend} margin={{ top: 6, right: 8, left: -20, bottom: 0 }}>
-                              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-                              <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} />
-                              <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} axisLine={false} tickLine={false} />
-                              <Tooltip contentStyle={{ fontSize: '12px', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 8px 20px -4px rgba(15,23,42,0.08)' }} />
-                              <Bar dataKey="signups" name="New Signups" fill="#10b981" radius={[6, 6, 0, 0]} />
-                            </BarChart>
-                          </ResponsiveContainer>
-                        </div>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="h-44 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={analytics.dailyTrend} margin={{ top: 6, right: 8, left: -20, bottom: 0 }}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
+                            <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                            <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} axisLine={false} tickLine={false} />
+                            <Tooltip contentStyle={{ fontSize: '12px', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 8px 20px -4px rgba(15,23,42,0.08)' }} />
+                            <Bar dataKey="signups" name="New Signups" fill="#10b981" radius={[6, 6, 0, 0]} />
+                          </BarChart>
+                        </ResponsiveContainer>
                       </div>
                     </div>
 
-                    {/* Per-Tenant Performance Table */}
-                    <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-xs">
-                      <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
-                        <span className="font-black text-xs text-slate-800">Workspace Activity Leaderboard</span>
-                        <span className="text-[11px] text-slate-400">
-                          Updated {new Date(analytics.generatedAt).toLocaleTimeString()}
-                        </span>
+                    <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-black text-xs text-slate-800">7-Day Verified Subscription Collections</h4>
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-[10px] font-bold text-indigo-700">MWK</span>
                       </div>
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                          <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
-                            <tr>
-                              <th className="p-3">Business</th>
-                              <th className="p-3">Plan / Status</th>
-                              <th className="p-3">Staff / Catalog</th>
-                              <th className="p-3">7-Day Sales</th>
-                              <th className="p-3">All Sales</th>
-                              <th className="p-3">Online Orders</th>
-                              <th className="p-3">7-Day GMV</th>
-                              <th className="p-3">Last Activity</th>
-                              <th className="p-3">Busyness</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {analytics.tenantUsage.map((row) => {
-                              const activityTier =
-                                row.salesLast7dCount >= 20
-                                  ? { label: 'Very Busy', cls: 'bg-emerald-100 text-emerald-800' }
-                                  : row.salesLast7dCount >= 1
-                                    ? { label: 'Active', cls: 'bg-blue-100 text-blue-800' }
-                                    : { label: 'Quiet', cls: 'bg-slate-100 text-slate-600' };
-                              return (
-                                <tr key={row.tenantId} className="hover:bg-slate-50/70">
-                                  <td className="p-3 font-bold text-slate-900">{row.businessName}</td>
-                                  <td className="p-3">
-                                    <span className="font-semibold uppercase text-slate-700">{row.packageId}</span>{' '}
-                                    <span className="text-[10px] text-slate-500">
-                                      ({row.subscriptionStatus === 'suspended' ? 'locked' : row.subscriptionStatus})
-                                    </span>
-                                  </td>
-                                  <td className="p-3 text-slate-600">
-                                    {row.userCount} staff &bull; {row.productCount}/{row.maxProducts} items
-                                  </td>
-                                  <td className="p-3 font-black text-blue-700">{row.salesLast7dCount}</td>
-                                  <td className="p-3 font-semibold text-slate-700">{row.totalSalesCount}</td>
-                                  <td className="p-3 text-slate-600">{row.onlineOrdersCount}</td>
-                                  <td className="p-3 font-bold text-slate-900">
-                                    MK {row.salesLast7dVolumeMwk.toLocaleString()}
-                                  </td>
-                                  <td className="p-3 text-slate-500">
-                                    {row.lastSaleAt
-                                      ? new Date(row.lastSaleAt).toLocaleDateString()
-                                      : new Date(row.lastSeenAt).toLocaleDateString()}
-                                  </td>
-                                  <td className="p-3">
-                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${activityTier.cls}`}>
-                                      {activityTier.label}
-                                    </span>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
+                      <div className="h-60 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={analytics.dailyTrend} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
+                            <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                            <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} axisLine={false} tickLine={false} />
+                            <Tooltip
+                              formatter={(val: any) => [`MK ${Number(val || 0).toLocaleString()}`, 'Collections']}
+                              contentStyle={{ fontSize: '12px', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 8px 20px -4px rgba(15,23,42,0.08)' }}
+                            />
+                            <Bar dataKey="verifiedPaymentsMwk" name="Verified Payments (MK)" fill="#2563eb" radius={[6, 6, 0, 0]} />
+                          </BarChart>
+                        </ResponsiveContainer>
                       </div>
                     </div>
-                  </>
+                  </div>
                 ) : (
                   <div className="bg-white rounded-2xl border border-slate-200 p-6 flex items-center justify-center gap-2 text-xs text-slate-500">
                     <Loader2 size={16} className="animate-spin text-blue-600" />
-                    <span>Loading tenant usage analytics...</span>
+                    <span>Loading platform growth metrics...</span>
                   </div>
                 )}
               </div>

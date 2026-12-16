@@ -4,7 +4,6 @@ import {
   adminSetCustomClaims,
   adminUpdateUserPasswordAndState,
   createFirebaseCustomToken,
-  fsAggregateTenantCollection,
   fsBatchDelete,
   fsBatchWrite,
   fsBeginTransaction,
@@ -16,7 +15,6 @@ import {
   fsListAllDocs,
   fsListCollection,
   fsQueryEquals,
-  fsQueryLatestCreatedAt,
   fsRollbackTx,
   fsSetDoc,
   FsTxConflictError,
@@ -1910,58 +1908,11 @@ export default {
 
         if (url.pathname === '/v1/admin/analytics' && request.method === 'GET') {
           const nowMs = Date.now();
-          const sevenDaysAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
           const [tenants, payments, provLogs] = await Promise.all([
             fsListAllDocs<TenantRecord>(env, 'tenants'),
             fsListAllDocs<any>(env, 'payments'),
             fsListAllDocs<any>(env, 'provisioningLogs', 500),
           ]);
-
-          const prioritizedTenants = [...tenants]
-            .sort((a, b) => {
-              const aActive = a.subscriptionStatus === 'suspended' ? 0 : 1;
-              const bActive = b.subscriptionStatus === 'suspended' ? 0 : 1;
-              if (aActive !== bActive) return bActive - aActive;
-              return Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0);
-            })
-            .slice(0, 8);
-
-          const tenantUsageResults = await Promise.all(
-            prioritizedTenants.map(async (t) => {
-              const [salesAll, sales7d, productsAgg, ordersAgg, latestSaleAt] = await Promise.all([
-                fsAggregateTenantCollection(env, t.id, 'sales'),
-                fsAggregateTenantCollection(env, t.id, 'sales', {
-                  sinceField: 'createdAt',
-                  sinceMs: sevenDaysAgoMs,
-                  sumField: 'total',
-                }),
-                fsAggregateTenantCollection(env, t.id, 'products'),
-                fsAggregateTenantCollection(env, t.id, 'onlineOrders'),
-                fsQueryLatestCreatedAt(env, t.id, 'sales'),
-              ]);
-              const productCount = Math.max(productsAgg.count, Number(t.productCount || 0));
-              return {
-                tenantId: t.id,
-                businessName: t.businessName,
-                packageId: t.packageId,
-                subscriptionStatus: t.subscriptionStatus,
-                userCount: Number(t.userCount || 0),
-                branchCount: Number(t.branchCount || 1),
-                productCount,
-                maxProducts: Number(t.entitlements?.maxProducts || 0),
-                totalSalesCount: salesAll.count,
-                salesLast7dCount: sales7d.count,
-                salesLast7dVolumeMwk: Math.round(sales7d.sum || 0),
-                onlineOrdersCount: ordersAgg.count,
-                lastSaleAt: latestSaleAt,
-                lastSeenAt: Math.max(latestSaleAt || 0, Number(t.updatedAt || 0), Number(t.createdAt || 0)),
-              };
-            }),
-          );
-
-          tenantUsageResults.sort(
-            (a, b) => b.salesLast7dCount - a.salesLast7dCount || b.totalSalesCount - a.totalSalesCount || b.productCount - a.productCount,
-          );
 
           const dailyMap = new Map<string, { date: string; label: string; signups: number; verifiedPaymentsMwk: number }>();
           for (let i = 6; i >= 0; i--) {
@@ -1998,19 +1949,8 @@ export default {
 
           return jsonResponse(request, env, {
             generatedAt: nowMs,
-            sampledTenantsCount: tenantUsageResults.length,
             totalTenantsCount: tenants.length,
-            summary: {
-              totalSalesCount: tenantUsageResults.reduce((s, r) => s + r.totalSalesCount, 0),
-              salesLast7dCount: tenantUsageResults.reduce((s, r) => s + r.salesLast7dCount, 0),
-              salesLast7dVolumeMwk: tenantUsageResults.reduce((s, r) => s + r.salesLast7dVolumeMwk, 0),
-              totalOnlineOrdersCount: tenantUsageResults.reduce((s, r) => s + r.onlineOrdersCount, 0),
-              totalProductsCount: tenants.reduce((s, t) => s + Number(t.productCount || 0), 0),
-              totalUsersCount: tenants.reduce((s, t) => s + Number(t.userCount || 0), 0),
-              activeLast7dTenants: tenantUsageResults.filter((r) => r.salesLast7dCount > 0 || (r.lastSeenAt >= sevenDaysAgoMs)).length,
-              provisioningSuccessRate,
-            },
-            tenantUsage: tenantUsageResults,
+            provisioningSuccessRate,
             packageBreakdown,
             dailyTrend: Array.from(dailyMap.values()),
           });
