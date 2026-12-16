@@ -126,7 +126,7 @@ jobs:
 
       - name: Deploy Production Firebase Rules, Indexes & Hosting
         if: github.event_name == 'push' || inputs.target_env == 'production'
-        run: firebase deploy --only hosting,firestore:rules,firestore:indexes --project jefinvestment-e1fc1
+        run: firebase deploy --only hosting,firestore:rules,firestore:indexes --project jefinvestment-e1fc1 --non-interactive
 
       - name: Cleanup Temporary Credentials
         if: always()
