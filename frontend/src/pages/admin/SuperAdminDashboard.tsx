@@ -14,8 +14,11 @@ import {
   Edit3,
   Eye,
   Image as ImageIcon,
+  LayoutDashboard,
+  LifeBuoy,
   Loader2,
   RefreshCw,
+  Settings as SettingsIcon,
   ShoppingBag,
   Sparkles,
   Tag,
@@ -887,26 +890,50 @@ export default function SuperAdminDashboard() {
 
       {data && (
         <>
-          {/* Active Section Heading (navigated from left sidebar) */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
-            <div>
-              <h2 className="text-lg font-black text-slate-900">{ADMIN_TAB_TITLES[activeTab].title}</h2>
-              <p className="text-xs text-slate-500">{ADMIN_TAB_TITLES[activeTab].subtitle}</p>
+          {/* Active Section Header Card */}
+          <div className="bg-white rounded-2xl border border-slate-200/90 px-4 sm:px-6 py-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+                {activeTab === 'dashboard' && <LayoutDashboard size={19} />}
+                {activeTab === 'tenants' && <Building2 size={19} />}
+                {activeTab === 'payments' && <CreditCard size={19} />}
+                {activeTab === 'packages' && <Tag size={19} />}
+                {activeTab === 'settings' && <SettingsIcon size={19} />}
+                {activeTab === 'support' && <LifeBuoy size={19} />}
+                {activeTab === 'logs' && <Activity size={19} />}
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-lg sm:text-xl font-black tracking-tight text-slate-900">
+                  {ADMIN_TAB_TITLES[activeTab].title}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">{ADMIN_TAB_TITLES[activeTab].subtitle}</p>
+              </div>
             </div>
-            {getPushPermissionState() === 'default' && user?.id && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={async () => {
-                  const res = await requestPushPermission(user.id, { isSuperAdmin: true });
-                  if (res.success) toast.success('Push alerts enabled for locked tenants.');
-                  else toast.error(res.error || 'Could not enable push alerts.');
-                }}
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer self-start sm:self-auto"
+                disabled={loading}
+                onClick={() => void fetchOverview()}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
               >
-                <Bell size={14} />
-                <span>Enable Lock Push Alerts</span>
+                <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+                <span>Refresh</span>
               </button>
-            )}
+              {getPushPermissionState() === 'default' && user?.id && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await requestPushPermission(user.id, { isSuperAdmin: true });
+                    if (res.success) toast.success('Push alerts enabled for locked tenants.');
+                    else toast.error(res.error || 'Could not enable push alerts.');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Bell size={14} />
+                  <span>Enable Lock Alerts</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Dashboard Tab (KPI Summary + Lock Alerts + Quick Links) */}
@@ -977,64 +1004,79 @@ export default function SuperAdminDashboard() {
 
               {/* KPI Cards (shown exclusively on Dashboard) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-                  <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
-                    <span>Monthly Recurring Revenue</span>
-                    <DollarSign size={16} className="text-emerald-600 shrink-0" />
+                <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs transition-all">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">Monthly Recurring Revenue</span>
+                    <span className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
+                      <DollarSign size={17} />
+                    </span>
                   </div>
-                  <p className="text-2xl font-black text-slate-900 mt-1">
+                  <p className="text-2xl font-black text-slate-900 mt-2 tabular-nums">
                     MK {data.kpis.mrrMwk.toLocaleString()}
                   </p>
-                  <span className="text-[11px] text-slate-500">ARR: MK {data.kpis.arrMwk.toLocaleString()}</span>
+                  <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                    <span>Annualized (ARR)</span>
+                    <span className="font-bold text-slate-700 tabular-nums">MK {data.kpis.arrMwk.toLocaleString()}</span>
+                  </div>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setSearchParams({ tab: 'tenants' })}
-                  className="bg-white hover:border-blue-300 rounded-2xl border border-slate-200 p-4 shadow-xs text-left transition cursor-pointer"
+                  className="bg-white hover:border-blue-300 hover:shadow-md hover:-translate-y-0.5 rounded-2xl border border-slate-200/90 p-5 shadow-xs text-left transition-all cursor-pointer group"
                 >
-                  <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
-                    <span>Subscribed Businesses</span>
-                    <Building2 size={16} className="text-blue-600 shrink-0" />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">Subscribed Businesses</span>
+                    <span className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center shrink-0 group-hover:bg-blue-600 group-hover:text-white transition-colors">
+                      <Building2 size={17} />
+                    </span>
                   </div>
-                  <p className="text-2xl font-black text-slate-900 mt-1">{data.kpis.totalTenants}</p>
-                  <span className="text-[11px] text-slate-500">
-                    {data.kpis.active} Active &bull; {data.kpis.trial} Trial &bull; {data.kpis.suspended} Locked
-                  </span>
+                  <p className="text-2xl font-black text-slate-900 mt-2 tabular-nums">{data.kpis.totalTenants}</p>
+                  <div className="mt-2 pt-2 border-t border-slate-100 flex items-center gap-2 text-[11px] text-slate-600 font-medium">
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> {data.kpis.active} Active</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-blue-500" /> {data.kpis.trial} Trial</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-500" /> {data.kpis.suspended} Locked</span>
+                  </div>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setSearchParams({ tab: 'payments' })}
-                  className="bg-white hover:border-indigo-300 rounded-2xl border border-slate-200 p-4 shadow-xs text-left transition cursor-pointer"
+                  className="bg-white hover:border-indigo-300 hover:shadow-md hover:-translate-y-0.5 rounded-2xl border border-slate-200/90 p-5 shadow-xs text-left transition-all cursor-pointer group"
                 >
-                  <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
-                    <span>Verified Collections</span>
-                    <CreditCard size={16} className="text-indigo-600 shrink-0" />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">Verified Collections</span>
+                    <span className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center shrink-0 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
+                      <CreditCard size={17} />
+                    </span>
                   </div>
-                  <p className="text-2xl font-black text-slate-900 mt-1">
+                  <p className="text-2xl font-black text-slate-900 mt-2 tabular-nums">
                     MK {data.kpis.verifiedRevenueMwk.toLocaleString()}
                   </p>
-                  <span className="text-[11px] text-amber-700 font-bold">
-                    {data.kpis.pendingManualPayments} manual proof(s) awaiting review
-                  </span>
+                  <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                    <span className={data.kpis.pendingManualPayments > 0 ? 'text-amber-700 font-bold' : 'text-slate-500'}>
+                      {data.kpis.pendingManualPayments} manual proof(s) awaiting review
+                    </span>
+                  </div>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setSearchParams({ tab: 'support' })}
-                  className="bg-white hover:border-slate-300 rounded-2xl border border-slate-200 p-4 shadow-xs text-left transition cursor-pointer"
+                  className="bg-white hover:border-slate-300 hover:shadow-md hover:-translate-y-0.5 rounded-2xl border border-slate-200/90 p-5 shadow-xs text-left transition-all cursor-pointer group"
                 >
-                  <div className="flex items-center justify-between text-xs text-slate-500 font-bold uppercase">
-                    <span>Platform Health</span>
-                    <Activity size={16} className="text-rose-600 shrink-0" />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">Platform Health</span>
+                    <span className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-100 text-rose-600 flex items-center justify-center shrink-0 group-hover:bg-rose-600 group-hover:text-white transition-colors">
+                      <Activity size={17} />
+                    </span>
                   </div>
-                  <p className="text-2xl font-black text-slate-900 mt-1">
+                  <p className="text-2xl font-black text-slate-900 mt-2 tabular-nums">
                     {data.kpis.openSupportTickets} Open Help Request{data.kpis.openSupportTickets === 1 ? '' : 's'}
                   </p>
-                  <span className="text-[11px] text-slate-500">
+                  <div className="mt-2 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
                     {data.kpis.failedProvisions} failed provision log(s)
-                  </span>
+                  </div>
                 </button>
               </div>
 
@@ -1062,65 +1104,65 @@ export default function SuperAdminDashboard() {
 
                 {analytics ? (
                   <>
-                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs">
-                        <div className="text-[10px] font-bold uppercase text-slate-400 flex items-center justify-between">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+                      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
                           <span>7-Day POS Sales</span>
-                          <BarChart3 size={14} className="text-blue-600" />
+                          <span className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center"><BarChart3 size={14} /></span>
                         </div>
-                        <div className="text-xl font-black text-slate-900 mt-1">
+                        <div className="text-xl font-black text-slate-900 mt-1.5 tabular-nums">
                           {analytics.summary.salesLast7dCount.toLocaleString()}
                         </div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-slate-500 mt-0.5">
                           {analytics.summary.totalSalesCount.toLocaleString()} total in top {analytics.sampledTenantsCount} shops
                         </div>
                       </div>
 
-                      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs">
-                        <div className="text-[10px] font-bold uppercase text-slate-400 flex items-center justify-between">
+                      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
                           <span>7-Day Sales Value</span>
-                          <DollarSign size={14} className="text-emerald-600" />
+                          <span className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center"><DollarSign size={14} /></span>
                         </div>
-                        <div className="text-xl font-black text-slate-900 mt-1">
+                        <div className="text-xl font-black text-slate-900 mt-1.5 tabular-nums">
                           MK {analytics.summary.salesLast7dVolumeMwk.toLocaleString()}
                         </div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-slate-500 mt-0.5">
                           {analytics.summary.activeLast7dTenants} / {analytics.totalTenantsCount} shops active this week
                         </div>
                       </div>
 
-                      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs">
-                        <div className="text-[10px] font-bold uppercase text-slate-400 flex items-center justify-between">
+                      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
                           <span>Online Storefront Orders</span>
-                          <ShoppingBag size={14} className="text-indigo-600" />
+                          <span className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center"><ShoppingBag size={14} /></span>
                         </div>
-                        <div className="text-xl font-black text-slate-900 mt-1">
+                        <div className="text-xl font-black text-slate-900 mt-1.5 tabular-nums">
                           {analytics.summary.totalOnlineOrdersCount.toLocaleString()}
                         </div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-slate-500 mt-0.5">
                           {analytics.summary.totalProductsCount.toLocaleString()} catalog items listed
                         </div>
                       </div>
 
-                      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs">
-                        <div className="text-[10px] font-bold uppercase text-slate-400 flex items-center justify-between">
+                      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
                           <span>Staff &amp; System Health</span>
-                          <Users size={14} className="text-amber-600" />
+                          <span className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center"><Users size={14} /></span>
                         </div>
-                        <div className="text-xl font-black text-slate-900 mt-1">
+                        <div className="text-xl font-black text-slate-900 mt-1.5 tabular-nums">
                           {analytics.summary.totalUsersCount.toLocaleString()} Users
                         </div>
-                        <div className="text-[11px] text-emerald-700 font-semibold">
+                        <div className="text-[11px] text-emerald-700 font-semibold mt-0.5">
                           {analytics.summary.provisioningSuccessRate}% setup reliability
                         </div>
                       </div>
                     </div>
 
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
+                      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3">
                         <div className="flex items-center justify-between">
                           <h4 className="font-black text-xs text-slate-800">Busiest Workspaces (7-Day vs Total Sales)</h4>
-                          <span className="text-[10px] text-slate-400">Transactions</span>
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[10px] font-bold text-slate-500">Transactions</span>
                         </div>
                         <div className="h-56 w-full">
                           <ResponsiveContainer width="100%" height="100%">
@@ -1132,27 +1174,27 @@ export default function SuperAdminDashboard() {
                               }))}
                               margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
                             >
-                              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                              <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748b' }} />
-                              <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} />
-                              <Tooltip contentStyle={{ fontSize: '12px', borderRadius: '10px' }} />
-                              <Bar dataKey="last7d" name="7-Day Sales" fill="#2563eb" radius={[4, 4, 0, 0]} />
-                              <Bar dataKey="total" name="Total Sales" fill="#cbd5e1" radius={[4, 4, 0, 0]} />
+                              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
+                              <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                              <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} axisLine={false} tickLine={false} />
+                              <Tooltip contentStyle={{ fontSize: '12px', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 8px 20px -4px rgba(15,23,42,0.08)' }} />
+                              <Bar dataKey="last7d" name="7-Day Sales" fill="#2563eb" radius={[6, 6, 0, 0]} />
+                              <Bar dataKey="total" name="Total Sales" fill="#cbd5e1" radius={[6, 6, 0, 0]} />
                             </BarChart>
                           </ResponsiveContainer>
                         </div>
                       </div>
 
-                      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
+                      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3">
                         <div className="flex items-center justify-between">
                           <h4 className="font-black text-xs text-slate-800">Plan Mix &amp; 7-Day New Business Signups</h4>
-                          <span className="text-[10px] text-slate-400">Platform Growth</span>
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-[10px] font-bold text-emerald-700">Growth</span>
                         </div>
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="grid grid-cols-3 gap-2.5">
                           {analytics.packageBreakdown.map((pkg) => (
-                            <div key={pkg.packageId} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                              <div className="font-black text-slate-800">{pkg.label}</div>
-                              <div className="text-lg font-black text-blue-700">{pkg.total}</div>
+                            <div key={pkg.packageId} className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 text-xs">
+                              <div className="font-bold text-slate-600 text-[11px]">{pkg.label}</div>
+                              <div className="text-lg font-black text-blue-700 tabular-nums mt-0.5">{pkg.total}</div>
                               <div className="text-[10px] text-slate-500">
                                 {pkg.active}A &bull; {pkg.trial}T &bull; {pkg.locked}L
                               </div>
@@ -1162,11 +1204,11 @@ export default function SuperAdminDashboard() {
                         <div className="h-36 w-full">
                           <ResponsiveContainer width="100%" height="100%">
                             <BarChart data={analytics.dailyTrend} margin={{ top: 6, right: 8, left: -20, bottom: 0 }}>
-                              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                              <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#64748b' }} />
-                              <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} />
-                              <Tooltip contentStyle={{ fontSize: '12px', borderRadius: '10px' }} />
-                              <Bar dataKey="signups" name="New Signups" fill="#10b981" radius={[4, 4, 0, 0]} />
+                              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
+                              <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                              <YAxis tick={{ fontSize: 10, fill: '#64748b' }} allowDecimals={false} axisLine={false} tickLine={false} />
+                              <Tooltip contentStyle={{ fontSize: '12px', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 8px 20px -4px rgba(15,23,42,0.08)' }} />
+                              <Bar dataKey="signups" name="New Signups" fill="#10b981" radius={[6, 6, 0, 0]} />
                             </BarChart>
                           </ResponsiveContainer>
                         </div>
@@ -1174,8 +1216,8 @@ export default function SuperAdminDashboard() {
                     </div>
 
                     {/* Per-Tenant Performance Table */}
-                    <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-                      <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                    <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-xs">
+                      <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
                         <span className="font-black text-xs text-slate-800">Workspace Activity Leaderboard</span>
                         <span className="text-[11px] text-slate-400">
                           Updated {new Date(analytics.generatedAt).toLocaleTimeString()}
@@ -1415,7 +1457,13 @@ export default function SuperAdminDashboard() {
 
           {/* Payments Tab */}
           {activeTab === 'payments' && (
-            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+            <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-xs">
+              <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
+                <span className="font-black text-xs text-slate-800">Payment Submissions ({data.payments.length})</span>
+                <span className="text-[11px] font-semibold text-amber-700">
+                  {data.kpis.pendingManualPayments} pending verification
+                </span>
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
@@ -1433,9 +1481,9 @@ export default function SuperAdminDashboard() {
                     {data.payments.map((p) => (
                       <tr key={p.txRef} className="hover:bg-slate-50">
                         <td className="p-3 font-mono font-bold">{p.txRef}</td>
-                        <td className="p-3">{p.businessName}</td>
+                        <td className="p-3 font-semibold text-slate-900">{p.businessName}</td>
                         <td className="p-3 capitalize">{p.packageId} ({p.billingCycle})</td>
-                        <td className="p-3 font-bold">MK {Number(p.paidAmountMwk || p.expectedAmountMwk || 0).toLocaleString()}</td>
+                        <td className="p-3 font-bold tabular-nums">MK {Number(p.paidAmountMwk || p.expectedAmountMwk || 0).toLocaleString()}</td>
                         <td className="p-3">
                           <div>{p.channel || p.provider}</div>
                           {p.gatewayReference && <div className="text-[11px] font-mono text-slate-600">{p.gatewayReference}</div>}
@@ -1471,7 +1519,7 @@ export default function SuperAdminDashboard() {
                                   type="button"
                                   disabled={busyKey === p.txRef}
                                   onClick={() => reviewPayment(p.txRef, true)}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold flex items-center gap-1 cursor-pointer"
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1 cursor-pointer"
                                 >
                                   <CheckCircle2 size={12} /> Approve
                                 </button>
@@ -1479,7 +1527,7 @@ export default function SuperAdminDashboard() {
                                   type="button"
                                   disabled={busyKey === p.txRef}
                                   onClick={() => reviewPayment(p.txRef, false)}
-                                  className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 font-bold flex items-center gap-1 cursor-pointer"
+                                  className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold flex items-center gap-1 cursor-pointer"
                                 >
                                   <XCircle size={12} /> Reject
                                 </button>
@@ -1492,34 +1540,6 @@ export default function SuperAdminDashboard() {
                   </tbody>
                 </table>
               </div>
-              {filteredTenants.length > TENANTS_PAGE_SIZE && (
-                <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200 bg-slate-50 text-xs">
-                  <span className="text-slate-600">
-                    Showing {(safeTenantPage - 1) * TENANTS_PAGE_SIZE + 1}–{Math.min(safeTenantPage * TENANTS_PAGE_SIZE, filteredTenants.length)} of {filteredTenants.length} businesses
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={safeTenantPage <= 1}
-                      onClick={() => setTenantPage((p) => Math.max(1, p - 1))}
-                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                    >
-                      <ChevronLeft size={14} />
-                    </button>
-                    <span className="px-2 font-bold text-slate-700">
-                      Page {safeTenantPage} / {totalTenantPages}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={safeTenantPage >= totalTenantPages}
-                      onClick={() => setTenantPage((p) => Math.min(totalTenantPages, p + 1))}
-                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                    >
-                      <ChevronRight size={14} />
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -1765,38 +1785,44 @@ export default function SuperAdminDashboard() {
 
           {/* Packages Tab */}
           {activeTab === 'packages' && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
               {data.packages.map((pkg) => {
                 const pricing = getPackageEffectivePricing(pkg);
+                const isFeatured = pkg.id === 'professional';
                 return (
-                  <div key={pkg.id} className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between gap-4 shadow-xs">
-                    <div className="space-y-2">
+                  <div
+                    key={pkg.id}
+                    className={`bg-white rounded-2xl border p-5 flex flex-col justify-between gap-4 shadow-xs transition-all hover:shadow-md ${
+                      isFeatured ? 'border-blue-300 ring-1 ring-blue-100' : 'border-slate-200/90'
+                    }`}
+                  >
+                    <div className="space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2">
-                            <h3 className="font-black text-slate-900">{pkg.name}</h3>
+                            <h3 className="font-black text-base text-slate-900">{pkg.name}</h3>
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${pkg.isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
-                              {pkg.isActive ? 'Active' : 'Hidden'}
+                              {pkg.isActive ? 'Visible' : 'Hidden'}
                             </span>
                           </div>
                           <span className="text-[11px] font-mono text-slate-400">{pkg.id} &bull; {pkg.trialDays}-day trial</span>
                         </div>
                         {pricing.promoActive && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500 text-white inline-flex items-center gap-1">
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500 text-white inline-flex items-center gap-1 shadow-2xs">
                             <Tag size={10} /> {pricing.promoLabel}
                           </span>
                         )}
                       </div>
 
-                      <p className="text-xs text-slate-500">{pkg.tagline}</p>
+                      <p className="text-xs text-slate-500 min-h-[32px]">{pkg.tagline}</p>
 
-                      <div className="pt-2 space-y-0.5">
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-0.5">
                         {pricing.promoActive && (
-                          <div className="text-xs text-slate-400 line-through">
+                          <div className="text-[11px] text-slate-400 line-through tabular-nums">
                             Regular: MK {pricing.regularMonthly.toLocaleString()}/mo &bull; MK {pricing.regularAnnual.toLocaleString()}/yr
                           </div>
                         )}
-                        <div className="text-sm font-black text-blue-700">
+                        <div className="text-sm font-black text-blue-700 tabular-nums">
                           MK {pricing.monthlyPriceMwk.toLocaleString()}/mo &bull; MK {pricing.annualPriceMwk.toLocaleString()}/yr
                         </div>
                         {pricing.promoActive && pricing.endsAt && (
@@ -1806,13 +1832,27 @@ export default function SuperAdminDashboard() {
                         )}
                       </div>
 
-                      <div className="text-xs text-slate-600 pt-2 border-t border-slate-100 space-y-1">
-                        <div>Branches: {pkg.entitlements.maxBranches} &bull; Users: {pkg.entitlements.maxUsers}</div>
-                        <div>Products: {pkg.entitlements.maxProducts.toLocaleString()} &bull; Employees: {pkg.entitlements.maxEmployees}</div>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div className="p-2 rounded-lg bg-slate-50/70 border border-slate-100">
+                          <div className="text-[10px] font-bold uppercase text-slate-400">Branches</div>
+                          <div className="font-black text-slate-800 tabular-nums">{pkg.entitlements.maxBranches}</div>
+                        </div>
+                        <div className="p-2 rounded-lg bg-slate-50/70 border border-slate-100">
+                          <div className="text-[10px] font-bold uppercase text-slate-400">Staff Users</div>
+                          <div className="font-black text-slate-800 tabular-nums">{pkg.entitlements.maxUsers}</div>
+                        </div>
+                        <div className="p-2 rounded-lg bg-slate-50/70 border border-slate-100">
+                          <div className="text-[10px] font-bold uppercase text-slate-400">Products</div>
+                          <div className="font-black text-slate-800 tabular-nums">{pkg.entitlements.maxProducts.toLocaleString()}</div>
+                        </div>
+                        <div className="p-2 rounded-lg bg-slate-50/70 border border-slate-100">
+                          <div className="text-[10px] font-bold uppercase text-slate-400">Employees</div>
+                          <div className="font-black text-slate-800 tabular-nums">{pkg.entitlements.maxEmployees}</div>
+                        </div>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
                       <button
                         type="button"
                         disabled={busyKey === `pkg:${pkg.id}`}
@@ -1891,7 +1931,10 @@ export default function SuperAdminDashboard() {
 
           {/* Provisioning Logs Tab */}
           {activeTab === 'logs' && (
-            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+            <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-xs">
+              <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
+                <span className="font-black text-xs text-slate-800">Workspace Provisioning History ({data.provisioningLogs.length})</span>
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
@@ -1905,10 +1948,10 @@ export default function SuperAdminDashboard() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {data.provisioningLogs.map((l) => (
-                      <tr key={l.id}>
+                      <tr key={l.id} className="hover:bg-slate-50">
                         <td className="p-3 text-slate-500">{new Date(l.createdAt).toLocaleString()}</td>
-                        <td className="p-3 font-bold">{l.businessName}</td>
-                        <td className="p-3 font-mono">{l.tenantId}</td>
+                        <td className="p-3 font-bold text-slate-900">{l.businessName}</td>
+                        <td className="p-3 font-mono text-slate-600">{l.tenantId}</td>
                         <td className="p-3">
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                             l.status === 'SUCCESS' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
@@ -1916,40 +1959,12 @@ export default function SuperAdminDashboard() {
                             {l.status}
                           </span>
                         </td>
-                        <td className="p-3 text-rose-700">{l.error || 'Provisioned cleanly'}</td>
+                        <td className="p-3 text-slate-600">{l.error || 'Provisioned cleanly'}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-              {filteredTenants.length > TENANTS_PAGE_SIZE && (
-                <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200 bg-slate-50 text-xs">
-                  <span className="text-slate-600">
-                    Showing {(safeTenantPage - 1) * TENANTS_PAGE_SIZE + 1}–{Math.min(safeTenantPage * TENANTS_PAGE_SIZE, filteredTenants.length)} of {filteredTenants.length} businesses
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={safeTenantPage <= 1}
-                      onClick={() => setTenantPage((p) => Math.max(1, p - 1))}
-                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                    >
-                      <ChevronLeft size={14} />
-                    </button>
-                    <span className="px-2 font-bold text-slate-700">
-                      Page {safeTenantPage} / {totalTenantPages}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={safeTenantPage >= totalTenantPages}
-                      onClick={() => setTenantPage((p) => Math.min(totalTenantPages, p + 1))}
-                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                    >
-                      <ChevronRight size={14} />
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </>
