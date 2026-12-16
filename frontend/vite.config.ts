@@ -10,7 +10,7 @@ export default defineConfig({
     tailwindcss(),
     fcmDevPlugin(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,jpg,jpeg,webp}'],
         globIgnores: ['**/firebase-messaging-sw.js'],
@@ -42,7 +42,8 @@ export default defineConfig({
     })
   ],
   esbuild: {
-    drop: ['console', 'debugger'],
+    drop: ['debugger'],
+    pure: ['console.log', 'console.debug', 'console.info'],
   },
   build: {
     // Target modern browsers — smaller output, no legacy polyfills needed

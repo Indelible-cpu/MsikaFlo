@@ -9,6 +9,7 @@ import {
 import { auth, firebaseConfig, nudgeFirestoreNetwork, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
+  SAAS_API_URL,
   getActiveTenantId,
   registerTenantResetHandler,
   tenantDocPath,
@@ -18,6 +19,7 @@ import { toast } from 'sonner';
 
 const OFFLINE_SALES_STORAGE_KEY = 'msikaflo_offline_sales_backup';
 const OFFLINE_OPS_STORAGE_KEY = 'msikaflo_offline_ops_queue';
+const STOCK_CONFLICTS_STORAGE_KEY = 'msikaflo_offline_stock_conflicts';
 
 function getScopedQueueKey(baseKey: string): string | null {
   if (IS_SAAS_ENABLED && !getActiveTenantId()) return null;
@@ -193,10 +195,20 @@ async function firestoreRestUpsert(
   data: Record<string, any>,
   options: { keepalive?: boolean; timeoutMs?: number } = {},
 ): Promise<boolean> {
+  if (IS_SAAS_ENABLED && !auth.currentUser) {
+    return false;
+  }
+
   const { keepalive = false, timeoutMs = 8000 } = options;
   const projectId = firebaseConfig.projectId;
   const fullPath = tenantDocPath(collectionName, encodeURIComponent(docId));
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${fullPath}`;
+  const fields = toFirestoreDocumentFields(data);
+  const fieldPaths = Object.keys(fields);
+  if (fieldPaths.length === 0) return true;
+  const maskQuery = fieldPaths
+    .map((fp) => `updateMask.fieldPaths=${encodeURIComponent(fp)}`)
+    .join('&');
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${fullPath}?${maskQuery}`;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -212,7 +224,7 @@ async function firestoreRestUpsert(
   }
 
   const body = JSON.stringify({
-    fields: toFirestoreDocumentFields(data),
+    fields,
   });
 
   if (keepalive) {
@@ -356,6 +368,7 @@ interface SyncQueueState {
   setPendingSales: (sales: any[]) => void;
   recalculatePending: () => void;
   syncSaleNow: (saleId: string) => Promise<boolean>;
+  syncSaleNowWithResult: (saleId: string) => Promise<{ success: boolean; conflict?: boolean; rejected?: boolean; error?: string }>;
   syncAll: (force?: boolean, reconnected?: boolean) => Promise<SyncResult>;
   flushOnPageHide: (forceAll?: boolean) => void;
 
@@ -373,12 +386,70 @@ function cleanSalePayload(sale: any): Record<string, any> {
   return cleanData;
 }
 
-async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success: boolean; error?: string }> {
+function saveStockConflictRecord(sale: any, reason: string) {
+  try {
+    const key = getScopedQueueKey(STOCK_CONFLICTS_STORAGE_KEY);
+    if (!key) return;
+    const raw = localStorage.getItem(key);
+    const list = raw ? JSON.parse(raw) : [];
+    const filtered = Array.isArray(list) ? list.filter((x: any) => x?.id !== sale?.id) : [];
+    filtered.push({ ...cleanSalePayload(sale), conflictReason: reason, flaggedAt: Date.now() });
+    localStorage.setItem(key, JSON.stringify(filtered.slice(-50)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success: boolean; conflict?: boolean; rejected?: boolean; error?: string }> {
   const cleanData = cleanSalePayload(sale);
   const saleRef = tenantDoc('sales', sale.id);
 
   inFlightSaleUploads.set(sale.id, Date.now());
   try {
+    if (IS_SAAS_ENABLED && SAAS_API_URL) {
+      if (!auth.currentUser) {
+        return { id: sale.id, success: false, error: 'Authentication required' };
+      }
+      const token = await auth.currentUser.getIdToken();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      try {
+        const res = await fetch(`${SAAS_API_URL}/v1/tenant/sales`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ saleId: sale.id, sale: cleanData }),
+          signal: controller.signal,
+        });
+        const body = await res.json().catch(() => ({}));
+        if (res.ok) {
+          return { id: sale.id, success: true };
+        }
+        if (res.status === 409 && body?.error === 'INSUFFICIENT_STOCK') {
+          return {
+            id: sale.id,
+            success: false,
+            conflict: true,
+            rejected: true,
+            error: body?.message || 'Insufficient stock to complete sale.',
+          };
+        }
+        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+          return {
+            id: sale.id,
+            success: false,
+            rejected: true,
+            error: body?.message || body?.error || 'Sale rejected by server.',
+          };
+        }
+        return { id: sale.id, success: false, error: body?.message || body?.error || `Server error (${res.status})` };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     await withTimeout(setDoc(saleRef, cleanData, { merge: true }), 7000, 'setDoc');
     return { id: sale.id, success: true };
   } catch (sdkErr: any) {
@@ -386,7 +457,11 @@ async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success:
     const isPermissionError = sdkErr?.code === 'permission-denied';
     if (isPermissionError) {
       console.error(`Permission denied syncing sale ${sale.id}:`, sdkErr);
-      return { id: sale.id, success: false, error: msg };
+      return { id: sale.id, success: false, rejected: true, error: msg };
+    }
+
+    if (IS_SAAS_ENABLED && SAAS_API_URL) {
+      return { id: sale.id, success: false, error: msg || 'Network unreachable' };
     }
 
     console.warn(`Firestore SDK write stalled/failed for sale ${sale.id} (${msg}); trying REST fallback...`);
@@ -400,16 +475,19 @@ async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success:
   }
 }
 
-async function flushOfflineOp(op: OfflineOp): Promise<boolean> {
+async function flushOfflineOp(op: OfflineOp): Promise<{ ok: boolean; drop?: boolean; reason?: string }> {
   try {
     if (op.type === 'EXPENSE_CREATE') {
       const expRef = tenantDoc('expenses', op.docId);
       try {
         await withTimeout(setDoc(expRef, op.payload, { merge: true }), 7000, 'expense');
-        return true;
+        return { ok: true };
       } catch (err: any) {
-        if (err?.code === 'permission-denied') return false;
-        return await firestoreRestUpsert('expenses', op.docId, op.payload, { timeoutMs: 8000 });
+        if (err?.code === 'permission-denied') {
+          return { ok: false, drop: true, reason: err?.message || 'Permission denied saving expense.' };
+        }
+        const restOk = await firestoreRestUpsert('expenses', op.docId, op.payload, { timeoutMs: 8000 });
+        return { ok: restOk };
       }
     }
 
@@ -420,26 +498,69 @@ async function flushOfflineOp(op: OfflineOp): Promise<boolean> {
         if (snap.exists()) {
           const reps = snap.data()?.repayments;
           if (Array.isArray(reps) && reps.some((r: any) => r?.id === op.repaymentId)) {
-            return true;
+            return { ok: true };
           }
         }
       } catch {
         // Proceed with updateDoc
       }
 
-      await withTimeout(
-        updateDoc(saleRef, {
-          creditPaid: increment(op.amount),
-          repayments: arrayUnion(op.repaymentPayload),
-        }),
-        7000,
-        'repay-update',
-      );
-      return true;
+      try {
+        await withTimeout(
+          updateDoc(saleRef, {
+            creditPaid: increment(op.amount),
+            repayments: arrayUnion(op.repaymentPayload),
+          }),
+          7000,
+          'repay-update',
+        );
+        return { ok: true };
+      } catch (err: any) {
+        if (err?.code === 'permission-denied') {
+          return { ok: false, drop: true, reason: err?.message || 'Permission denied recording repayment.' };
+        }
+        return { ok: false };
+      }
     }
 
     if (op.type === 'SALE_STATUS_UPDATE') {
+      if (IS_SAAS_ENABLED && SAAS_API_URL) {
+        if (!auth.currentUser) return { ok: false };
+        const token = await auth.currentUser.getIdToken();
+        const res = await fetch(`${SAAS_API_URL}/v1/tenant/sales/${encodeURIComponent(op.saleId)}/status`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ status: op.status }),
+        });
+        if (res.ok || res.status === 404) return { ok: true };
+        if (res.status === 409) {
+          const errBody = await res.json().catch(() => ({}));
+          return {
+            ok: false,
+            drop: true,
+            reason: errBody?.message || 'Cannot update sale status due to stock conflict.',
+          };
+        }
+        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+          const errBody = await res.json().catch(() => ({}));
+          return {
+            ok: false,
+            drop: true,
+            reason: errBody?.error || errBody?.message || 'Status update rejected.',
+          };
+        }
+        return { ok: false };
+      }
+
       const saleRef = tenantDoc('sales', op.saleId);
+      const serverSnap = await withTimeout(getDocFromServer(saleRef), 6000, 'sale-status-check').catch(() => null);
+      const currentServerStatus = serverSnap?.exists() ? String(serverSnap.data()?.status || 'completed').toLowerCase() : null;
+      if (currentServerStatus === op.status) {
+        return { ok: true }; // Already transitioned — never replay stock adjustments twice
+      }
       await withTimeout(updateDoc(saleRef, { status: op.status }), 7000, 'sale-status');
       if (Array.isArray(op.stockAdjustments)) {
         for (const adj of op.stockAdjustments) {
@@ -452,13 +573,16 @@ async function flushOfflineOp(op: OfflineOp): Promise<boolean> {
           }
         }
       }
-      return true;
+      return { ok: true };
     }
 
-    return false;
-  } catch (e) {
+    return { ok: false, drop: true, reason: 'Unsupported offline operation type.' };
+  } catch (e: any) {
+    if (e?.code === 'permission-denied') {
+      return { ok: false, drop: true, reason: e?.message || 'Permission denied.' };
+    }
     console.warn(`Offline op ${op.id} (${op.type}) deferred:`, e);
-    return false;
+    return { ok: false };
   }
 }
 
@@ -511,9 +635,9 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
     });
   },
 
-  syncSaleNow: async (saleId: string) => {
+  syncSaleNowWithResult: async (saleId: string) => {
     const backup = getOfflineSalesBackup().find((s) => s.id === saleId);
-    if (!backup) return true;
+    if (!backup) return { success: true };
 
     const result = await uploadSaleWithFallback(backup);
     if (result.success) {
@@ -525,9 +649,19 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
         ),
       }));
       set({ isOnline: true, lastSyncedAt: Date.now(), syncError: null, consecutiveFailures: 0 });
-      return true;
+      return { success: true };
     }
-    return false;
+    return {
+      success: false,
+      conflict: result.conflict,
+      rejected: result.rejected,
+      error: result.error,
+    };
+  },
+
+  syncSaleNow: async (saleId: string) => {
+    const res = await get().syncSaleNowWithResult(saleId);
+    return res.success;
   },
 
   flushOnPageHide: (forceAll = false) => {
@@ -580,6 +714,17 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
           return { success: false, syncedCount: 0, error: 'No internet connection' };
         }
 
+        if (IS_SAAS_ENABLED && !auth.currentUser) {
+          clearTimeout(watchdog);
+          set({ isSyncing: false });
+          if (force) {
+            toast.warning('Sign-in required to sync', {
+              description: 'Please re-authenticate to synchronize queued offline records with cloud.',
+            });
+          }
+          return { success: false, syncedCount: 0, error: 'Authentication required' };
+        }
+
         if (wasOffline || force) {
           nudgeFirestoreNetwork(false).catch(() => {});
         }
@@ -611,6 +756,7 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
 
         if (pendingList.length > 0) {
           const confirmedIds: string[] = [];
+          const conflictIds: string[] = [];
           const batchSize = 5;
           for (let i = 0; i < pendingList.length; i += batchSize) {
             const chunk = pendingList.slice(i, i + batchSize);
@@ -618,10 +764,30 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
             for (const r of results) {
               if (r.success) {
                 confirmedIds.push(r.id);
+              } else if (r.conflict || r.rejected) {
+                conflictIds.push(r.id);
+                const flaggedSale = pendingList.find((s) => s.id === r.id);
+                if (flaggedSale) {
+                  saveStockConflictRecord(flaggedSale, r.error || 'Rejected during cloud sync.');
+                }
+                toast.error(r.conflict ? 'Offline Sale Stock Conflict' : 'Offline Sale Rejected', {
+                  description: r.error || `Sale ${flaggedSale?.invoiceNumber || r.id} could not sync cleanly and was archived for review.`,
+                  duration: 10000,
+                });
               } else {
                 hadFailures = true;
               }
             }
+          }
+
+          if (conflictIds.length > 0) {
+            removeSalesFromOfflineBackup(conflictIds);
+            const conflictSet = new Set(conflictIds);
+            useSaleStore.setState((prev) => ({
+              sales: prev.sales.map((s) =>
+                conflictSet.has(s.id) ? { ...s, syncStatus: 'conflict' as any } : s,
+              ),
+            }));
           }
 
           if (confirmedIds.length > 0) {
@@ -639,17 +805,24 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
         const pendingOps = getOfflineOps().sort((a, b) => a.createdAt - b.createdAt);
         if (pendingOps.length > 0) {
           const completedOpIds: string[] = [];
+          const droppedOpIds: string[] = [];
           for (const op of pendingOps) {
-            const ok = await flushOfflineOp(op);
-            if (ok) {
+            const res = await flushOfflineOp(op);
+            if (res.ok) {
               completedOpIds.push(op.id);
               syncedCount += 1;
+            } else if (res.drop) {
+              droppedOpIds.push(op.id);
+              saveStockConflictRecord(op, res.reason || 'Offline operation rejected by server.');
+              toast.error('Offline Update Rejected', {
+                description: res.reason || 'A queued offline change was rejected and archived.',
+              });
             } else {
               hadFailures = true;
             }
           }
-          if (completedOpIds.length > 0) {
-            removeOfflineOps(completedOpIds);
+          if (completedOpIds.length > 0 || droppedOpIds.length > 0) {
+            removeOfflineOps([...completedOpIds, ...droppedOpIds]);
           }
         }
 

@@ -1,11 +1,7 @@
-name: Deploy Backend to Cloudflare Workers
+name: Legacy Deploy Backend to Cloudflare Workers (Manual Only)
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'backend/**'
+  workflow_dispatch:
 
 jobs:
   deploy:

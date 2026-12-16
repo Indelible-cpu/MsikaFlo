@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { Lock, User, Eye, EyeOff, ShieldCheck, WifiOff, AlertCircle, LogIn } from 'lucide-react';
 import { toast } from 'sonner';
@@ -26,15 +26,35 @@ export default function Login() {
   const biometricInfo = getDeviceBiometricInfo();
   
   const navigate = useNavigate();
+  const location = useLocation();
+  const authReady = useAuthStore((s) => s.authReady);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const authUser = useAuthStore((s) => s.user);
+
+  const getPostLoginDestination = (signedInUser: { isSuperAdmin?: boolean; tenantId?: string; role?: string } | null) => {
+    const rawFrom = (location.state as { from?: string } | null)?.from;
+    const safeFrom =
+      typeof rawFrom === 'string' &&
+      rawFrom.startsWith('/') &&
+      !rawFrom.startsWith('//') &&
+      rawFrom !== '/login' &&
+      rawFrom !== '/register'
+        ? rawFrom
+        : null;
+
+    if (IS_SAAS_ENABLED && signedInUser?.isSuperAdmin && !signedInUser?.tenantId) {
+      return safeFrom && safeFrom.startsWith('/admin') ? safeFrom : '/admin';
+    }
+    if (safeFrom && !safeFrom.startsWith('/admin')) {
+      return safeFrom;
+    }
+    return signedInUser?.role === 'CASHIER' ? '/pos' : '/';
+  };
 
   useEffect(() => {
-    // If user is already authenticated, don't let them sit on the login page
-    const state = useAuthStore.getState();
-    if (state.isAuthenticated && state.user) {
-      const dest = IS_SAAS_ENABLED && state.user.isSuperAdmin && !state.user.tenantId
-        ? '/admin'
-        : (state.user.role === 'CASHIER' ? '/pos' : '/');
-      navigate(dest, { replace: true });
+    if (!authReady) return;
+    if (isAuthenticated && authUser) {
+      navigate(getPostLoginDestination(authUser), { replace: true });
       return;
     }
 
@@ -56,7 +76,7 @@ export default function Login() {
     return () => {
       if (metaTheme) metaTheme.setAttribute('content', prevTheme);
     };
-  }, [navigate]);
+  }, [navigate, authReady, isAuthenticated, authUser]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,10 +105,7 @@ export default function Login() {
     if (isSuccess) {
       const user = useAuthStore.getState().user;
       toast.success(`Welcome back, ${user?.name || 'User'}!`, { description: `Signed in as ${user?.role?.toLowerCase()}` });
-      const dest = IS_SAAS_ENABLED && user?.isSuperAdmin && !user?.tenantId
-        ? '/admin'
-        : (user?.role === 'CASHIER' ? '/pos' : '/');
-      navigate(dest);
+      navigate(getPostLoginDestination(user), { replace: true });
     } else {
       const msg = typeof result === 'object' && result.error
         ? result.error
@@ -127,10 +144,7 @@ export default function Login() {
       if (!result.success) throw new Error(result.error || 'Biometric sign-in failed.');
       const signedInUser = useAuthStore.getState().user;
       toast.success(`Welcome back, ${signedInUser?.name || 'User'}!`, { description: `Signed in as ${signedInUser?.role?.toLowerCase()}` });
-      const dest = IS_SAAS_ENABLED && signedInUser?.isSuperAdmin && !signedInUser?.tenantId
-        ? '/admin'
-        : (signedInUser?.role === 'CASHIER' ? '/pos' : '/');
-      navigate(dest);
+      navigate(getPostLoginDestination(signedInUser), { replace: true });
     } catch (err: any) {
       setError(err?.name === 'NotAllowedError' ? 'Biometric verification was cancelled.' : (err?.message || 'Biometric sign-in failed.'));
     } finally {

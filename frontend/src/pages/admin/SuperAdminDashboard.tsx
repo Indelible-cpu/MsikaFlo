@@ -5,11 +5,14 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   CreditCard,
   DollarSign,
   Eye,
   Image as ImageIcon,
   Loader2,
+  RefreshCw,
   Trash2,
   Upload,
   User,
@@ -67,6 +70,7 @@ interface OverviewResponse {
     senderPhone?: string;
     notes?: string;
     proofImage?: string;
+    hasProofImage?: boolean;
     status: string;
     createdAt: number;
   }>;
@@ -199,10 +203,13 @@ export default function SuperAdminDashboard() {
   const activeTab: AdminTab = VALID_ADMIN_TABS.includes(rawTab) ? rawTab : 'tenants';
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [tenantPage, setTenantPage] = useState(1);
+  const [loadingProofTxRef, setLoadingProofTxRef] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const platformLogoUrl = usePlatformLogo();
-  const { user, updateProfile } = useAuthStore();
+  const { user, authReady, updateProfile } = useAuthStore();
   const logoInputRef = useRef<HTMLInputElement>(null);
   const adminAvatarInputRef = useRef<HTMLInputElement>(null);
   const [logoDraft, setLogoDraft] = useState('');
@@ -227,15 +234,32 @@ export default function SuperAdminDashboard() {
   });
 
   const fetchOverview = useCallback(async () => {
-    if (!SAAS_API_URL || !auth.currentUser) return;
     setLoading(true);
+    setLoadError(null);
     try {
+      await auth.authStateReady();
+      if (!SAAS_API_URL) {
+        throw new Error('SaaS API URL is not configured for this build.');
+      }
+      if (!auth.currentUser) {
+        throw new Error('Authentication session not found. Please sign in again.');
+      }
+
       const token = await auth.currentUser.getIdToken();
-      const res = await fetch(`${SAAS_API_URL}/v1/admin/overview`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to load Indelible Admin Console.');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      let res: Response;
+      try {
+        res = await fetch(`${SAAS_API_URL}/v1/admin/overview`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `Failed to load Indelible Admin Console (HTTP ${res.status}).`);
       setData(json);
       setAdminNavCounts({
         tenants: Array.isArray(json.tenants) ? json.tenants.length : 0,
@@ -267,15 +291,21 @@ export default function SuperAdminDashboard() {
         }));
       }
     } catch (err: any) {
-      toast.error(err?.message || 'Admin overview unavailable.');
+      const msg =
+        err?.name === 'AbortError'
+          ? 'Request timed out while loading admin console. Check your network and retry.'
+          : (err?.message || 'Admin overview unavailable.');
+      setLoadError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    if (!authReady) return;
     fetchOverview();
-  }, [fetchOverview]);
+  }, [authReady, fetchOverview]);
 
   const mutateTenant = async (
     tenantId: string,
@@ -476,6 +506,7 @@ export default function SuperAdminDashboard() {
     }
   };
 
+  const TENANTS_PAGE_SIZE = 25;
   const filteredTenants = (data?.tenants || []).filter((t) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
@@ -486,15 +517,67 @@ export default function SuperAdminDashboard() {
       t.city.toLowerCase().includes(q)
     );
   });
+  const totalTenantPages = Math.max(1, Math.ceil(filteredTenants.length / TENANTS_PAGE_SIZE));
+  const safeTenantPage = Math.min(tenantPage, totalTenantPages);
+  const paginatedTenants = filteredTenants.slice(
+    (safeTenantPage - 1) * TENANTS_PAGE_SIZE,
+    safeTenantPage * TENANTS_PAGE_SIZE,
+  );
+
+  useEffect(() => {
+    setTenantPage(1);
+  }, [search]);
+
+  const loadPaymentProofImage = useCallback(async (txRef: string) => {
+    if (!SAAS_API_URL || !auth.currentUser) return;
+    setLoadingProofTxRef(txRef);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/payments/${encodeURIComponent(txRef)}/proof`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not load proof image.');
+      const img = String(json.proofImage || '');
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              payments: prev.payments.map((p) => (p.txRef === txRef ? { ...p, proofImage: img } : p)),
+            }
+          : prev,
+      );
+      setProofModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              records: prev.records.map((r) => (r.txRef === txRef ? { ...r, proofImage: img } : r)),
+            }
+          : prev,
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to load payment proof screenshot.');
+    } finally {
+      setLoadingProofTxRef((cur) => (cur === txRef ? null : cur));
+    }
+  }, []);
+
+  const openPaymentProofModal = (
+    businessName: string,
+    records: OverviewResponse['payments'],
+    activeIndex = 0,
+  ) => {
+    setProofModal({ businessName, records, activeIndex });
+    const activeRec = records[activeIndex];
+    if (activeRec && activeRec.hasProofImage && !activeRec.proofImage) {
+      void loadPaymentProofImage(activeRec.txRef);
+    }
+  };
 
   const openBusinessProofs = (tenantId: string, businessName: string) => {
     const records = (data?.payments || []).filter((p) => p.tenantId === tenantId);
     const pendingIdx = records.findIndex((r) => r.status === 'PENDING_MANUAL');
-    setProofModal({
-      businessName,
-      records,
-      activeIndex: pendingIdx >= 0 ? pendingIdx : 0,
-    });
+    openPaymentProofModal(businessName, records, pendingIdx >= 0 ? pendingIdx : 0);
   };
 
   return (
@@ -587,7 +670,7 @@ export default function SuperAdminDashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredTenants.map((t) => {
+                    {paginatedTenants.map((t) => {
                       const tenantPayments = (data?.payments || []).filter((p) => p.tenantId === t.id);
                       const pendingCountForTenant = tenantPayments.filter((p) => p.status === 'PENDING_MANUAL').length;
                       return (
@@ -686,6 +769,34 @@ export default function SuperAdminDashboard() {
                   </tbody>
                 </table>
               </div>
+              {filteredTenants.length > TENANTS_PAGE_SIZE && (
+                <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200 bg-slate-50 text-xs">
+                  <span className="text-slate-600">
+                    Showing {(safeTenantPage - 1) * TENANTS_PAGE_SIZE + 1}–{Math.min(safeTenantPage * TENANTS_PAGE_SIZE, filteredTenants.length)} of {filteredTenants.length} businesses
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeTenantPage <= 1}
+                      onClick={() => setTenantPage((p) => Math.max(1, p - 1))}
+                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronLeft size={14} />
+                    </button>
+                    <span className="px-2 font-bold text-slate-700">
+                      Page {safeTenantPage} / {totalTenantPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeTenantPage >= totalTenantPages}
+                      onClick={() => setTenantPage((p) => Math.min(totalTenantPages, p + 1))}
+                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -736,13 +847,7 @@ export default function SuperAdminDashboard() {
                           <div className="flex flex-wrap gap-1.5">
                             <button
                               type="button"
-                              onClick={() =>
-                                setProofModal({
-                                  businessName: p.businessName,
-                                  records: [p],
-                                  activeIndex: 0,
-                                })
-                              }
+                              onClick={() => openPaymentProofModal(p.businessName, [p], 0)}
                               className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold flex items-center gap-1 cursor-pointer"
                             >
                               <Eye size={12} /> View Proof
@@ -774,6 +879,34 @@ export default function SuperAdminDashboard() {
                   </tbody>
                 </table>
               </div>
+              {filteredTenants.length > TENANTS_PAGE_SIZE && (
+                <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200 bg-slate-50 text-xs">
+                  <span className="text-slate-600">
+                    Showing {(safeTenantPage - 1) * TENANTS_PAGE_SIZE + 1}–{Math.min(safeTenantPage * TENANTS_PAGE_SIZE, filteredTenants.length)} of {filteredTenants.length} businesses
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeTenantPage <= 1}
+                      onClick={() => setTenantPage((p) => Math.max(1, p - 1))}
+                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronLeft size={14} />
+                    </button>
+                    <span className="px-2 font-bold text-slate-700">
+                      Page {safeTenantPage} / {totalTenantPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeTenantPage >= totalTenantPages}
+                      onClick={() => setTenantPage((p) => Math.min(totalTenantPages, p + 1))}
+                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1113,6 +1246,34 @@ export default function SuperAdminDashboard() {
                   </tbody>
                 </table>
               </div>
+              {filteredTenants.length > TENANTS_PAGE_SIZE && (
+                <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200 bg-slate-50 text-xs">
+                  <span className="text-slate-600">
+                    Showing {(safeTenantPage - 1) * TENANTS_PAGE_SIZE + 1}–{Math.min(safeTenantPage * TENANTS_PAGE_SIZE, filteredTenants.length)} of {filteredTenants.length} businesses
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeTenantPage <= 1}
+                      onClick={() => setTenantPage((p) => Math.max(1, p - 1))}
+                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronLeft size={14} />
+                    </button>
+                    <span className="px-2 font-bold text-slate-700">
+                      Page {safeTenantPage} / {totalTenantPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeTenantPage >= totalTenantPages}
+                      onClick={() => setTenantPage((p) => Math.min(totalTenantPages, p + 1))}
+                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </>
@@ -1127,6 +1288,22 @@ export default function SuperAdminDashboard() {
           <span className="text-xs font-semibold tracking-wide text-slate-400">
             Loading dashboard...
           </span>
+        </div>
+      )}
+
+      {!data && !loading && loadError && (
+        <div className="bg-white rounded-2xl border border-rose-200 p-8 text-center space-y-3 max-w-lg mx-auto my-12 shadow-xs">
+          <AlertTriangle size={32} className="mx-auto text-rose-500" />
+          <h3 className="text-base font-black text-slate-900">Unable to load Admin Console</h3>
+          <p className="text-xs text-slate-600 leading-relaxed">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => fetchOverview()}
+            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw size={14} />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 
@@ -1176,7 +1353,12 @@ export default function SuperAdminDashboard() {
                         <button
                           key={rec.txRef}
                           type="button"
-                          onClick={() => setProofModal((m) => (m ? { ...m, activeIndex: idx } : null))}
+                          onClick={() => {
+                            setProofModal((m) => (m ? { ...m, activeIndex: idx } : null));
+                            if (rec.hasProofImage && !rec.proofImage) {
+                              void loadPaymentProofImage(rec.txRef);
+                            }
+                          }}
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
                             idx === proofModal.activeIndex
                               ? 'bg-slate-900 text-white'
@@ -1232,7 +1414,12 @@ export default function SuperAdminDashboard() {
                     )}
                   </div>
 
-                  {current.proofImage ? (
+                  {loadingProofTxRef === current.txRef ? (
+                    <div className="p-8 rounded-xl border border-slate-200 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
+                      <Loader2 size={20} className="animate-spin text-blue-600" />
+                      <span>Loading payment screenshot...</span>
+                    </div>
+                  ) : current.proofImage ? (
                     <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-950 flex items-center justify-center p-2">
                       <img
                         src={current.proofImage}

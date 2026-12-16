@@ -99,7 +99,7 @@ export function calcDailyRealizedProfit(
   savingsPercentage = 10,
   savingsEnabled = true
 ): DailyRealizedFinancials {
-  const completedSales = sales.filter(s => (s.status ?? 'completed') === 'completed');
+  const completedSales = sales.filter(s => (s.status ?? 'completed').toLowerCase() === 'completed');
   const daySales = completedSales.filter(s => s.date === reportDate);
   // Exclude soft-deleted expenses from active financial calculations
   const dayExpenses = expenses.filter(e => e.date === reportDate && !(e as any).isDeleted);

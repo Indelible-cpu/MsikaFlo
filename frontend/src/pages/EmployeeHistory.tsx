@@ -265,13 +265,13 @@ export default function EmployeeHistory() {
         label: 'Delete',
         onClick: async () => {
           try {
-            await deleteAdvancePay(emp.id, rec.id, rec.amount);
+            await deleteAdvancePay(emp.id, rec.id, rec.amount, rec.expenseId);
             toast.success('Advance payment moved to Trash', {
               description: 'You can restore it anytime.',
               action: {
                 label: 'Undo',
                 onClick: async () => {
-                  await restoreAdvancePay(emp.id, rec.id, rec.amount);
+                  await restoreAdvancePay(emp.id, rec.id, rec.amount, rec.expenseId);
                   toast.success('Advance payment restored!');
                 }
               }

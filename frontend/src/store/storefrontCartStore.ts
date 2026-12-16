@@ -74,7 +74,7 @@ interface StorefrontCartState {
   // Actions
   addItem: (product: Product, quantity?: number) => void;
   removeItem: (id: string) => void;
-  updateQuantity: (id: string, quantity: number) => void;
+  updateQuantity: (id: string, quantity: number, maxStock?: number) => void;
   clearCart: () => void;
   setCustomerDetails: (details: {
     customerName?: string;
@@ -103,7 +103,10 @@ export const useStorefrontCartStore = create<StorefrontCartState>()(
       addItem: (product: Product, quantity = 1) => {
         set((state) => {
           const existing = state.items.find((i) => i.id === product.id);
-          const maxStock = product.isService ? 9999 : Math.max(1, product.stock);
+          const maxStock = product.isService ? 9999 : Math.max(0, Number(product.stock) || 0);
+          if (!product.isService && maxStock <= 0) {
+            return state;
+          }
 
           if (existing) {
             const nextQty = Math.min(maxStock, existing.quantity + quantity);
@@ -136,12 +139,15 @@ export const useStorefrontCartStore = create<StorefrontCartState>()(
         }));
       },
 
-      updateQuantity: (id: string, quantity: number) => {
-        set((state) => ({
-          items: state.items
-            .map((i) => (i.id === id ? { ...i, quantity: Math.max(0, quantity) } : i))
-            .filter((i) => i.quantity > 0),
-        }));
+      updateQuantity: (id: string, quantity: number, maxStock?: number) => {
+        set((state) => {
+          const capped = maxStock !== undefined ? Math.min(Math.max(0, maxStock), quantity) : quantity;
+          return {
+            items: state.items
+              .map((i) => (i.id === id ? { ...i, quantity: Math.max(0, capped) } : i))
+              .filter((i) => i.quantity > 0),
+          };
+        });
       },
 
       clearCart: () => {

@@ -119,20 +119,7 @@ export default function POS() {
     }, 0);
     const unitCost = matCost + (svc.laborCost || 0) + (svc.electricityCost || 0) + (svc.otherOverheadCost || 0);
 
-    const stockIssues = svc.materialsUsed.map(m => {
-      const product = products.find(p => p.id === m.inventoryItemId);
-      const needed = m.quantityPerUnit;
-      const available = product?.stock || 0;
-      return { name: product?.name || m.inventoryItemId, needed, available, ok: available >= needed };
-    }).filter(x => !x.ok);
-
-    if (stockIssues.length > 0) {
-      playSound('error');
-      toast.error(`Cannot add "${svc.serviceName}": Insufficient material stock (${stockIssues[0].name})`);
-      return;
-    }
-
-    cart.addItem({
+    const res = cart.addItem({
       id: `stationery_${svc.id}`,
       name: svc.serviceName,
       sku: 'STAT-SVC',
@@ -150,6 +137,12 @@ export default function POS() {
         };
       })
     });
+
+    if (!res.ok) {
+      playSound('error');
+      toast.error(`Cannot add "${svc.serviceName}"`, { description: res.error || 'Insufficient material stock.' });
+      return;
+    }
 
     playSound('success');
     toast.success(`Added ${svc.serviceName} to cart`);
@@ -260,8 +253,22 @@ const playSound = (type: 'success' | 'error') => {
   }
 };
 
-  const handlePayNow = () => {
+  const handlePayNow = async () => {
     setErrorMsg('');
+    if (isSubmitting) return;
+    if (cart.items.length === 0) {
+      toast.error('Cart is empty');
+      return;
+    }
+
+    const { validateCartStock } = await import('../utils/stockValidation');
+    const stockCheck = validateCartStock(cart.items, products);
+    if (!stockCheck.ok) {
+      playSound('error');
+      setTxStatus({ type: 'error', message: stockCheck.error || 'Insufficient stock for one or more items.' });
+      toast.error('Stock limit exceeded', { description: stockCheck.error });
+      return;
+    }
 
     if (paymentMethod === 'CREDIT') {
       if (!customerName.trim() || !customerPhone.trim()) {
@@ -284,7 +291,7 @@ const playSound = (type: 'success' | 'error') => {
     const subtotal = cart.getSubtotal();
     const discount = cart.globalDiscount;
     const baseTotal = cart.getTotal();
-    
+
     let taxAmount = 0;
     if (taxRate > 0) {
       if (taxType === 'EXCLUSIVE') {
@@ -305,16 +312,42 @@ const playSound = (type: 'success' | 'error') => {
     }
 
     const invoiceNumber = generateInvoiceNumber();
+    const cartSnapshot = [...cart.items];
+    const submittedPaid = paymentMethod === 'CREDIT'
+      ? Number(creditInitialPayment || 0)
+      : (paymentMethod === 'CASH' ? Number(amountPaid) : finalTotal);
+    const creditCustName = paymentMethod === 'CREDIT' ? customerName : '';
+    const creditCustPhone = paymentMethod === 'CREDIT' ? customerPhone : '';
+    const creditCustId = paymentMethod === 'CREDIT' ? customerId : '';
+    const creditDue = paymentMethod === 'CREDIT' ? (dueDate || '') : '';
 
-    playSound('success');
-    setTxStatus({ type: 'success', message: 'Transaction completed successfully!' });
-
+    const { beginTransactionWork, endTransactionWork } = await import('../utils/appSessionGuard');
     setIsSubmitting(true);
-    setTimeout(async () => {
-      setTxStatus(null);
-      // Save receipt data and show preview modal (no auto-print)
-      setReceiptData({
-        items: [...cart.items],
+    beginTransactionWork();
+    try {
+      await addSale({
+        invoiceNumber,
+        cashier: useAuthStore.getState().user?.name || 'Staff',
+        items: cartSnapshot.map(i => {
+          const itemObj: Record<string, any> = {
+            name: i.name,
+            quantity: i.quantity,
+            unitPrice: i.unitPrice,
+            costPrice: i.costPrice || 0,
+            productId: i.id,
+            isService: !!i.isService,
+            isOther: !!i.isOther,
+          };
+          if (i.category) {
+            itemObj.category = i.category;
+          } else if (i.isOther) {
+            itemObj.category = 'Other';
+          }
+          if (i.materialsConsumed && i.materialsConsumed.length > 0) {
+            itemObj.materialsConsumed = i.materialsConsumed;
+          }
+          return itemObj as any;
+        }),
         subtotal,
         discount,
         taxAmount,
@@ -322,89 +355,55 @@ const playSound = (type: 'success' | 'error') => {
         taxType,
         total: finalTotal,
         paymentMethod,
-        amountPaid: paymentMethod === 'CREDIT' ? Number(creditInitialPayment || 0) : (paymentMethod === 'CASH' ? Number(amountPaid) : finalTotal),
-        customerName: paymentMethod === 'CREDIT' ? customerName : '',
-        customerPhone: paymentMethod === 'CREDIT' ? customerPhone : '',
-        customerId: paymentMethod === 'CREDIT' ? customerId : '',
-        dueDate: paymentMethod === 'CREDIT' ? dueDate : '',
+        amountPaid: submittedPaid,
+        customerName: creditCustName,
+        customerPhone: creditCustPhone,
+        customerId: creditCustId,
+        dueDate: creditDue,
+        isCredit: paymentMethod === 'CREDIT',
+      });
+
+      playSound('success');
+      setTxStatus({ type: 'success', message: 'Transaction completed successfully!' });
+      setTimeout(() => setTxStatus(null), 2000);
+
+      setReceiptData({
+        items: cartSnapshot,
+        subtotal,
+        discount,
+        taxAmount,
+        taxName,
+        taxType,
+        total: finalTotal,
+        paymentMethod,
+        amountPaid: submittedPaid,
+        customerName: creditCustName,
+        customerPhone: creditCustPhone,
+        customerId: creditCustId,
+        dueDate: creditDue,
         invoiceNumber,
       });
 
-      try {
-        await addSale({
-          invoiceNumber,
-          cashier: useAuthStore.getState().user?.name || 'Staff',
-          items: cart.items.map(i => {
-            const itemObj: Record<string, any> = {
-              name: i.name,
-              quantity: i.quantity,
-              unitPrice: i.unitPrice,
-              costPrice: i.costPrice || 0,
-              productId: i.id,
-              isService: !!i.isService,
-              isOther: !!i.isOther,
-            };
-            if (i.category) {
-              itemObj.category = i.category;
-            } else if (i.isOther) {
-              itemObj.category = 'Other';
-            }
-            if (i.materialsConsumed && i.materialsConsumed.length > 0) {
-              itemObj.materialsConsumed = i.materialsConsumed;
-            }
-            return itemObj as any;
-          }),
-          subtotal,
-          discount,
-          taxAmount,
-          taxName,
-          taxType,
-          total: finalTotal,
-          paymentMethod,
-          amountPaid: paymentMethod === 'CREDIT' ? Number(creditInitialPayment || 0) : (paymentMethod === 'CASH' ? Number(amountPaid) : finalTotal),
-          customerName: paymentMethod === 'CREDIT' ? customerName : '',
-          customerPhone: paymentMethod === 'CREDIT' ? customerPhone : '',
-          customerId: paymentMethod === 'CREDIT' ? customerId : '',
-          dueDate: paymentMethod === 'CREDIT' ? (dueDate || '') : '',
-          isCredit: paymentMethod === 'CREDIT',
+      const actuallyOnline = useSyncQueueStore.getState().isOnline;
+      if (!actuallyOnline) {
+        toast.success('Sale saved locally (Offline)', {
+          description: 'Stored safely on this device and will auto-sync as soon as internet returns.'
         });
-
-        const actuallyOnline = useSyncQueueStore.getState().isOnline;
-        if (!actuallyOnline) {
-          toast.success('Sale saved locally (Offline)', {
-            description: 'Stored safely on this device and will auto-sync as soon as internet returns.'
-          });
-        } else {
-          toast.success('Sale completed & syncing to cloud');
-        }
-
-        // Fire-and-forget push notification to authorized managers/admins (never blocks cashier or sale)
-        const currentStaff = useAuthStore.getState().user;
-        dispatchSalePushNotification({
-          type: 'SALE',
-          invoiceNumber,
-          cashierName: currentStaff?.name || 'Staff',
-          cashierUid: currentStaff?.id,
-          amount: finalTotal,
-          paymentMethod,
-          currency: settings.currency || 'MWK',
-          itemCount: cart.items.reduce((s, i) => s + i.quantity, 0),
-        }).catch((e) => console.warn('Push notification dispatch notice:', e));
-      } catch (err: any) {
-        // Sale was already written to offline backup in addSale — it will sync when online.
-        // Do NOT block the cashier; show the right message and continue clearing the cart.
-        if (!navigator.onLine || err.message === 'OFFLINE_QUEUED') {
-          toast.success('Sale saved (Offline)', {
-            description: 'No internet detected. Sale stored locally and will sync automatically.'
-          });
-        } else {
-          toast.error('Sale error', { description: err.message || 'Unknown error. Sale may have been saved locally.' });
-        }
-        // NOTE: No early return here — always clear the cart below so cashier isn't stuck
-      } finally {
-        // ALWAYS reset the submit lock, regardless of success or error
-        setIsSubmitting(false);
+      } else {
+        toast.success('Sale completed & synced');
       }
+
+      const currentStaff = useAuthStore.getState().user;
+      dispatchSalePushNotification({
+        type: 'SALE',
+        invoiceNumber,
+        cashierName: currentStaff?.name || 'Staff',
+        cashierUid: currentStaff?.id,
+        amount: finalTotal,
+        paymentMethod,
+        currency: settings.currency || 'MWK',
+        itemCount: cartSnapshot.reduce((s, i) => s + i.quantity, 0),
+      }).catch((e) => console.warn('Push notification dispatch notice:', e));
 
       cart.clearCart();
       setCustomerName('');
@@ -413,7 +412,47 @@ const playSound = (type: 'success' | 'error') => {
       setDueDate('');
       setAmountPaid('');
       setCreditInitialPayment('');
-    }, 50);
+    } catch (err: any) {
+      if (err?.message === 'OFFLINE_QUEUED') {
+        playSound('success');
+        setTxStatus({ type: 'success', message: 'Sale saved offline and queued for sync!' });
+        setTimeout(() => setTxStatus(null), 2000);
+        setReceiptData({
+          items: cartSnapshot,
+          subtotal,
+          discount,
+          taxAmount,
+          taxName,
+          taxType,
+          total: finalTotal,
+          paymentMethod,
+          amountPaid: submittedPaid,
+          customerName: creditCustName,
+          customerPhone: creditCustPhone,
+          customerId: creditCustId,
+          dueDate: creditDue,
+          invoiceNumber,
+        });
+        toast.success('Sale saved (Offline)', {
+          description: 'No internet detected. Sale stored locally and will sync automatically.'
+        });
+        cart.clearCart();
+        setCustomerName('');
+        setCustomerPhone('0');
+        setCustomerId('');
+        setDueDate('');
+        setAmountPaid('');
+        setCreditInitialPayment('');
+      } else {
+        playSound('error');
+        const msg = err?.message || 'Sale rejected. Please verify item stock and try again.';
+        setTxStatus({ type: 'error', message: msg });
+        toast.error('Sale could not be completed', { description: msg });
+      }
+    } finally {
+      endTransactionWork();
+      setIsSubmitting(false);
+    }
   };
 
   // Use a ref to keep the latest values without re-binding the event listener on every render
@@ -455,19 +494,25 @@ const playSound = (type: 'success' | 'error') => {
     // Find the product that matches the SKU exactly
     const product = products.find(p => p.sku === scannedSku);
     if (product) {
-      if (!product.isService && product.stock <= 0) {
+      if (!product.isService && (product.stock ?? 0) <= 0) {
         toast.error('Out of stock', { description: `${product.name} has 0 stock remaining.` });
       } else {
-        cart.addItem({
+        const res = cart.addItem({
           id: product.id,
           name: product.name,
           sku: product.sku,
           unitPrice: product.sellingPrice,
+          costPrice: product.costPrice || 0,
           quantity: 1,
           discount: 0,
           isService: product.isService,
         });
-        toast.success('Added to cart', { description: product.name });
+        if (!res.ok) {
+          playSound('error');
+          toast.error('Stock limit reached', { description: res.error });
+        } else {
+          toast.success('Added to cart', { description: product.name });
+        }
       }
     } else {
       toast.error('Product not found', { description: `No product matches SKU: ${scannedSku}` });
@@ -739,15 +784,28 @@ const playSound = (type: 'success' | 'error') => {
             ) : (
               <>
                 {filteredProducts.map(product => {
-                  const outOfStock = !product.isService && product.stock === 0;
+                  const inCartQty = cart.items.find(i => i.id === product.id)?.quantity || 0;
+                  const outOfStock = !product.isService && ((product.stock ?? 0) <= 0 || inCartQty >= (product.stock ?? 0));
                   return (
                     <div
                       key={product.id}
                       onClick={() => {
-                        if (!outOfStock) {
-                          cart.addItem({ id: product.id, name: product.name, sku: product.sku, unitPrice: product.sellingPrice, costPrice: product.costPrice || 0, quantity: 1, discount: 0, isService: product.isService });
-                          setSearchTerm('');
+                        if (outOfStock) {
+                          playSound('error');
+                          toast.error('Insufficient stock', {
+                            description: (product.stock ?? 0) <= 0
+                              ? `${product.name} is out of stock.`
+                              : `Maximum available (${product.stock}) already in cart.`,
+                          });
+                          return;
                         }
+                        const res = cart.addItem({ id: product.id, name: product.name, sku: product.sku, unitPrice: product.sellingPrice, costPrice: product.costPrice || 0, quantity: 1, discount: 0, isService: product.isService });
+                        if (!res.ok) {
+                          playSound('error');
+                          toast.error('Stock limit reached', { description: res.error });
+                          return;
+                        }
+                        setSearchTerm('');
                       }}
                       className={`border p-3 rounded-lg flex flex-col justify-between h-32 transition ${
                         outOfStock
@@ -831,13 +889,30 @@ const playSound = (type: 'success' | 'error') => {
                         <Minus size={16} />
                       </button>
                       <input 
-                        type="number" 
+                        type="number"
+                        min={1}
                         value={item.quantity} 
-                        onChange={(e) => cart.updateQuantity(item.id, Number(e.target.value) || 1)}
+                        onChange={(e) => {
+                          const nextQty = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                          const res = cart.updateQuantity(item.id, nextQty);
+                          if (!res.ok) {
+                            playSound('error');
+                            toast.error('Stock limit reached', { description: res.error });
+                          }
+                        }}
                         onFocus={(e) => e.target.select()}
                         className="w-12 text-center font-medium border rounded outline-none p-1 no-spinners"
                       />
-                      <button onClick={() => cart.updateQuantity(item.id, item.quantity + 1)} className="p-1 bg-gray-100 rounded hover:bg-gray-200">
+                      <button
+                        onClick={() => {
+                          const res = cart.updateQuantity(item.id, item.quantity + 1);
+                          if (!res.ok) {
+                            playSound('error');
+                            toast.error('Stock limit reached', { description: res.error });
+                          }
+                        }}
+                        className="p-1 bg-gray-100 rounded hover:bg-gray-200"
+                      >
                         <Plus size={16} />
                       </button>
                     </div>
@@ -1181,13 +1256,22 @@ const playSound = (type: 'success' | 'error') => {
                       {cart.items.length > 0 ? (
                         <div className="flex gap-2">
                           <button 
-                            onClick={() => { handleHoldCart(); cart.restoreCart(user?.id || 'unknown', hc.id); setShowHeldCarts(false); }} 
+                            onClick={() => {
+                              handleHoldCart();
+                              const res = cart.restoreCart(user?.id || 'unknown', hc.id);
+                              if (!res.ok) toast.error('Cannot restore held cart', { description: res.error });
+                              else setShowHeldCarts(false);
+                            }} 
                             className="px-3 py-1.5 text-sm border border-blue-200 text-blue-700 bg-blue-50 rounded font-medium hover:bg-blue-100 transition whitespace-nowrap"
                           >
                             Hold current & Restore
                           </button>
                           <button 
-                            onClick={() => { cart.restoreCart(user?.id || 'unknown', hc.id); setShowHeldCarts(false); }} 
+                            onClick={() => {
+                              const res = cart.restoreCart(user?.id || 'unknown', hc.id);
+                              if (!res.ok) toast.error('Cannot restore held cart', { description: res.error });
+                              else setShowHeldCarts(false);
+                            }} 
                             className="px-3 py-1.5 text-sm bg-blue-600 text-white rounded font-medium hover:bg-blue-700 transition whitespace-nowrap shadow-sm"
                           >
                             Restore Only
@@ -1196,8 +1280,9 @@ const playSound = (type: 'success' | 'error') => {
                       ) : (
                         <button 
                           onClick={() => {
-                            cart.restoreCart(user?.id || 'unknown', hc.id);
-                            setShowHeldCarts(false);
+                            const res = cart.restoreCart(user?.id || 'unknown', hc.id);
+                            if (!res.ok) toast.error('Cannot restore held cart', { description: res.error });
+                            else setShowHeldCarts(false);
                           }}
                           className="px-4 py-1.5 text-sm bg-blue-600 text-white rounded font-medium hover:bg-blue-700 transition shadow-sm"
                         >

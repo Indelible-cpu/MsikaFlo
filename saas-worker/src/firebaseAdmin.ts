@@ -245,6 +245,92 @@ export async function fsListCollection<T = Record<string, any>>(
   }));
 }
 
+export async function fsListAllDocs<T = Record<string, any>>(
+  env: Env,
+  collectionPath: string,
+  maxDocs = 5000,
+): Promise<Array<T & { id: string }>> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const cleanPath = collectionPath.replace(/^\/+/, '');
+  const docs: Array<T & { id: string }> = [];
+  let pageToken = '';
+
+  while (docs.length < maxDocs) {
+    const qs = new URLSearchParams({ pageSize: '300' });
+    if (pageToken) qs.set('pageToken', pageToken);
+    const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${cleanPath}?${qs}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (res.status === 404) break;
+    if (!res.ok) throw new Error(`Firestore list failed (${res.status}): ${await res.text()}`);
+    const body = (await res.json()) as {
+      documents?: Array<{ name: string; fields?: Record<string, any> }>;
+      nextPageToken?: string;
+    };
+    for (const doc of body.documents || []) {
+      docs.push({
+        id: doc.name.split('/').pop() || '',
+        ...(decodeFsDoc(doc.fields || {}) as T),
+      });
+      if (docs.length >= maxDocs) break;
+    }
+    if (!body.nextPageToken) break;
+    pageToken = body.nextPageToken;
+  }
+
+  return docs;
+}
+
+export async function fsQueryEquals<T = Record<string, any>>(
+  env: Env,
+  collectionId: string,
+  filters: Array<{ field: string; value: string | number | boolean }>,
+  limit = 200,
+): Promise<Array<T & { id: string }>> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents:runQuery`;
+
+  const fieldFilters = filters.map((f) => ({
+    fieldFilter: {
+      field: { fieldPath: f.field },
+      op: 'EQUAL',
+      value: encodeFsValue(f.value),
+    },
+  }));
+
+  const where =
+    fieldFilters.length === 1
+      ? fieldFilters[0]
+      : { compositeFilter: { op: 'AND', filters: fieldFilters } };
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId }],
+        where,
+        limit,
+      },
+    }),
+  });
+  if (!res.ok) throw new Error(`Firestore query failed (${res.status}): ${await res.text()}`);
+  const rows = (await res.json()) as Array<{ document?: { name: string; fields?: Record<string, any> } }>;
+  const docs: Array<T & { id: string }> = [];
+  for (const row of rows) {
+    if (!row.document) continue;
+    docs.push({
+      id: row.document.name.split('/').pop() || '',
+      ...(decodeFsDoc(row.document.fields || {}) as T),
+    });
+  }
+  return docs;
+}
+
 export async function fsListAllDocPaths(env: Env, collectionPath: string): Promise<string[]> {
   const { accessToken } = await getAdminAccessToken(env);
   const cleanPath = collectionPath.replace(/^\/+/, '');
@@ -322,6 +408,115 @@ export async function fsBatchWrite(
     body: JSON.stringify({ writes: formattedWrites }),
   });
   if (!res.ok) throw new Error(`Firestore batch commit failed (${res.status}): ${await res.text()}`);
+}
+
+export class FsTxConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FsTxConflictError';
+  }
+}
+
+export async function fsBeginTransaction(env: Env): Promise<string> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents:beginTransaction`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ options: { readWrite: {} } }),
+  });
+  if (!res.ok) throw new Error(`Firestore beginTransaction failed (${res.status}): ${await res.text()}`);
+  const body = (await res.json()) as { transaction?: string };
+  if (!body.transaction) throw new Error('Firestore did not return transaction token.');
+  return body.transaction;
+}
+
+export async function fsGetDocTx<T = Record<string, any>>(
+  env: Env,
+  docPath: string,
+  transaction: string,
+): Promise<(T & { id: string; _updateTime?: string }) | null> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `${docBaseUrl(env, docPath)}?transaction=${encodeURIComponent(transaction)}`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Firestore tx read failed (${res.status}): ${await res.text()}`);
+  const doc = (await res.json()) as { name: string; fields?: Record<string, any>; updateTime?: string };
+  const id = doc.name.split('/').pop() || '';
+  return { id, _updateTime: doc.updateTime, ...(decodeFsDoc(doc.fields || {}) as T) };
+}
+
+export async function fsRollbackTx(env: Env, transaction: string): Promise<void> {
+  try {
+    const { accessToken } = await getAdminAccessToken(env);
+    const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents:rollback`;
+    await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ transaction }),
+    });
+  } catch {
+    // Non-critical cleanup
+  }
+}
+
+export async function fsCommitTx(
+  env: Env,
+  transaction: string,
+  writes: Array<{
+    docPath: string;
+    data: Record<string, unknown>;
+    createOnly?: boolean;
+    updateTime?: string;
+    updateMaskFields?: string[];
+  }>,
+): Promise<void> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents:commit`;
+  const formattedWrites = writes.map((w) => {
+    const writeObj: Record<string, any> = {
+      update: {
+        name: `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${w.docPath.replace(/^\/+/, '')}`,
+        fields: encodeFsFields(w.data),
+      },
+    };
+    if (w.updateMaskFields && w.updateMaskFields.length > 0) {
+      writeObj.updateMask = { fieldPaths: w.updateMaskFields };
+    }
+    if (w.createOnly) {
+      writeObj.currentDocument = { exists: false };
+    } else if (w.updateTime) {
+      writeObj.currentDocument = { updateTime: w.updateTime };
+    }
+    return writeObj;
+  });
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ transaction, writes: formattedWrites }),
+  });
+  if (res.status === 409) {
+    throw new FsTxConflictError(await res.text());
+  }
+  if (!res.ok) {
+    const errText = await res.text();
+    if (errText.includes('ABORTED') || errText.includes('FAILED_PRECONDITION') || errText.includes('ALREADY_EXISTS')) {
+      throw new FsTxConflictError(errText);
+    }
+    throw new Error(`Firestore tx commit failed (${res.status}): ${errText}`);
+  }
 }
 
 // ─── Identity Toolkit Admin User Operations ───────────────────────────────────

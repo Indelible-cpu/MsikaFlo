@@ -404,12 +404,14 @@ export default function Settings() {
       const reader = new FileReader();
       reader.onloadend = async () => {
         try {
-          const mediaRef = await uploadTenantMedia(reader.result as string, 'logos', 'company_logo', 400);
+          const mediaRef = await uploadTenantMedia(reader.result as string, 'logos', `company_logo_${Date.now()}`, 400);
           await updateSettings({ companyLogo: mediaRef });
           showSuccess('Company logo updated!');
         } catch (err: any) {
           if (err.message === 'OFFLINE_QUEUED') {
             toast.warning('Offline', { description: 'Logo saved locally and will sync when online.' });
+          } else {
+            toast.error('Failed to update logo', { description: err.message || 'Please try again.' });
           }
         }
       };
@@ -566,25 +568,52 @@ export default function Settings() {
     }
   };
 
-  const handleExportData = () => {
+  const handleExportData = async () => {
     try {
-      const authKey = tenantStorageKey('jef-auth-storage');
-      const dataKey = tenantStorageKey('jef-data-storage');
-      const settingsKey = tenantStorageKey('jef-settings-storage');
-      const allData: Record<string, string | null> = {
-        'jef-auth-storage': localStorage.getItem(authKey),
-        'jef-data-storage': localStorage.getItem(dataKey),
-        'jef-settings-storage': localStorage.getItem(settingsKey),
+      const [{ useProductStore }, { useSaleStore, useExpenseStore, useEmployeeStore }] = await Promise.all([
+        import('../store/cartStore'),
+        import('../store/dataStore'),
+      ]);
+
+      const cacheKeys = [
+        'jef-auth-storage',
+        'msikaflo-settings-cache',
+        'msikaflo-products-cache',
+        'msikaflo-cached-sales',
+        'msikaflo_offline_sales_backup',
+        'msikaflo_offline_ops_queue',
+        'jef-cart-storage',
+      ];
+      const caches: Record<string, string | null> = {};
+      for (const k of cacheKeys) {
+        caches[k] = localStorage.getItem(tenantStorageKey(k));
+      }
+
+      const payload = {
+        formatVersion: 2,
+        exportedAt: new Date().toISOString(),
+        tenantId: tenantCtx?.tenantId || 'legacy',
+        businessName: settings.companyName,
+        records: {
+          settings: useSettingsStore.getState(),
+          branches: useBranchStore.getState().branches,
+          products: useProductStore.getState().products,
+          sales: useSaleStore.getState().sales,
+          expenses: useExpenseStore.getState().expenses,
+          employees: useEmployeeStore.getState().employees,
+        },
+        caches,
       };
-      const blob = new Blob([JSON.stringify(allData, null, 2)], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = `MsikaFlo_Backup_${new Date().toISOString().split('T')[0]}.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       showSuccess('Backup exported successfully!');
     } catch (e) {
+      console.error('Export failed:', e);
       toast.error('Failed to export data');
     }
   };
@@ -596,16 +625,25 @@ export default function Settings() {
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const data = JSON.parse(event.target?.result as string);
-        const authKey = tenantStorageKey('jef-auth-storage');
-        const dataKey = tenantStorageKey('jef-data-storage');
-        const settingsKey = tenantStorageKey('jef-settings-storage');
-        if (data['jef-auth-storage']) localStorage.setItem(authKey, data['jef-auth-storage']);
-        if (data['jef-data-storage']) localStorage.setItem(dataKey, data['jef-data-storage']);
-        if (data['jef-settings-storage']) localStorage.setItem(settingsKey, data['jef-settings-storage']);
-        
-        toast.success('Data imported successfully! Reloading...');
-        setTimeout(() => window.location.reload(), 1500);
+        const parsed = JSON.parse(event.target?.result as string);
+        if (parsed?.caches && typeof parsed.caches === 'object') {
+          for (const [baseKey, rawVal] of Object.entries(parsed.caches)) {
+            if (typeof rawVal === 'string') {
+              localStorage.setItem(tenantStorageKey(baseKey), rawVal);
+            }
+          }
+        } else {
+          // Legacy v1 backup format compatibility
+          const legacyKeys = ['jef-auth-storage', 'jef-data-storage', 'jef-settings-storage'];
+          for (const k of legacyKeys) {
+            if (typeof parsed?.[k] === 'string') {
+              localStorage.setItem(tenantStorageKey(k), parsed[k]);
+            }
+          }
+        }
+
+        toast.success('Backup restored locally! Reloading...');
+        setTimeout(() => window.location.reload(), 1200);
       } catch (err) {
         toast.error('Invalid backup file');
       }
@@ -635,9 +673,18 @@ export default function Settings() {
         }
       };
 
-      if (resetOptions.sales) await batchDelete('sales');
+      if (resetOptions.sales) {
+        await batchDelete('sales');
+        localStorage.removeItem(tenantStorageKey('msikaflo-cached-sales'));
+        localStorage.removeItem(tenantStorageKey('msikaflo_offline_sales_backup'));
+        localStorage.removeItem(tenantStorageKey('msikaflo_offline_ops_queue'));
+        localStorage.removeItem(tenantStorageKey('msikaflo_offline_stock_conflicts'));
+      }
       if (resetOptions.expenses) await batchDelete('expenses');
-      if (resetOptions.inventory) await batchDelete('products');
+      if (resetOptions.inventory) {
+        await batchDelete('products');
+        localStorage.removeItem(tenantStorageKey('msikaflo-products-cache'));
+      }
       if (resetOptions.auditLogs) await batchDelete('auditLogs');
 
       toast.success('Selected data has been reset successfully. Reloading...');
@@ -1064,9 +1111,9 @@ export default function Settings() {
                   <div className="pt-3 border-t">
                     <h4 className="font-bold text-sm text-gray-700 mb-3">Tax Settings</h4>
                     <div className="grid grid-cols-3 gap-3">
-                      <div><label className="block text-xs font-semibold text-gray-700 mb-1">Tax Name</label><input type="text" value={settings.taxName} onChange={e => updateSettings({ taxName: e.target.value })} className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none" /></div>
-                      <div><label className="block text-xs font-semibold text-gray-700 mb-1">Rate (%)</label><input type="number" step="0.1" value={taxRateInput} onChange={e => setTaxRateInput(e.target.value)} onBlur={() => { const val = taxRateInput === '' ? 0 : (parseFloat(String(taxRateInput)) || 0); setTaxRateInput(val); updateSettings({ taxRate: val }); }} className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none" placeholder="0" /></div>
-                      <div><label className="block text-xs font-semibold text-gray-700 mb-1">Type</label><select value={settings.taxType} onChange={e => updateSettings({ taxType: e.target.value as 'INCLUSIVE' | 'EXCLUSIVE' })} className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none bg-white"><option value="EXCLUSIVE">Exclusive</option><option value="INCLUSIVE">Inclusive</option></select></div>
+                      <div><label className="block text-xs font-semibold text-gray-700 mb-1">Tax Name</label><input type="text" value={settings.taxName} onChange={e => updateSettings({ taxName: e.target.value }).catch(() => {})} className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none" /></div>
+                      <div><label className="block text-xs font-semibold text-gray-700 mb-1">Rate (%)</label><input type="number" step="0.1" value={taxRateInput} onChange={e => setTaxRateInput(e.target.value)} onBlur={() => { const val = taxRateInput === '' ? 0 : (parseFloat(String(taxRateInput)) || 0); setTaxRateInput(val); updateSettings({ taxRate: val }).catch(() => {}); }} className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none" placeholder="0" /></div>
+                      <div><label className="block text-xs font-semibold text-gray-700 mb-1">Type</label><select value={settings.taxType} onChange={e => updateSettings({ taxType: e.target.value as 'INCLUSIVE' | 'EXCLUSIVE' }).catch(() => {})} className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none bg-white"><option value="EXCLUSIVE">Exclusive</option><option value="INCLUSIVE">Inclusive</option></select></div>
                     </div>
                   </div>
                   <button type="submit" className="w-full bg-primary text-white font-bold py-2.5 rounded-lg hover:bg-blue-700 transition active:scale-95">Save Settings</button>

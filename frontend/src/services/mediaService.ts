@@ -119,19 +119,30 @@ export async function uploadTenantMedia(
   // Spark Free-Tier Safe Path: store in separate lazy-loaded media doc (`media://<assetId>`)
   const refUri = `${MEDIA_PREFIX}${assetId}`;
   memoryCache.set(refUri, compressed);
-  getMediaDb()
+  await getMediaDb()
     .then((idb) => idb.put(STORE_NAME, compressed, idbMediaKey(assetId)))
     .catch(() => {});
 
   const mediaDocRef = tenantDoc('media', assetId);
-  await setDoc(mediaDocRef, {
-    id: assetId,
-    folder,
-    dataUrl: compressed,
-    updatedAt: Date.now(),
-  }).catch((e) => {
-    console.warn('Media doc sync deferred offline:', e);
-  });
+  try {
+    await Promise.race([
+      setDoc(mediaDocRef, {
+        id: assetId,
+        folder,
+        dataUrl: compressed,
+        updatedAt: Date.now(),
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('OFFLINE_QUEUED')), 6000),
+      ),
+    ]);
+  } catch (e: any) {
+    if (e?.message === 'OFFLINE_QUEUED' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      console.warn('Media doc sync deferred offline:', e);
+    } else {
+      throw e;
+    }
+  }
 
   return refUri;
 }

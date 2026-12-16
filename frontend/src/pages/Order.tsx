@@ -132,15 +132,24 @@ export default function Order() {
       toast.error('No items to restock. Quantities are all zero.');
       return;
     }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      toast.error('Offline', { description: 'Connect to the internet before applying restock batches.' });
+      return;
+    }
 
     setRestocking(true);
     try {
       const batch = writeBatch(db);
       activeOrderList.forEach(r => {
         const ref = tenantDoc('products', r.id);
-        batch.update(ref, { stock: increment(r.reorderAmount) });
+        batch.update(ref, { stock: increment(r.reorderAmount), updatedAt: Date.now() });
       });
-      await batch.commit();
+      await Promise.race([
+        batch.commit(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Network timeout while applying restock.')), 8000),
+        ),
+      ]);
 
       const summary = activeOrderList.map(r => `${r.name} +${r.reorderAmount}`).join(', ');
       addLog('RESTOCK_APPLIED', `Restocked ${activeOrderList.length} items: ${summary}`);

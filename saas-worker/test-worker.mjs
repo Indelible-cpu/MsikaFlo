@@ -1,7 +1,10 @@
 import worker from './src/index.ts';
 import { signOfflineLease, verifyOfflineLease } from './src/lease.ts';
+import { encodeFsFields, decodeFsDoc } from './src/firebaseAdmin.ts';
 import { DEFAULT_PACKAGES } from './src/packages.ts';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { exportJWK, importPKCS8, SignJWT } from 'jose';
 
 const mockEnv = {
   FIREBASE_PROJECT_ID: 'msikaflo-test-project',
@@ -141,10 +144,405 @@ async function runTests() {
     await assert.rejects(
       verifyOfflineLease({ ...mockEnv, OFFLINE_LEASE_SECRET: 'wrong-secret' }, token),
     );
-    console.log('✓ Test 6 Passed: Offline 7-day lease JWT signs, verifies, and rejects forged secret');
+    await assert.rejects(
+      signOfflineLease(
+        { ...mockEnv, OFFLINE_LEASE_SECRET: '' },
+        {
+          tenantId: 't_demo_001',
+          packageId: 'professional',
+          subscriptionStatus: 'active',
+          entitlements: DEFAULT_PACKAGES.professional.entitlements,
+          graceEndsAt: Date.now() + 10 * 24 * 60 * 60 * 1000,
+        },
+      ),
+      /OFFLINE_LEASE_SECRET/,
+    );
+    console.log('✓ Test 6 Passed: Offline 7-day lease JWT signs, verifies, rejects wrong secret & missing secret config');
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (6/6) ---');
+  // 7. Tenant user PATCH/DELETE & private R2 media require authentication (no unauth bypass)
+  {
+    const patchReq = new Request('http://worker.internal/v1/tenant/users/victim_uid', {
+      method: 'PATCH',
+      headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'CASHIER', isSuspended: true }),
+    });
+    const patchRes = await worker.fetch(patchReq, mockEnv);
+    assert.equal(patchRes.status, 400);
+    const patchBody = await patchRes.json();
+    assert.match(patchBody.error, /Authentication required/);
+
+    const delReq = new Request('http://worker.internal/v1/tenant/users/victim_uid', {
+      method: 'DELETE',
+      headers: { Origin: 'https://msikaflo.web.app' },
+    });
+    const delRes = await worker.fetch(delReq, mockEnv);
+    assert.equal(delRes.status, 400);
+    const delBody = await delRes.json();
+    assert.match(delBody.error, /Authentication required/);
+
+    const mediaEnv = {
+      ...mockEnv,
+      MEDIA_BUCKET: {
+        async get() {
+          throw new Error('Should not read private folder without auth');
+        },
+      },
+    };
+    const mediaReq = new Request('http://worker.internal/v1/media/t_demo_001/employees/id_card_1', {
+      method: 'GET',
+      headers: { Origin: 'https://msikaflo.web.app' },
+    });
+    const mediaRes = await worker.fetch(mediaReq, mediaEnv);
+    assert.equal(mediaRes.status, 400);
+    const mediaBody = await mediaRes.json();
+    assert.match(mediaBody.error, /Authentication required/);
+    console.log('✓ Test 7 Passed: User mutations and private media routes reject unauthenticated access');
+  }
+
+  // 8. Transactional POS sales & status endpoints enforce authentication
+  {
+    const saleReq = new Request('http://worker.internal/v1/tenant/sales', {
+      method: 'POST',
+      headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ saleId: 'sale_test_1', sale: { items: [{ productId: 'p1', quantity: 1 }], total: 1000 } }),
+    });
+    const saleRes = await worker.fetch(saleReq, mockEnv);
+    assert.equal(saleRes.status, 400);
+    const saleBody = await saleRes.json();
+    assert.match(saleBody.error, /Authentication required/);
+
+    const statusReq = new Request('http://worker.internal/v1/tenant/sales/sale_test_1/status', {
+      method: 'POST',
+      headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'voided' }),
+    });
+    const statusRes = await worker.fetch(statusReq, mockEnv);
+    assert.equal(statusRes.status, 400);
+    console.log('✓ Test 8 Passed: Transactional sale & status reversal endpoints require authentication');
+  }
+
+  // 9. Lazy payment proof endpoint rejects unauthenticated callers
+  {
+    const proofReq = new Request('http://worker.internal/v1/admin/payments/EXT-1/proof', {
+      method: 'GET',
+      headers: { Origin: 'https://msikaflo.web.app' },
+    });
+    const proofRes = await worker.fetch(proofReq, mockEnv);
+    assert.equal(proofRes.status, 400);
+    const proofBody = await proofRes.json();
+    assert.match(proofBody.error, /Authentication required/);
+    console.log('✓ Test 9 Passed: Lazy payment proof endpoint requires Super Admin auth');
+  }
+
+  // 10. Telemetry rejects untrusted Origin and accepts clean error reports
+  {
+    const badOriginReq = new Request('http://worker.internal/v1/telemetry/client-error', {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category: 'RUNTIME_ERROR', message: 'boom' }),
+    });
+    const badRes = await worker.fetch(badOriginReq, mockEnv);
+    assert.equal(badRes.status, 403);
+    console.log('✓ Test 10 Passed: Telemetry endpoint enforces Origin allowlist');
+  }
+
+  // ── Authenticated Worker Integration Tests (Mock JWKS + In-Memory Firestore REST) ──
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const pubJwk = await exportJWK(
+    await crypto.subtle.importKey(
+      'spki',
+      Buffer.from(publicKey.replace(/-----[^-]+-----|\s+/g, ''), 'base64'),
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      true,
+      ['verify'],
+    ),
+  );
+  pubJwk.kid = 'test-key-1';
+  pubJwk.use = 'sig';
+  pubJwk.alg = 'RS256';
+
+  const joseSigningKey = await importPKCS8(privateKey, 'RS256');
+  const mintFirebaseIdToken = async (claims) => {
+    return new SignJWT({
+      email: claims.email || 'user@tenantA.com',
+      tenantId: claims.tenantId,
+      role: claims.role,
+      isSuperAdmin: !!claims.isSuperAdmin,
+    })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key-1', typ: 'JWT' })
+      .setSubject(claims.uid)
+      .setAudience(mockEnv.FIREBASE_PROJECT_ID)
+      .setIssuer(`https://securetoken.google.com/${mockEnv.FIREBASE_PROJECT_ID}`)
+      .setIssuedAt()
+      .setExpirationTime('1h')
+      .sign(joseSigningKey);
+  };
+
+  const fsDocs = new Map();
+  let versionSeq = 1;
+  const setMockDoc = (docPath, data) => {
+    versionSeq += 1;
+    fsDocs.set(docPath, { data: structuredClone(data), updateTime: `2026-12-15T00:00:${String(versionSeq).padStart(2, '0')}Z` });
+  };
+
+  setMockDoc('tenants/t_A', {
+    id: 't_A',
+    businessName: 'Tenant A Shop',
+    slug: 'tenant-a',
+    subscriptionStatus: 'active',
+    packageId: 'professional',
+    entitlements: { ...DEFAULT_PACKAGES.professional.entitlements, storefrontEnabled: true },
+    userCount: 1,
+  });
+  setMockDoc('storeSlugs/tenant-a', { tenantId: 't_A', businessName: 'Tenant A Shop' });
+  setMockDoc('tenants/t_A/settings/global', { companyName: 'Tenant A Shop', storefrontDeliveryFee: 2500, currency: 'MWK' });
+  setMockDoc('tenants/t_A/users/uid_admin_A', { name: 'Admin A', email: 'admin@a.com', role: 'ADMIN', branchId: 'main', isActive: true, isSuspended: false });
+  setMockDoc('tenants/t_A/users/uid_cashier_A', { name: 'Cashier A', email: 'cashier@a.com', role: 'CASHIER', branchId: 'main', isActive: true, isSuspended: false });
+  setMockDoc('tenants/t_A/products/prod_5', { name: 'Ink Cartridge', sellingPrice: 5000, costPrice: 3000, stock: 5, isService: false });
+  setMockDoc('tenants/t_A/products/prod_0', { name: 'Out Stapler', sellingPrice: 2000, costPrice: 1000, stock: 0, isService: false });
+  setMockDoc('tenants/t_B/users/uid_victim_B', { name: 'Victim B', email: 'victim@b.com', role: 'ADMIN', branchId: 'main', isActive: true, isSuspended: false });
+
+  const realEnv = {
+    ...mockEnv,
+    FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      client_email: 'sa@msikaflo-test-project.iam.gserviceaccount.com',
+      private_key: privateKey,
+      project_id: 'msikaflo-test-project',
+    }),
+  };
+
+  const identityCalls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr.includes('securetoken@system.gserviceaccount.com')) {
+      return new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (urlStr === 'https://oauth2.googleapis.com/token') {
+      return new Response(JSON.stringify({ access_token: 'mock-admin-token', expires_in: 3600 }), { status: 200 });
+    }
+    if (urlStr.includes('identitytoolkit.googleapis.com')) {
+      identityCalls.push({ url: urlStr, body: init.body });
+      return new Response(JSON.stringify({ kind: 'ok' }), { status: 200 });
+    }
+
+    const docPrefix = `https://firestore.googleapis.com/v1/projects/${realEnv.FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+    if (urlStr === `${docPrefix}:beginTransaction`) {
+      return new Response(JSON.stringify({ transaction: `tx_${Date.now()}_${Math.random()}` }), { status: 200 });
+    }
+    if (urlStr === `${docPrefix}:rollback`) {
+      return new Response('{}', { status: 200 });
+    }
+    if (urlStr === `${docPrefix}:commit`) {
+      const reqBody = JSON.parse(String(init.body || '{}'));
+      for (const w of reqBody.writes || []) {
+        const path = w.update.name.split('/documents/')[1];
+        const existing = fsDocs.get(path);
+        if (w.currentDocument?.exists === false && existing) {
+          return new Response(JSON.stringify({ error: { status: 'ALREADY_EXISTS', message: 'Doc exists' } }), { status: 409 });
+        }
+        if (w.currentDocument?.updateTime && (!existing || existing.updateTime !== w.currentDocument.updateTime)) {
+          return new Response(JSON.stringify({ error: { status: 'ABORTED', message: 'Concurrent modification' } }), { status: 409 });
+        }
+      }
+      for (const w of reqBody.writes || []) {
+        const path = w.update.name.split('/documents/')[1];
+        const decoded = decodeFsDoc(w.update.fields || {});
+        const existing = fsDocs.get(path);
+        const nextData = w.updateMask?.fieldPaths?.length && existing
+          ? { ...existing.data, ...Object.fromEntries(w.updateMask.fieldPaths.map((k) => [k, decoded[k]])) }
+          : decoded;
+        setMockDoc(path, nextData);
+      }
+      return new Response(JSON.stringify({ writeResults: [] }), { status: 200 });
+    }
+    if (urlStr.startsWith(`${docPrefix}/`)) {
+      const [pathPart] = urlStr.slice(docPrefix.length + 1).split('?');
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'GET') {
+        const doc = fsDocs.get(pathPart);
+        if (doc) {
+          return new Response(JSON.stringify({
+            name: `projects/${realEnv.FIREBASE_PROJECT_ID}/databases/(default)/documents/${pathPart}`,
+            fields: encodeFsFields(doc.data),
+            updateTime: doc.updateTime,
+          }), { status: 200 });
+        }
+        // Collection list if no direct doc match
+        const prefixSlash = pathPart.endsWith('/') ? pathPart : `${pathPart}/`;
+        const matches = [];
+        for (const [k, v] of fsDocs.entries()) {
+          if (k.startsWith(prefixSlash) && !k.slice(prefixSlash.length).includes('/')) {
+            matches.push({
+              name: `projects/${realEnv.FIREBASE_PROJECT_ID}/databases/(default)/documents/${k}`,
+              fields: encodeFsFields(v.data),
+            });
+          }
+        }
+        if (matches.length > 0 || !pathPart.includes('/')) {
+          return new Response(JSON.stringify({ documents: matches }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ error: { status: 'NOT_FOUND' } }), { status: 404 });
+      }
+      if (method === 'PATCH') {
+        const reqBody = JSON.parse(String(init.body || '{}'));
+        setMockDoc(pathPart, decodeFsDoc(reqBody.fields || {}));
+        return new Response('{}', { status: 200 });
+      }
+      if (method === 'DELETE') {
+        fsDocs.delete(pathPart);
+        return new Response('{}', { status: 200 });
+      }
+    }
+    return origFetch(input, init);
+  };
+
+  try {
+    const adminTokenA = await mintFirebaseIdToken({ uid: 'uid_admin_A', email: 'admin@a.com', tenantId: 't_A', role: 'ADMIN' });
+    const cashierTokenA = await mintFirebaseIdToken({ uid: 'uid_cashier_A', email: 'cashier@a.com', tenantId: 't_A', role: 'CASHIER' });
+
+    // 11. Cross-tenant user PATCH & DELETE denied with 404 without mutating Auth
+    {
+      const idCallsBefore = identityCalls.length;
+      const patchRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/users/uid_victim_B', {
+        method: 'PATCH',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'CASHIER', isSuspended: true }),
+      }), realEnv);
+      assert.equal(patchRes.status, 404);
+
+      const delRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/users/uid_victim_B', {
+        method: 'DELETE',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}` },
+      }), realEnv);
+      assert.equal(delRes.status, 404);
+      assert.equal(identityCalls.length, idCallsBefore, 'IdentityToolkit must NOT be called for foreign UID');
+      assert.ok(fsDocs.has('tenants/t_B/users/uid_victim_B'), 'Foreign tenant user doc untouched');
+      console.log('✓ Test 11 Passed: Cross-tenant PATCH/DELETE blocked with 404 and zero Auth calls');
+    }
+
+    // 12. Transactional POS sale stock matrix & idempotent replay protection
+    {
+      const overRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_over_6',
+          sale: { invoiceNumber: 'INV-6', items: [{ productId: 'prod_5', name: 'Ink Cartridge', quantity: 6, isService: false }], total: 30000 },
+        }),
+      }), realEnv);
+      assert.equal(overRes.status, 409);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_5').data.stock, 5, 'Stock unchanged on 409');
+
+      const sale4Res = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_ok_4',
+          sale: { invoiceNumber: 'INV-4', items: [{ productId: 'prod_5', name: 'Ink Cartridge', quantity: 4, isService: false }], total: 20000 },
+        }),
+      }), realEnv);
+      assert.equal(sale4Res.status, 201);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_5').data.stock, 1, 'Stock atomically decremented 5 -> 1');
+      assert.ok(fsDocs.has('tenants/t_A/inventoryMovements/sale_ok_4_prod_5'), 'Movement audit record created');
+
+      // Idempotent duplicate replay must NOT double-deduct stock
+      const replayRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_ok_4',
+          sale: { invoiceNumber: 'INV-4', items: [{ productId: 'prod_5', name: 'Ink Cartridge', quantity: 4, isService: false }], total: 20000 },
+        }),
+      }), realEnv);
+      assert.equal(replayRes.status, 200);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_5').data.stock, 1, 'Idempotent retry must not double deduct');
+
+      // Exact remaining 1 -> 0 allowed, then 0 -> 1 rejected
+      const exactRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_ok_1',
+          sale: { invoiceNumber: 'INV-1', items: [{ productId: 'prod_5', name: 'Ink Cartridge', quantity: 1, isService: false }], total: 5000 },
+        }),
+      }), realEnv);
+      assert.equal(exactRes.status, 201);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_5').data.stock, 0, 'Exact remaining stock reaches 0 cleanly');
+
+      const zeroRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_zero_1',
+          sale: { invoiceNumber: 'INV-0', items: [{ productId: 'prod_0', name: 'Out Stapler', quantity: 1, isService: false }], total: 2000 },
+        }),
+      }), realEnv);
+      assert.equal(zeroRes.status, 409);
+      console.log('✓ Test 12 Passed: Server transactions enforce 5/6 reject, 5->1->0 exact bounds, 0/1 reject & idempotency');
+    }
+
+    // 13. Transactional status void restores stock once; Cashier denied void
+    {
+      const cashierVoid = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales/sale_ok_4/status', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'voided' }),
+      }), realEnv);
+      assert.equal(cashierVoid.status, 403);
+
+      const adminVoid = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales/sale_ok_4/status', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'voided' }),
+      }), realEnv);
+      assert.equal(adminVoid.status, 200);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_5').data.stock, 4, 'Void restored 4 units (0 -> 4)');
+
+      const repeatVoid = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales/sale_ok_4/status', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'voided' }),
+      }), realEnv);
+      assert.equal(repeatVoid.status, 200);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_5').data.stock, 4, 'Idempotent void repeat must not double-restore');
+      console.log('✓ Test 13 Passed: Admin status reversal restores stock once and blocks Cashier');
+    }
+
+    // 14. Storefront order endpoint ignores tampered prices and enforces stock
+    {
+      const orderRes = await worker.fetch(new Request('http://worker.internal/v1/storefront/tenant-a/orders', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Chisomo',
+          customerPhone: '0999111222',
+          deliveryMethod: 'DELIVERY',
+          deliveryAddress: 'Area 47',
+          items: [{ id: 'prod_5', quantity: 2, sellingPrice: 1 }], // tampered price 1 vs real 5000
+          total: 2, // tampered total 2 vs real 12500
+          status: 'COMPLETED', // tampered status ignored
+        }),
+      }), realEnv);
+      assert.equal(orderRes.status, 201);
+      const createdBody = await orderRes.json();
+      const savedOrder = fsDocs.get(`tenants/t_A/onlineOrders/${createdBody.id}`).data;
+      assert.equal(savedOrder.subtotal, 10000);
+      assert.equal(savedOrder.deliveryFee, 2500);
+      assert.equal(savedOrder.total, 12500);
+      assert.equal(savedOrder.status, 'PENDING');
+      console.log('✓ Test 14 Passed: Storefront order ignores client price/status tampering and enforces server totals');
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (14/14) ---');
 }
 
 runTests().catch((err) => {

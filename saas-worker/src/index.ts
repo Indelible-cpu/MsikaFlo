@@ -6,11 +6,18 @@ import {
   createFirebaseCustomToken,
   fsBatchDelete,
   fsBatchWrite,
+  fsBeginTransaction,
+  fsCommitTx,
   fsDeleteDoc,
   fsGetDoc,
+  fsGetDocTx,
   fsListAllDocPaths,
+  fsListAllDocs,
   fsListCollection,
+  fsQueryEquals,
+  fsRollbackTx,
   fsSetDoc,
+  FsTxConflictError,
   sendFcmMessages,
   verifyFirebaseIdToken,
 } from './firebaseAdmin';
@@ -107,6 +114,43 @@ function normalizeMalawiPhone(phone: string): string {
   if (digits.startsWith('265')) return digits;
   if (digits.startsWith('0') && digits.length === 10) return `265${digits.slice(1)}`;
   return digits;
+}
+
+function computePhysicalDemand(saleData: Record<string, any>): Map<string, number> {
+  const demand = new Map<string, number>();
+  const addDemand = (productId: string, qty: number) => {
+    const cleanId = String(productId || '').trim();
+    if (!cleanId || cleanId.startsWith('other_') || cleanId.startsWith('stationery_')) return;
+    if (!Number.isFinite(qty) || qty <= 0) return;
+    demand.set(cleanId, (demand.get(cleanId) || 0) + qty);
+  };
+
+  const items = Array.isArray(saleData.items) ? saleData.items : [];
+  for (const item of items) {
+    const itemQty = Number(item?.quantity) || 0;
+    if (itemQty <= 0) continue;
+    const isMaterialService = Array.isArray(item?.materialsConsumed) && item.materialsConsumed.length > 0;
+    if (!item?.isService && !item?.isOther && !item?.isStationeryService && !isMaterialService) {
+      const pid = String(item?.productId || item?.id || '').trim();
+      addDemand(pid, itemQty);
+    } else if (isMaterialService) {
+      for (const mat of item.materialsConsumed) {
+        const matId = String(mat?.inventoryItemId || mat?.productId || '').trim();
+        const perUnit = Number(mat?.quantityPerUnit ?? mat?.quantityUsed ?? 1) || 1;
+        addDemand(matId, perUnit * itemQty);
+      }
+    }
+  }
+
+  if (saleData.isStationeryService && Array.isArray(saleData.materialsConsumed)) {
+    for (const mat of saleData.materialsConsumed) {
+      const matId = String(mat?.productId || mat?.inventoryItemId || '').trim();
+      const qtyUsed = Number(mat?.quantityUsed || 0);
+      addDemand(matId, qtyUsed);
+    }
+  }
+
+  return demand;
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -246,7 +290,7 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
   suspended: number;
   remindersSent: number;
 }> {
-  const tenants = await fsListCollection<TenantRecord>(env, 'tenants', 500);
+  const tenants = await fsListAllDocs<TenantRecord>(env, 'tenants');
   const nowMs = Date.now();
   const trialGraceDays = Number(env.TRIAL_GRACE_DAYS || 3);
   const paidGraceDays = Number(env.PAID_GRACE_DAYS || 5);
@@ -376,6 +420,29 @@ export default {
           return new Response('Unavailable', { status: 403 });
         }
 
+        if (
+          assetId.startsWith('emp_') ||
+          assetId.startsWith('profile_') ||
+          assetId.startsWith('employees_') ||
+          assetId.startsWith('profiles_')
+        ) {
+          return new Response('Forbidden', { status: 403 });
+        }
+
+        const expectedRef = `media://${assetId}`;
+        const [settingsDoc, rawProducts] = await Promise.all([
+          fsGetDoc<Record<string, any>>(env, `tenants/${tenant.id}/settings/global`),
+          fsListAllDocs<Record<string, any>>(env, `tenants/${tenant.id}/products`),
+        ]);
+        const isPublicAsset =
+          settingsDoc?.companyLogo === expectedRef ||
+          rawProducts.some(
+            (p) => !p.isEquipment && Array.isArray(p.images) && p.images.includes(expectedRef),
+          );
+        if (!isPublicAsset) {
+          return new Response('Forbidden', { status: 403 });
+        }
+
         const mediaDoc = await fsGetDoc<{ dataUrl?: string }>(env, `tenants/${tenant.id}/media/${assetId}`);
         const match = String(mediaDoc?.dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
         if (!match) return new Response('Not found', { status: 404 });
@@ -484,17 +551,124 @@ export default {
         }
 
         const payload = await readJsonBody<any>(request);
-        const orderId = String(payload.orderId || `ORD-${Math.floor(100000 + Math.random() * 900000)}`);
+        const customerName = String(payload.customerName || '').trim().slice(0, 120);
+        const customerPhone = String(payload.customerPhone || '').trim().slice(0, 40);
+        const deliveryMethod = payload.deliveryMethod === 'DELIVERY' ? 'DELIVERY' : 'PICKUP';
+        const deliveryAddress = deliveryMethod === 'DELIVERY'
+          ? String(payload.deliveryAddress || '').trim().slice(0, 240)
+          : 'Store Pickup';
+        const notes = String(payload.notes || '').trim().slice(0, 500);
+        const rawItems = Array.isArray(payload.items) ? payload.items : [];
+
+        if (!customerName || !customerPhone) {
+          return jsonResponse(request, env, { error: 'Customer name and phone number are required.' }, 400);
+        }
+        if (deliveryMethod === 'DELIVERY' && !deliveryAddress) {
+          return jsonResponse(request, env, { error: 'Delivery address is required for delivery orders.' }, 400);
+        }
+        if (rawItems.length === 0 || rawItems.length > 100) {
+          return jsonResponse(request, env, { error: 'Order must contain between 1 and 100 line items.' }, 400);
+        }
+
+        const [settingsDoc, rawProducts, rawServices] = await Promise.all([
+          fsGetDoc<Record<string, any>>(env, `tenants/${tenant.id}/settings/global`),
+          fsListAllDocs<Record<string, any>>(env, `tenants/${tenant.id}/products`),
+          fsListAllDocs<Record<string, any>>(env, `tenants/${tenant.id}/stationeryServices`),
+        ]);
+
+        const productMap = new Map(rawProducts.map((p) => [p.id, p]));
+        const serviceMap = new Map(rawServices.map((s) => [s.id, s]));
+
+        const verifiedItems: Array<{
+          id: string;
+          name: string;
+          category: string;
+          sellingPrice: number;
+          quantity: number;
+          unit: string;
+          lineTotal: number;
+        }> = [];
+        let subtotal = 0;
+
+        for (const item of rawItems) {
+          const itemId = String(item?.id || '').trim();
+          const qty = Math.floor(Number(item?.quantity) || 0);
+          if (!itemId || !Number.isFinite(qty) || qty < 1 || qty > 1000) {
+            return jsonResponse(request, env, { error: 'Invalid item or quantity in order.' }, 400);
+          }
+
+          if (itemId.startsWith('stationery_')) {
+            const svcId = itemId.slice('stationery_'.length);
+            const svc = serviceMap.get(svcId);
+            if (!svc) {
+              return jsonResponse(request, env, { error: `Stationery service "${itemId}" is no longer available.` }, 400);
+            }
+            const unitPrice = Number(svc.sellingPrice) || 0;
+            const lineTotal = unitPrice * qty;
+            subtotal += lineTotal;
+            verifiedItems.push({
+              id: itemId,
+              name: String(svc.serviceName || 'Stationery Service'),
+              category: 'Stationery Services',
+              sellingPrice: unitPrice,
+              quantity: qty,
+              unit: String(svc.unit || 'page'),
+              lineTotal,
+            });
+          } else {
+            const product = productMap.get(itemId);
+            if (!product || product.isEquipment) {
+              return jsonResponse(request, env, { error: `Product "${itemId}" is unavailable.` }, 400);
+            }
+            if (!product.isService) {
+              const available = Number(product.stock) || 0;
+              if (available < qty) {
+                return jsonResponse(request, env, {
+                  error: `Insufficient stock for "${product.name}". Available: ${available}, requested: ${qty}.`,
+                }, 409);
+              }
+            }
+            const unitPrice = Number(product.sellingPrice) || 0;
+            const lineTotal = unitPrice * qty;
+            subtotal += lineTotal;
+            verifiedItems.push({
+              id: product.id,
+              name: String(product.name || 'Unnamed Item'),
+              category: String(product.category || 'General'),
+              sellingPrice: unitPrice,
+              quantity: qty,
+              unit: String(product.unit || 'pcs'),
+              lineTotal,
+            });
+          }
+        }
+
+        const deliveryFee = deliveryMethod === 'DELIVERY' ? Number(settingsDoc?.storefrontDeliveryFee ?? 2500) : 0;
+        const total = subtotal + deliveryFee;
+        const currency = String(settingsDoc?.currency || 'MWK');
+        const safeClientRef = String(payload.orderId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+        const orderId = safeClientRef || `ORD-${Math.floor(100000 + Math.random() * 900000)}`;
         const docId = crypto.randomUUID();
         await fsSetDoc(env, `tenants/${tenant.id}/onlineOrders/${docId}`, {
-          ...payload,
           orderId,
+          customerName,
+          customerPhone,
+          deliveryMethod,
+          deliveryAddress,
+          notes,
+          items: verifiedItems,
+          subtotal,
+          deliveryFee,
+          total,
+          currency,
+          branchId: 'main',
           status: 'PENDING',
+          source: 'STOREFRONT_WHATSAPP',
           createdAt: Date.now(),
         }, false);
 
         // Notify tenant ADMIN/MANAGER users
-        const users = await fsListCollection<any>(env, `tenants/${tenant.id}/users`, 100);
+        const users = await fsListAllDocs<any>(env, `tenants/${tenant.id}/users`);
         const tokens: string[] = [];
         for (const u of users) {
           if ((u.role === 'ADMIN' || u.role === 'MANAGER') && u.isActive !== false && u.isSuspended !== true) {
@@ -503,7 +677,7 @@ export default {
         }
         await sendFcmMessages(env, tokens, {
           title: 'New Online Order',
-          body: `Order #${orderId} - ${payload.currency || 'MWK'} ${Number(payload.total || 0).toLocaleString()}`,
+          body: `Order #${orderId} - ${currency} ${total.toLocaleString()}`,
           url: '/online-orders',
           data: { type: 'ONLINE_ORDER', orderNumber: orderId },
         });
@@ -791,27 +965,33 @@ export default {
         }
 
         const uid = await adminCreateAuthUser(env, { email, password, displayName: name });
-        await adminSetCustomClaims(env, uid, {
-          tenantId: caller.tenantId,
-          role,
-          isSuperAdmin: false,
-        });
+        try {
+          await adminSetCustomClaims(env, uid, {
+            tenantId: caller.tenantId,
+            role,
+            isSuperAdmin: false,
+          });
 
-        await fsSetDoc(env, `tenants/${caller.tenantId}/users/${uid}`, {
-          name,
-          email,
-          role,
-          branchId,
-          isActive: true,
-          isSuspended: false,
-          requiresPasswordChange: true,
-          createdAt: Date.now(),
-        }, false);
+          await fsSetDoc(env, `tenants/${caller.tenantId}/users/${uid}`, {
+            name,
+            email,
+            role,
+            branchId,
+            isActive: true,
+            isSuspended: false,
+            requiresPasswordChange: true,
+            createdAt: Date.now(),
+          }, false);
 
-        await fsSetDoc(env, `tenants/${caller.tenantId}`, {
-          userCount: currentUsers.length + 1,
-          updatedAt: Date.now(),
-        });
+          await fsSetDoc(env, `tenants/${caller.tenantId}`, {
+            userCount: currentUsers.length + 1,
+            updatedAt: Date.now(),
+          });
+        } catch (setupErr) {
+          await adminDeleteAuthUser(env, uid).catch(() => {});
+          await fsDeleteDoc(env, `tenants/${caller.tenantId}/users/${uid}`).catch(() => {});
+          throw setupErr;
+        }
 
         return jsonResponse(request, env, { ok: true, uid }, 201);
       }
@@ -821,8 +1001,21 @@ export default {
         if (!caller.tenantId || caller.role !== 'ADMIN') {
           return jsonResponse(request, env, { error: 'Admin access required.' }, 403);
         }
-        const targetUid = decodeURIComponent(url.pathname.split('/')[4] || '');
+        const targetUid = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+        if (!targetUid) return jsonResponse(request, env, { error: 'User ID required.' }, 400);
+
+        const existingTarget = await fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${targetUid}`);
+        if (!existingTarget) {
+          return jsonResponse(request, env, { error: 'User not found in your business.' }, 404);
+        }
+
         const input = await readJsonBody<any>(request);
+        if (
+          targetUid === caller.uid &&
+          (input.isSuspended === true || input.isActive === false || (input.role && input.role !== 'ADMIN'))
+        ) {
+          return jsonResponse(request, env, { error: 'You cannot suspend, deactivate, or demote your own admin account.' }, 400);
+        }
 
         const updates: Record<string, unknown> = {};
         if (typeof input.name === 'string') updates.name = input.name.trim();
@@ -851,7 +1044,7 @@ export default {
         if (!caller.tenantId || caller.role !== 'ADMIN') {
           return jsonResponse(request, env, { error: 'Admin access required.' }, 403);
         }
-        const targetUid = decodeURIComponent(url.pathname.split('/')[4] || '');
+        const targetUid = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
         const existingUser = await fsGetDoc(env, `tenants/${caller.tenantId}/users/${targetUid}`);
         if (!existingUser) return jsonResponse(request, env, { error: 'User not found in your business.' }, 404);
         const input = await readJsonBody<{ newPassword: string }>(request);
@@ -868,14 +1061,309 @@ export default {
         if (!caller.tenantId || caller.role !== 'ADMIN') {
           return jsonResponse(request, env, { error: 'Admin access required.' }, 403);
         }
-        const targetUid = decodeURIComponent(url.pathname.split('/')[4] || '');
+        const targetUid = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+        if (!targetUid) return jsonResponse(request, env, { error: 'User ID required.' }, 400);
         if (targetUid === caller.uid) return jsonResponse(request, env, { error: 'Cannot delete yourself.' }, 400);
+
+        const existingTarget = await fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${targetUid}`);
+        if (!existingTarget) {
+          return jsonResponse(request, env, { error: 'User not found in your business.' }, 404);
+        }
+
         await fsDeleteDoc(env, `tenants/${caller.tenantId}/users/${targetUid}`);
         await adminDeleteAuthUser(env, targetUid).catch(() => {});
+        const remainingUsers = await fsListAllDocs<any>(env, `tenants/${caller.tenantId}/users`);
+        await fsSetDoc(env, `tenants/${caller.tenantId}`, {
+          userCount: remainingUsers.length,
+          updatedAt: Date.now(),
+        });
         return jsonResponse(request, env, { ok: true });
       }
 
-      // ── 7. Tenant-Scoped Push Notifications ─────────────────────────────────
+      // ── 6b. Transactional POS Sale & Atomic Stock Boundary ─────────────────
+      if (url.pathname === '/v1/tenant/sales' && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId) {
+          return jsonResponse(request, env, { error: 'Tenant authentication required.' }, 403);
+        }
+
+        const [tenant, callerUser] = await Promise.all([
+          fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`),
+          fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${caller.uid}`),
+        ]);
+        if (!tenant || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
+          return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
+        }
+        if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false) {
+          return jsonResponse(request, env, { error: 'Staff account is inactive or suspended.' }, 403);
+        }
+
+        const body = await readJsonBody<{ saleId?: string; sale?: Record<string, any> }>(request);
+        const saleId = String(body.saleId || body.sale?.id || '').trim();
+        const saleInput = body.sale;
+        if (!/^[a-zA-Z0-9_-]{6,64}$/.test(saleId) || !saleInput || typeof saleInput !== 'object') {
+          return jsonResponse(request, env, { error: 'Valid saleId and sale payload are required.' }, 400);
+        }
+        if (!Array.isArray(saleInput.items) || saleInput.items.length === 0) {
+          return jsonResponse(request, env, { error: 'Sale must include at least one line item.' }, 400);
+        }
+        const saleTotal = Number(saleInput.total);
+        if (!Number.isFinite(saleTotal) || saleTotal < 0) {
+          return jsonResponse(request, env, { error: 'Sale total must be a valid non-negative number.' }, 400);
+        }
+
+        const callerRole = String(callerUser.role || caller.role || 'CASHIER');
+        const callerBranch = String(callerUser.branchId || 'main');
+        const requestedBranch = String(saleInput.branchId || callerBranch || 'main');
+        if (callerRole !== 'ADMIN' && requestedBranch !== callerBranch) {
+          return jsonResponse(request, env, { error: 'Branch mismatch for your staff account.' }, 403);
+        }
+
+        const demandMap = computePhysicalDemand(saleInput);
+        const { syncStatus: _ignoredSync, backupAt: _ignoredBackup, ...cleanSaleInput } = saleInput;
+        const nowMs = Date.now();
+        const canonicalSale: Record<string, unknown> = {
+          ...cleanSaleInput,
+          id: saleId,
+          branchId: requestedBranch,
+          status: 'completed',
+          createdAt: typeof cleanSaleInput.createdAt === 'number' ? cleanSaleInput.createdAt : nowMs,
+          recordedByUid: caller.uid,
+          updatedAt: nowMs,
+        };
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const tx = await fsBeginTransaction(env);
+          try {
+            const existingSale = await fsGetDocTx<any>(env, `tenants/${caller.tenantId}/sales/${saleId}`, tx);
+            if (existingSale) {
+              await fsRollbackTx(env, tx);
+              return jsonResponse(request, env, { ok: true, id: saleId, alreadyExists: true }, 200);
+            }
+
+            const shortages: Array<{ productId: string; name: string; available: number; requested: number }> = [];
+            const txWrites: Array<{
+              docPath: string;
+              data: Record<string, unknown>;
+              createOnly?: boolean;
+              updateTime?: string;
+              updateMaskFields?: string[];
+            }> = [
+              {
+                docPath: `tenants/${caller.tenantId}/sales/${saleId}`,
+                data: canonicalSale,
+                createOnly: true,
+              },
+            ];
+
+            for (const [productId, requestedQty] of demandMap.entries()) {
+              const prod = await fsGetDocTx<any>(env, `tenants/${caller.tenantId}/products/${productId}`, tx);
+              if (!prod) {
+                await fsRollbackTx(env, tx);
+                return jsonResponse(request, env, {
+                  error: 'PRODUCT_NOT_FOUND',
+                  message: `Product "${productId}" no longer exists in inventory.`,
+                }, 400);
+              }
+              if (prod.isService) continue;
+
+              const currentStock = Number(prod.stock) || 0;
+              if (currentStock < requestedQty) {
+                shortages.push({
+                  productId,
+                  name: String(prod.name || productId),
+                  available: Math.max(0, currentStock),
+                  requested: requestedQty,
+                });
+                continue;
+              }
+
+              const nextStock = Number((currentStock - requestedQty).toFixed(4));
+              txWrites.push({
+                docPath: `tenants/${caller.tenantId}/products/${productId}`,
+                data: { stock: nextStock, updatedAt: nowMs },
+                updateTime: prod._updateTime,
+                updateMaskFields: ['stock', 'updatedAt'],
+              });
+              txWrites.push({
+                docPath: `tenants/${caller.tenantId}/inventoryMovements/${saleId}_${productId}`,
+                data: {
+                  type: 'SALE_DEDUCTION',
+                  saleId,
+                  invoiceNumber: String(canonicalSale.invoiceNumber || saleId),
+                  productId,
+                  productName: String(prod.name || ''),
+                  delta: -requestedQty,
+                  stockBefore: currentStock,
+                  stockAfter: nextStock,
+                  branchId: requestedBranch,
+                  actorUid: caller.uid,
+                  actorName: String(canonicalSale.cashier || callerUser.name || caller.email || 'Staff'),
+                  createdAt: nowMs,
+                },
+                createOnly: true,
+              });
+            }
+
+            if (shortages.length > 0) {
+              await fsRollbackTx(env, tx);
+              const first = shortages[0];
+              return jsonResponse(request, env, {
+                error: 'INSUFFICIENT_STOCK',
+                message: `Insufficient stock for "${first.name}". Available: ${first.available}, requested: ${first.requested}.`,
+                shortages,
+              }, 409);
+            }
+
+            await fsCommitTx(env, tx, txWrites);
+            return jsonResponse(request, env, { ok: true, id: saleId }, 201);
+          } catch (err) {
+            await fsRollbackTx(env, tx);
+            if (err instanceof FsTxConflictError && attempt < 2) {
+              continue;
+            }
+            if (err instanceof FsTxConflictError) {
+              return jsonResponse(request, env, {
+                error: 'TRANSACTION_CONFLICT',
+                message: 'Concurrent inventory update detected. Please try completing the sale again.',
+              }, 409);
+            }
+            throw err;
+          }
+        }
+      }
+
+      if (url.pathname.match(/^\/v1\/tenant\/sales\/[^/]+\/status$/) && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId) {
+          return jsonResponse(request, env, { error: 'Tenant authentication required.' }, 403);
+        }
+        const saleId = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+        if (!/^[a-zA-Z0-9_-]{6,64}$/.test(saleId)) {
+          return jsonResponse(request, env, { error: 'Valid saleId is required.' }, 400);
+        }
+
+        const [tenant, callerUser] = await Promise.all([
+          fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`),
+          fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${caller.uid}`),
+        ]);
+        if (!tenant || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
+          return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
+        }
+        const liveRole = String(callerUser?.role || '');
+        if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false || (liveRole !== 'ADMIN' && liveRole !== 'MANAGER')) {
+          return jsonResponse(request, env, { error: 'Admin or Manager permission is required to change sale status.' }, 403);
+        }
+
+        const input = await readJsonBody<{ status?: string }>(request);
+        const nextStatus = String(input.status || '').toLowerCase();
+        if (!['completed', 'voided', 'refunded'].includes(nextStatus)) {
+          return jsonResponse(request, env, { error: 'Invalid status. Must be completed, voided, or refunded.' }, 400);
+        }
+
+        const nowMs = Date.now();
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const tx = await fsBeginTransaction(env);
+          try {
+            const saleDoc = await fsGetDocTx<any>(env, `tenants/${caller.tenantId}/sales/${saleId}`, tx);
+            if (!saleDoc) {
+              await fsRollbackTx(env, tx);
+              return jsonResponse(request, env, { error: 'Sale record not found.' }, 404);
+            }
+            const callerBranch = String(callerUser.branchId || 'main');
+            const saleBranch = String(saleDoc.branchId || 'main');
+            if (liveRole !== 'ADMIN' && saleBranch !== callerBranch) {
+              await fsRollbackTx(env, tx);
+              return jsonResponse(request, env, { error: 'Cannot modify a sale from another branch.' }, 403);
+            }
+
+            const prevStatus = String(saleDoc.status || 'completed').toLowerCase();
+            if (prevStatus === nextStatus) {
+              await fsRollbackTx(env, tx);
+              return jsonResponse(request, env, { ok: true, id: saleId, status: nextStatus, idempotent: true });
+            }
+
+            let multiplier = 0;
+            if (prevStatus === 'completed' && (nextStatus === 'voided' || nextStatus === 'refunded')) {
+              multiplier = 1;
+            } else if ((prevStatus === 'voided' || prevStatus === 'refunded') && nextStatus === 'completed') {
+              multiplier = -1;
+            }
+
+            const txWrites: Array<{
+              docPath: string;
+              data: Record<string, unknown>;
+              createOnly?: boolean;
+              updateTime?: string;
+              updateMaskFields?: string[];
+            }> = [
+              {
+                docPath: `tenants/${caller.tenantId}/sales/${saleId}`,
+                data: { status: nextStatus, updatedAt: nowMs },
+                updateTime: saleDoc._updateTime,
+                updateMaskFields: ['status', 'updatedAt'],
+              },
+            ];
+
+            if (multiplier !== 0) {
+              const demandMap = computePhysicalDemand(saleDoc);
+              for (const [productId, qty] of demandMap.entries()) {
+                const prod = await fsGetDocTx<any>(env, `tenants/${caller.tenantId}/products/${productId}`, tx);
+                if (!prod || prod.isService) continue;
+                const currentStock = Number(prod.stock) || 0;
+                const delta = multiplier * qty;
+                const nextStock = Number((currentStock + delta).toFixed(4));
+                if (nextStock < 0) {
+                  await fsRollbackTx(env, tx);
+                  return jsonResponse(request, env, {
+                    error: 'INSUFFICIENT_STOCK',
+                    message: `Cannot restore sale: insufficient stock for "${prod.name || productId}" (available: ${Math.max(0, currentStock)}, needed: ${qty}).`,
+                  }, 409);
+                }
+                txWrites.push({
+                  docPath: `tenants/${caller.tenantId}/products/${productId}`,
+                  data: { stock: nextStock, updatedAt: nowMs },
+                  updateTime: prod._updateTime,
+                  updateMaskFields: ['stock', 'updatedAt'],
+                });
+                txWrites.push({
+                  docPath: `tenants/${caller.tenantId}/inventoryMovements/${saleId}_${nowMs}_${productId}`,
+                  data: {
+                    type: multiplier > 0 ? 'SALE_REVERSAL' : 'SALE_RESTORE',
+                    saleId,
+                    invoiceNumber: String(saleDoc.invoiceNumber || saleId),
+                    productId,
+                    productName: String(prod.name || ''),
+                    delta,
+                    stockBefore: currentStock,
+                    stockAfter: nextStock,
+                    branchId: saleBranch,
+                    actorUid: caller.uid,
+                    actorName: String(callerUser.name || caller.email || 'Admin'),
+                    createdAt: nowMs,
+                  },
+                  createOnly: true,
+                });
+              }
+            }
+
+            await fsCommitTx(env, tx, txWrites);
+            return jsonResponse(request, env, { ok: true, id: saleId, status: nextStatus });
+          } catch (err) {
+            await fsRollbackTx(env, tx);
+            if (err instanceof FsTxConflictError && attempt < 2) {
+              continue;
+            }
+            if (err instanceof FsTxConflictError) {
+              return jsonResponse(request, env, {
+                error: 'TRANSACTION_CONFLICT',
+                message: 'Concurrent sale update detected. Please retry.',
+              }, 409);
+            }
+            throw err;
+          }
+        }
+      }
       if (url.pathname === '/v1/notify' && request.method === 'POST') {
         const caller = await verifyFirebaseIdToken(request, env);
         if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant context missing.' }, 403);
@@ -952,7 +1440,7 @@ export default {
           return jsonResponse(request, env, { error: 'Valid Airtel Money, Mpamba, NBS, or NBM transaction reference is required.' }, 400);
         }
 
-        const recentPayments = await fsListCollection<any>(env, 'payments', 300);
+        const recentPayments = await fsListAllDocs<any>(env, 'payments');
         const duplicateRef = recentPayments.find(
           (p) =>
             p.channel === channel &&
@@ -1004,10 +1492,12 @@ export default {
       if (url.pathname === '/v1/billing/history' && request.method === 'GET') {
         const caller = await verifyFirebaseIdToken(request, env);
         if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant required.' }, 403);
-        const all = await fsListCollection<any>(env, 'payments', 300);
-        const mine = all
-          .filter((p) => p.tenantId === caller.tenantId)
-          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        const mine = (await fsQueryEquals<any>(
+          env,
+          'payments',
+          [{ field: 'tenantId', value: caller.tenantId }],
+          500,
+        )).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         return jsonResponse(request, env, { payments: mine });
       }
 
@@ -1039,7 +1529,15 @@ export default {
 
       if (url.pathname.startsWith('/v1/media/') && request.method === 'GET') {
         if (!env.MEDIA_BUCKET) return new Response('Not configured', { status: 404 });
-        const key = url.pathname.replace('/v1/media/', '');
+        const key = decodeURIComponent(url.pathname.replace('/v1/media/', '')).replace(/^\/+/, '');
+        const [keyTenantId = '', keyFolder = ''] = key.split('/');
+        const publicFolders = new Set(['logos', 'maps', 'products']);
+        if (!publicFolders.has(keyFolder)) {
+          const caller = await verifyFirebaseIdToken(request, env);
+          if (!caller.isSuperAdmin && caller.tenantId !== keyTenantId) {
+            return new Response('Forbidden', { status: 403 });
+          }
+        }
         const obj = await env.MEDIA_BUCKET.get(key);
         if (!obj) return new Response('Not found', { status: 404 });
         const headers = new Headers();
@@ -1069,6 +1567,40 @@ export default {
         return jsonResponse(request, env, { ok: true, ticketId }, 201);
       }
 
+      // ── 10b. Privacy-Safe Client Error Telemetry ────────────────────────────
+      if (url.pathname === '/v1/telemetry/client-error' && request.method === 'POST') {
+        if (!checkRateLimit(`ip:telemetry:${clientIp}`, 15, 60)) {
+          return jsonResponse(request, env, { ok: true });
+        }
+        const input = await readJsonBody<any>(request).catch(() => ({} as any));
+        const allowedCategories = new Set([
+          'RENDER_CRASH',
+          'RUNTIME_ERROR',
+          'SYNC_FAILURE',
+          'AUTH_ERROR',
+          'UPDATE_FAILURE',
+        ]);
+        const category = allowedCategories.has(String(input.category)) ? String(input.category) : 'RUNTIME_ERROR';
+        const message = String(input.message || 'Unknown error')
+          .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+          .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[EMAIL]')
+          .replace(/\b\d{8,15}\b/g, '[NUM]')
+          .slice(0, 240);
+        const route = String(input.route || '/').replace(/[^a-zA-Z0-9/_-]/g, '').slice(0, 80);
+        const appVersion = String(input.appVersion || '').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24);
+        const tenantId = String(input.tenantId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+
+        await fsSetDoc(env, `clientErrorLogs/${crypto.randomUUID()}`, {
+          category,
+          message,
+          route,
+          appVersion,
+          tenantId,
+          createdAt: Date.now(),
+        }, false);
+        return jsonResponse(request, env, { ok: true }, 201);
+      }
+
       // ── 11. Indelible Technologies Super Admin Console APIs (/v1/admin/*) ───
       if (url.pathname.startsWith('/v1/admin/')) {
         const caller = await verifyFirebaseIdToken(request, env);
@@ -1078,10 +1610,10 @@ export default {
 
         if (url.pathname === '/v1/admin/overview' && request.method === 'GET') {
           const [tenants, payments, provLogs, tickets, packages, accountsDoc, brandingDoc, profileDoc] = await Promise.all([
-            fsListCollection<TenantRecord>(env, 'tenants', 500),
-            fsListCollection<any>(env, 'payments', 500),
-            fsListCollection<any>(env, 'provisioningLogs', 100),
-            fsListCollection<any>(env, 'supportTickets', 200),
+            fsListAllDocs<TenantRecord>(env, 'tenants'),
+            fsListAllDocs<any>(env, 'payments'),
+            fsListAllDocs<any>(env, 'provisioningLogs', 500),
+            fsListAllDocs<any>(env, 'supportTickets', 500),
             getAllPackages(env),
             fsGetDoc<Record<string, any>>(env, 'platformConfig/billingAccounts').catch(() => null),
             fsGetDoc<{ logoUrl?: string; updatedAt?: number }>(env, 'platformConfig/branding').catch(() => null),
@@ -1117,7 +1649,13 @@ export default {
               openSupportTickets: tickets.filter((t) => t.status !== 'RESOLVED').length,
             },
             tenants: tenants.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)),
-            payments: payments.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 100),
+            payments: payments
+              .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+              .slice(0, 100)
+              .map(({ proofImage, ...rest }) => ({
+                ...rest,
+                hasProofImage: Boolean(proofImage),
+              })),
             provisioningLogs: provLogs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 50),
             supportTickets: tickets.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 100),
             packages,
@@ -1142,6 +1680,17 @@ export default {
               nbmAccountNumber: env.NBM_BANK_ACCOUNT || '',
               nbmAccountName: env.NBM_BANK_NAME || 'Indelible Technologies',
             },
+          });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/payments\/[^/]+\/proof$/) && request.method === 'GET') {
+          const txRef = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+          if (!txRef) return jsonResponse(request, env, { error: 'Payment reference required.' }, 400);
+          const payment = await fsGetDoc<{ proofImage?: string }>(env, `payments/${txRef}`);
+          if (!payment) return jsonResponse(request, env, { error: 'Payment not found.' }, 404);
+          return jsonResponse(request, env, {
+            txRef,
+            proofImage: String(payment.proofImage || ''),
           });
         }
 
@@ -1222,6 +1771,7 @@ export default {
             'onlineOrders',
             'storefrontAnalytics',
             'mraPayments',
+            'inventoryMovements',
           ];
 
           const tenantDocPaths: string[] = [...subcollectionPaths];

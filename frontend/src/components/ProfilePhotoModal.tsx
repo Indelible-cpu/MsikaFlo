@@ -53,7 +53,7 @@ export default function ProfilePhotoModal({ isOpen, onClose }: ProfilePhotoModal
       const isStandaloneSuperAdmin = IS_SAAS_ENABLED && user.isSuperAdmin && !user.tenantId;
       const mediaRef = isStandaloneSuperAdmin
         ? await compressDataUrl(imageDataUrl, 320, 0.72)
-        : await uploadTenantMedia(imageDataUrl, 'profiles', `profile_${user.id}`, 320);
+        : await uploadTenantMedia(imageDataUrl, 'profiles', `profile_${user.id}_${Date.now()}`, 320);
       await updateProfile(user.name, mediaRef);
       setPreviewUrl(mediaRef);
       toast.success('Profile photo captured & updated!', { description: 'Synced across all your devices.' });
@@ -86,7 +86,7 @@ export default function ProfilePhotoModal({ isOpen, onClose }: ProfilePhotoModal
       const isStandaloneSuperAdmin = IS_SAAS_ENABLED && user.isSuperAdmin && !user.tenantId;
       const mediaRef = isStandaloneSuperAdmin
         ? await compressDataUrl(rawDataUrl, 320, 0.72)
-        : await uploadTenantMedia(rawDataUrl, 'profiles', `profile_${user.id}`, 320);
+        : await uploadTenantMedia(rawDataUrl, 'profiles', `profile_${user.id}_${Date.now()}`, 320);
       await updateProfile(user.name, mediaRef);
       setPreviewUrl(mediaRef);
       toast.success('Profile picture updated!', { description: 'Your new photo is now active and synced.' });

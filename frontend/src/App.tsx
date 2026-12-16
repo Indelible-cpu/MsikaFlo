@@ -37,7 +37,11 @@ const SuperAdminDashboard = lazy(() => import('./pages/admin/SuperAdminDashboard
 
 const RootEntry = () => {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const authReady = useAuthStore((s) => s.authReady);
   if (IS_SAAS_ENABLED && !isAuthenticated) {
+    if (!authReady) {
+      return <PageLoader />;
+    }
     return <Landing />;
   }
   return <ProtectedRoute />;

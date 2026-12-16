@@ -40,16 +40,33 @@ service cloud.firestore {
     }
 
     function isTenantAdmin(tenantId) {
-      return isActiveTenantMember(tenantId) && (
-        request.auth.token.role == 'ADMIN' ||
-        tenantRole(tenantId) == 'ADMIN'
-      );
+      return isActiveTenantMember(tenantId) && tenantRole(tenantId) == 'ADMIN';
     }
 
     function isTenantManager(tenantId) {
-      return isActiveTenantMember(tenantId) && (
-        request.auth.token.role == 'MANAGER' ||
-        tenantRole(tenantId) == 'MANAGER'
+      return isActiveTenantMember(tenantId) && tenantRole(tenantId) == 'MANAGER';
+    }
+
+    function userBranchId(tenantId) {
+      return (
+        'branchId' in tenantUserDoc(tenantId) &&
+        tenantUserDoc(tenantId).branchId != null &&
+        tenantUserDoc(tenantId).branchId != ''
+      ) ? tenantUserDoc(tenantId).branchId : 'main';
+    }
+
+    function docBranchId(data) {
+      return (
+        'branchId' in data &&
+        data.branchId != null &&
+        data.branchId != ''
+      ) ? data.branchId : 'main';
+    }
+
+    function canAccessBranchData(tenantId, data) {
+      return isTenantAdmin(tenantId) || (
+        isActiveTenantMember(tenantId) &&
+        docBranchId(data) == userBranchId(tenantId)
       );
     }
 
@@ -101,13 +118,26 @@ service cloud.firestore {
       match /products/{productId} {
         // Public storefront reads via saas-worker /v1/storefront/:slug (never exposing costPrice)
         allow read: if isActiveTenantMember(tenantId);
-        allow create, delete: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+        allow create: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) &&
+          isTenantUsable(tenantId) &&
+          (!('stock' in request.resource.data) || (request.resource.data.stock is number && request.resource.data.stock >= 0));
+        allow delete: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
         allow update: if isTenantUsable(tenantId) && (
-          isTenantAdmin(tenantId) ||
-          isTenantManager(tenantId) ||
+          (
+            (isTenantAdmin(tenantId) || isTenantManager(tenantId)) &&
+            (
+              !('stock' in request.resource.data) ||
+              (request.resource.data.stock is number && (
+                request.resource.data.stock >= 0 ||
+                request.resource.data.stock >= resource.data.get('stock', 0)
+              ))
+            )
+          ) ||
           (
             isActiveTenantMember(tenantId) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock'])
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock']) &&
+            request.resource.data.stock is number &&
+            request.resource.data.stock >= 0
           )
         );
       }
@@ -119,14 +149,46 @@ service cloud.firestore {
       }
 
       match /sales/{saleId} {
-        // Offline POS sync of existing records allowed even during grace; strict tenant auth required
-        allow read, create, update: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        // Offline POS sync of existing records allowed even during grace; strict tenant & branch auth required
+        allow read: if canAccessBranchData(tenantId, resource.data);
+        allow create: if isActiveTenantMember(tenantId) &&
+          isTenantUsable(tenantId) &&
+          canAccessBranchData(tenantId, request.resource.data) &&
+          request.resource.data.total is number &&
+          request.resource.data.total >= 0;
+        allow update: if isTenantUsable(tenantId) && (
+          (
+            (isTenantAdmin(tenantId) || isTenantManager(tenantId)) &&
+            canAccessBranchData(tenantId, resource.data) &&
+            canAccessBranchData(tenantId, request.resource.data)
+          ) ||
+          (
+            isActiveTenantMember(tenantId) &&
+            canAccessBranchData(tenantId, resource.data) &&
+            (
+              (
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['creditPaid', 'repayments']) &&
+                request.resource.data.creditPaid is number &&
+                request.resource.data.creditPaid >= resource.data.get('creditPaid', 0)
+              ) ||
+              request.resource.data.diff(resource.data).affectedKeys().size() == 0
+            )
+          )
+        );
         allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
       }
 
       match /expenses/{expenseId} {
-        allow read, create: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
-        allow update, delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+        allow read: if canAccessBranchData(tenantId, resource.data);
+        allow create: if isActiveTenantMember(tenantId) &&
+          isTenantUsable(tenantId) &&
+          canAccessBranchData(tenantId, request.resource.data) &&
+          request.resource.data.amount is number &&
+          request.resource.data.amount >= 0;
+        allow update: if isTenantAdmin(tenantId) &&
+          isTenantUsable(tenantId) &&
+          canAccessBranchData(tenantId, resource.data);
+        allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
       }
 
       match /stationeryServices/{serviceId} {
@@ -135,8 +197,13 @@ service cloud.firestore {
       }
 
       match /employees/{employeeId} {
-        allow read: if isActiveTenantMember(tenantId);
-        allow write: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+        allow read: if canAccessBranchData(tenantId, resource.data);
+        allow create, update: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) &&
+          isTenantUsable(tenantId) &&
+          canAccessBranchData(tenantId, request.resource.data);
+        allow delete: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) &&
+          isTenantUsable(tenantId) &&
+          canAccessBranchData(tenantId, resource.data);
 
         match /{subcollection=**} {
           allow read: if isActiveTenantMember(tenantId);
@@ -151,7 +218,15 @@ service cloud.firestore {
 
       match /auditLogs/{logId} {
         allow read: if isTenantAdmin(tenantId);
-        allow create: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow create: if isActiveTenantMember(tenantId) &&
+          isTenantUsable(tenantId) &&
+          request.resource.data.keys().hasAll(['action', 'details', 'user', 'timestamp']) &&
+          request.resource.data.action is string &&
+          request.resource.data.details is string &&
+          request.resource.data.user is string &&
+          request.resource.data.timestamp is int &&
+          (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid);
+        allow update: if false;
         allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
       }
 
@@ -166,9 +241,14 @@ service cloud.firestore {
       }
 
       match /onlineOrders/{orderId} {
-        allow read, update: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow read: if canAccessBranchData(tenantId, resource.data);
+        allow create: if isActiveTenantMember(tenantId) &&
+          isTenantUsable(tenantId) &&
+          canAccessBranchData(tenantId, request.resource.data);
+        allow update: if isActiveTenantMember(tenantId) &&
+          isTenantUsable(tenantId) &&
+          canAccessBranchData(tenantId, resource.data);
         allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
-        allow create: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
       }
 
       match /storefrontAnalytics/{docId} {
@@ -179,6 +259,11 @@ service cloud.firestore {
       match /mraPayments/{paymentId} {
         allow read: if isTenantAdmin(tenantId);
         allow create, update, delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+      }
+
+      match /inventoryMovements/{movementId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow write: if false; // Written exclusively by transactional saas-worker Admin SDK
       }
     }
 

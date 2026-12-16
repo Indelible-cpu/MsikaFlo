@@ -1,30 +1,50 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Profile pictures: only the authenticated user can read/write their own
+    function belongsToTenant(tenantId) {
+      return request.auth != null && request.auth.token.tenantId == tenantId;
+    }
+
+    function isSuperAdmin() {
+      return request.auth != null && request.auth.token.isSuperAdmin == true;
+    }
+
+    // Tenant-scoped media uploads (strict tenant boundary + size/type validation)
+    match /tenants/{tenantId}/{folder}/{fileName} {
+      allow read: if belongsToTenant(tenantId) || isSuperAdmin();
+      allow write: if belongsToTenant(tenantId) &&
+        folder in ['logos', 'maps', 'products', 'profiles', 'employees'] &&
+        request.resource.size < 5 * 1024 * 1024 &&
+        (
+          request.resource.contentType.matches('image/.*') ||
+          (folder == 'employees' && request.resource.contentType == 'application/pdf')
+        );
+    }
+
+    // Personal profile pictures: only owner or Super Admin
     match /profile-pictures/{userId} {
-      allow read: if request.auth != null;
+      allow read: if request.auth != null && (request.auth.uid == userId || isSuperAdmin());
       allow write: if request.auth != null && request.auth.uid == userId
                    && request.resource.size < 5 * 1024 * 1024
                    && request.resource.contentType.matches('image/.*');
     }
-    // Company logos: any authenticated user can read, admins can write
+
+    // Legacy pre-SaaS flat paths: locked read-only to original tenant or Super Admin
     match /company-logos/{fileName} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+      allow read: if belongsToTenant('jef-investment') || isSuperAdmin();
+      allow write: if false;
     }
-    // Employee photos: authenticated users can read and write
     match /employee-photos/{fileName} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null
-                   && request.resource.size < 5 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+      allow read: if belongsToTenant('jef-investment') || isSuperAdmin();
+      allow write: if false;
     }
-    // Employee ID documents: authenticated users can read and write
     match /employee-ids/{fileName} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null
-                   && request.resource.size < 10 * 1024 * 1024;
+      allow read: if belongsToTenant('jef-investment') || isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
     }
   }
 }

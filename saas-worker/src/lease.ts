@@ -13,6 +13,14 @@ export interface OfflineLeasePayload {
 
 const OFFLINE_MAX_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
+function getLeaseSecretKey(env: Env): Uint8Array {
+  const secret = String(env.OFFLINE_LEASE_SECRET || '').trim();
+  if (secret.length < 16) {
+    throw new Error('Server configuration error: OFFLINE_LEASE_SECRET must be set (min 16 characters).');
+  }
+  return new TextEncoder().encode(secret);
+}
+
 export async function signOfflineLease(
   env: Env,
   input: {
@@ -38,7 +46,7 @@ export async function signOfflineLease(
     graceEndsAt: input.graceEndsAt,
   };
 
-  const secretKey = new TextEncoder().encode(env.OFFLINE_LEASE_SECRET || 'dev-lease-secret-change-me');
+  const secretKey = getLeaseSecretKey(env);
   const token = await new SignJWT(payload as unknown as Record<string, unknown>)
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
     .setIssuedAt()
@@ -49,7 +57,7 @@ export async function signOfflineLease(
 }
 
 export async function verifyOfflineLease(env: Env, token: string): Promise<OfflineLeasePayload> {
-  const secretKey = new TextEncoder().encode(env.OFFLINE_LEASE_SECRET || 'dev-lease-secret-change-me');
+  const secretKey = getLeaseSecretKey(env);
   const { payload } = await jwtVerify(token, secretKey);
   return payload as unknown as OfflineLeasePayload;
 }

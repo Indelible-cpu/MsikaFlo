@@ -101,11 +101,18 @@ export const useSettingsStore = create<CompanySettings>()(
       updateSettings: async (newSettings) => {
         set((state) => ({ ...state, ...newSettings }));
         try {
-          setDoc(tenantDoc('settings', 'global'), newSettings, { merge: true })
-            .catch((e) => console.warn('Offline write deferred or failed:', e));
+          await Promise.race([
+            setDoc(tenantDoc('settings', 'global'), newSettings, { merge: true }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('OFFLINE_QUEUED')), 6000),
+            ),
+          ]);
         } catch (err: any) {
+          if (err?.message === 'OFFLINE_QUEUED' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+            throw new Error('OFFLINE_QUEUED');
+          }
           console.error('Failed to sync settings to Firestore', err);
-          throw new Error('OFFLINE_QUEUED');
+          throw err;
         }
       },
       loadSettings: async () => {

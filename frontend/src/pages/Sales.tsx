@@ -403,8 +403,12 @@ export default function Sales() {
     if (statusFilter !== 'ALL') result = result.filter(s => (s.status || 'completed').toLowerCase() === statusFilter.toLowerCase());
 
     result.sort((a, b) => {
-      const da = new Date(`${a.date}T${a.time}`).getTime();
-      const db = new Date(`${b.date}T${b.time}`).getTime();
+      const da = (typeof a.createdAt === 'number' && a.createdAt > 0)
+        ? a.createdAt
+        : (new Date(`${a.date}T${a.time || '00:00'}`).getTime() || 0);
+      const db = (typeof b.createdAt === 'number' && b.createdAt > 0)
+        ? b.createdAt
+        : (new Date(`${b.date}T${b.time || '00:00'}`).getTime() || 0);
       return sortOrder === 'newest' ? db - da : da - db;
     });
 
@@ -416,7 +420,7 @@ export default function Sales() {
 
   const totalRevenue = filtered.reduce((s, r) => {
     if ((r.status || 'completed').toLowerCase() !== 'completed') return s;
-    if (r.paymentMethod === 'CREDIT') return s + (r.amountPaid || 0);
+    if (r.paymentMethod === 'CREDIT' || r.isCredit) return s + (r.amountPaid || 0);
     return s + r.total;
   }, 0);
   const totalVoided = filtered.filter(s => (s.status || 'completed').toLowerCase() === 'voided').length;
@@ -428,6 +432,7 @@ export default function Sales() {
   };
 
   const handleExportCSV = () => {
+    const csvCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
     const rows = [
       ['Invoice No.', 'Date', 'Time', 'Cashier', 'Payment Method', 'Items', 'Total', 'Status'],
       ...filtered.map(s => [
@@ -436,12 +441,14 @@ export default function Sales() {
         s.items.length, s.total, s.status
       ])
     ];
-    const csv = rows.map(r => r.join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv' });
+    const csv = rows.map(r => r.map(csvCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `sales-export-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast.success('Sales exported to CSV.');
   };
 

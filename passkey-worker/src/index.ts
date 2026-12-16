@@ -13,6 +13,7 @@ interface Env {
   EXPECTED_ORIGIN: string;
   FIREBASE_PROJECT_ID: string;
   FIREBASE_SERVICE_ACCOUNT_JSON: string;
+  SUPER_ADMIN_EMAILS?: string;
 }
 type Json = Record<string, unknown>;
 
@@ -189,7 +190,10 @@ async function serviceAccount(env: Env) {
   if (account.project_id !== env.FIREBASE_PROJECT_ID) throw new Error('Firebase service account project mismatch.');
   const key = await importPKCS8(account.private_key, 'RS256');
   const assertion = await new SignJWT({
-    scope: 'https://www.googleapis.com/auth/datastore',
+    scope: [
+      'https://www.googleapis.com/auth/datastore',
+      'https://www.googleapis.com/auth/identitytoolkit',
+    ].join(' '),
   })
     .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
     .setIssuer(account.client_email)
@@ -225,6 +229,47 @@ async function readFirebaseUser(env: Env, uid: string, tenantId: string | null =
   const fields = document.fields || {};
   const decode = (field: any): unknown => field?.booleanValue ?? field?.stringValue ?? field?.integerValue;
   return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decode(value)]));
+}
+
+async function verifySuperAdminAuthRecord(env: Env, uid: string, rowEmail?: string): Promise<void> {
+  const { accessToken } = await serviceAccount(env);
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:lookup`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ localId: [uid] }),
+  });
+  if (!res.ok) throw new Error('Unable to verify Super Admin account status.');
+  const data = (await res.json()) as {
+    users?: Array<{ email?: string; disabled?: boolean; customAttributes?: string }>;
+  };
+  const authUser = data.users?.[0];
+  if (!authUser || authUser.disabled === true) {
+    throw new Error('This Super Admin account is inactive or disabled.');
+  }
+  const email = String(authUser.email || '').trim().toLowerCase();
+  if (rowEmail && email !== rowEmail.trim().toLowerCase()) {
+    throw new Error('Passkey email binding mismatch.');
+  }
+  const allowlisted = (env.SUPER_ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (allowlisted.length > 0 && !allowlisted.includes(email)) {
+    throw new Error('Super Admin access is not authorized for this account.');
+  }
+  let claims: Record<string, unknown> = {};
+  try {
+    claims = JSON.parse(authUser.customAttributes || '{}');
+  } catch {
+    claims = {};
+  }
+  if (claims.isSuperAdmin !== true) {
+    throw new Error('Super Admin privilege has been revoked.');
+  }
 }
 
 async function isTenantActiveForAuth(env: Env, tenantId: string | null): Promise<boolean> {
@@ -454,6 +499,7 @@ export default {
         }
         let customClaims: Record<string, unknown>;
         if (rowTenantId === '__superadmin__') {
+          await verifySuperAdminAuthRecord(env, row.user_id, row.user_email);
           customClaims = { role: 'ADMIN', isSuperAdmin: true };
         } else {
           const user = await readFirebaseUser(env, row.user_id, rowTenantId);
@@ -472,18 +518,26 @@ export default {
 
       if (url.pathname === '/v1/credentials' && request.method === 'GET') {
         const identity = await verifyFirebaseIdToken(request, env);
+        const scopeTenantId = identity.tenantId || (identity.isSuperAdmin ? '__superadmin__' : '');
+        if (!scopeTenantId) {
+          return response(request, env, { error: 'Workspace context missing.' }, 403);
+        }
         const rows = await env.PASSKEYS_DB.prepare(
-          'SELECT credential_id, device_name, device_type, backed_up, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY created_at DESC',
-        ).bind(identity.uid).all();
+          'SELECT credential_id, device_name, device_type, backed_up, created_at, last_used_at FROM passkeys WHERE user_id = ? AND tenant_id = ? ORDER BY created_at DESC',
+        ).bind(identity.uid, scopeTenantId).all();
         return response(request, env, { credentials: rows.results });
       }
 
       if (url.pathname.startsWith('/v1/credentials/') && request.method === 'DELETE') {
         const identity = await verifyFirebaseIdToken(request, env);
+        const scopeTenantId = identity.tenantId || (identity.isSuperAdmin ? '__superadmin__' : '');
+        if (!scopeTenantId) {
+          return response(request, env, { error: 'Workspace context missing.' }, 403);
+        }
         const credentialId = decodeURIComponent(url.pathname.split('/').pop() || '');
         const result = await env.PASSKEYS_DB.prepare(
-          'DELETE FROM passkeys WHERE credential_id = ? AND user_id = ?',
-        ).bind(credentialId, identity.uid).run();
+          'DELETE FROM passkeys WHERE credential_id = ? AND user_id = ? AND tenant_id = ?',
+        ).bind(credentialId, identity.uid, scopeTenantId).run();
         if (!result.meta.changes) return response(request, env, { error: 'Passkey not found.' }, 404);
         return response(request, env, { removed: true });
       }

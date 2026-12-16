@@ -274,6 +274,8 @@ interface AuthState {
   user: User | null;
   token: string | null;
   isAuthenticated: boolean;
+  authReady: boolean;
+  needsOnlineReauth: boolean;
   users: UserAccount[];
   isLoading: boolean;
   login: (email: string, password: string) => Promise<LoginResult>;
@@ -313,6 +315,8 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       token: null,
       isAuthenticated: false,
+      authReady: false,
+      needsOnlineReauth: false,
       users: [],
       passwordRequests: [],
       isLoading: false,
@@ -368,7 +372,14 @@ export const useAuthStore = create<AuthState>()(
             if (IS_SAAS_ENABLED && cached.tenantCtx) {
               setTenantContext(cached.tenantCtx);
             }
-            set({ token: 'offline-cached-token', user: cached.user, isAuthenticated: true, isLoading: false });
+            const onlineNow = typeof navigator !== 'undefined' && navigator.onLine;
+            set({
+              token: 'offline-cached-token',
+              user: cached.user,
+              isAuthenticated: true,
+              isLoading: false,
+              needsOnlineReauth: IS_SAAS_ENABLED && onlineNow,
+            });
             return { success: true };
           }
           if (isAdminLocal) {
@@ -420,7 +431,7 @@ export const useAuthStore = create<AuthState>()(
               branchId: 'main',
               branchName: 'Platform HQ',
             };
-            set({ token, user: adminUser, isAuthenticated: true, isLoading: false });
+            set({ token, user: adminUser, isAuthenticated: true, isLoading: false, authReady: true, needsOnlineReauth: false });
             return { success: true };
           }
 
@@ -608,7 +619,7 @@ export const useAuthStore = create<AuthState>()(
             warnings: Array.isArray(userData.warnings) ? userData.warnings : [],
           };
           updateDoc(userDocRef, { lastActiveAt: Date.now(), email }).catch(() => {});
-          set({ token, user: userObj, isAuthenticated: true, isLoading: false });
+          set({ token, user: userObj, isAuthenticated: true, isLoading: false, authReady: true, needsOnlineReauth: false });
           return { success: true };
         } catch (err: any) {
           console.error('Firebase Token Login Error:', err);
@@ -635,6 +646,7 @@ export const useAuthStore = create<AuthState>()(
           user: null,
           token: null,
           isAuthenticated: false,
+          needsOnlineReauth: false,
           users: [],
           passwordRequests: [],
           isTemporarilyUnlocked: false,
@@ -712,11 +724,23 @@ export const useAuthStore = create<AuthState>()(
                 get().logout();
                 return;
               }
+              const current = get().user;
+              const nextRole = (data.role as User['role']) || current?.role;
+              const nextBranchId = data.branchId !== undefined ? (data.branchId || 'main') : current?.branchId;
+              const roleOrBranchChanged =
+                Boolean(current) &&
+                (current?.role !== nextRole || (current?.branchId || 'main') !== (nextBranchId || 'main'));
+              if (roleOrBranchChanged && auth.currentUser) {
+                auth.currentUser.getIdToken(true).catch(() => {});
+              }
               set((state) => ({
                 user: state.user ? {
                   ...state.user,
                   ...(data.name && { name: data.name }),
-                  ...(data.profilePic && { profilePic: data.profilePic }),
+                  ...(data.profilePic !== undefined && { profilePic: data.profilePic || '' }),
+                  ...(data.role && { role: data.role as User['role'] }),
+                  ...(data.branchId !== undefined && { branchId: data.branchId || 'main' }),
+                  ...(data.branchName !== undefined && { branchName: data.branchName || 'Main Branch' }),
                   requiresPasswordChange: data.requiresPasswordChange === true,
                   warnings: Array.isArray(data.warnings) ? data.warnings : [],
                 } : null,
@@ -1052,6 +1076,13 @@ export const useAuthStore = create<AuthState>()(
     {
       name: 'jef-auth-storage',
       storage: createJSONStorage(() => createTenantStorage({ includeSuperAdminScope: true })),
+      partialize: (state) => ({
+        user: state.user,
+        token: state.token,
+        isAuthenticated: state.isAuthenticated,
+        isTemporarilyUnlocked: state.isTemporarilyUnlocked,
+        lastActiveTime: state.lastActiveTime,
+      }),
     },
   ),
 );
@@ -1059,6 +1090,14 @@ export const useAuthStore = create<AuthState>()(
 onAuthStateChanged(auth, async (firebaseUser) => {
   if (!firebaseUser) {
     const state = useAuthStore.getState();
+    if (state.token === 'offline-cached-token' && state.isAuthenticated) {
+      const isOnlineNow = typeof navigator !== 'undefined' && navigator.onLine;
+      useAuthStore.setState({
+        authReady: true,
+        needsOnlineReauth: IS_SAAS_ENABLED && isOnlineNow,
+      });
+      return;
+    }
     if (
       state.isAuthenticated &&
       state.token !== 'offline-cached-token' &&
@@ -1066,13 +1105,17 @@ onAuthStateChanged(auth, async (firebaseUser) => {
     ) {
       await Promise.resolve(state.logout()).catch(() => {});
     }
+    useAuthStore.setState({ authReady: true, needsOnlineReauth: false });
     return;
   }
   try {
     const token = await firebaseUser.getIdToken();
-    useAuthStore.setState({ token });
+    useAuthStore.setState({ token, needsOnlineReauth: false });
 
-    if (!IS_SAAS_ENABLED) return;
+    if (!IS_SAAS_ENABLED) {
+      useAuthStore.setState({ authReady: true });
+      return;
+    }
     const tokenResult = await firebaseUser.getIdTokenResult(false);
     const claims = tokenResult.claims || {};
     const claimTenantId = typeof claims.tenantId === 'string' && claims.tenantId ? claims.tenantId : null;
@@ -1088,7 +1131,56 @@ onAuthStateChanged(auth, async (firebaseUser) => {
         console.warn('Auto-sync tenant context on auth restore notice:', err);
       });
     }
+
+    const currentState = useAuthStore.getState();
+    if (!currentState.isAuthenticated || !currentState.user) {
+      if (claimIsSuperAdmin && !claimTenantId) {
+        useAuthStore.setState({
+          token,
+          isAuthenticated: true,
+          needsOnlineReauth: false,
+          user: {
+            id: firebaseUser.uid,
+            name: firebaseUser.displayName || 'Indelible Super Admin',
+            email: firebaseUser.email || '',
+            role: 'ADMIN',
+            isSuperAdmin: true,
+            branchId: 'main',
+            branchName: 'Platform HQ',
+          },
+        });
+      } else if (claimTenantId) {
+        const userDocRef = tenantDoc('users', firebaseUser.uid, claimTenantId);
+        let userDoc = await getDoc(userDocRef).catch(() => null);
+        if (!userDoc) userDoc = await getDocFromCache(userDocRef).catch(() => null);
+        if (userDoc?.exists()) {
+          const userData = userDoc.data();
+          if (userData.isSuspended !== true && userData.isActive !== false) {
+            useAuthStore.setState({
+              token,
+              isAuthenticated: true,
+              needsOnlineReauth: false,
+              user: {
+                id: firebaseUser.uid,
+                name: userData.name || (firebaseUser.email || '').split('@')[0] || 'Staff',
+                email: userData.email || firebaseUser.email || '',
+                role: (userData.role as User['role']) || 'CASHIER',
+                tenantId: claimTenantId,
+                isSuperAdmin: claimIsSuperAdmin,
+                branchId: userData.branchId || 'main',
+                branchName: userData.branchName || 'Main Branch',
+                profilePic: userData.profilePic || '',
+                requiresPasswordChange: userData.requiresPasswordChange === true,
+                warnings: Array.isArray(userData.warnings) ? userData.warnings : [],
+              },
+            });
+          }
+        }
+      }
+    }
   } catch {
     // Ignore transient token restore errors
+  } finally {
+    useAuthStore.setState({ authReady: true });
   }
 });

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Shield, Sparkles, Landmark, Building2, DollarSign, Image as ImageIcon, LifeBuoy } from 'lucide-react';
 import { query, where, onSnapshot } from 'firebase/firestore';
-import { nudgeFirestoreNetwork, tenantCollection } from '../lib/firebase';
+import { auth, nudgeFirestoreNetwork, tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
 import { hasFeature, getSubscriptionBannerState } from '../lib/entitlements';
 import { useAdminNavCounts, usePlatformLogo } from '../lib/platformBranding';
@@ -21,7 +21,7 @@ import ProfilePhotoModal from './ProfilePhotoModal';
 
 export default function Layout() {
 
-  const { user, logout, loadProfile, unlockTemporarily, passwordRequests, loadPasswordRequests } = useAuthStore();
+  const { user, logout, loadProfile, unlockTemporarily, passwordRequests, loadPasswordRequests, authReady, needsOnlineReauth, token } = useAuthStore();
   const { companyName, companyLogo, loadSettings, autoLockEnabled, workTimeStart, workTimeEnd, idleLockMinutes, currency, mraTaxEnabled } = useSettingsStore();
 
   // Use fine-grained selectors — subscribes only to what Layout needs,
@@ -66,7 +66,12 @@ export default function Layout() {
 
   // Listen to pending online orders count in real time
   useEffect(() => {
+    if (!authReady) return;
     if (IS_SAAS_ENABLED && (!tenantCtx?.tenantId || subBanner.isBlocked)) return;
+    if (IS_SAAS_ENABLED && token === 'offline-cached-token' && !auth.currentUser && isOnline) {
+      useAuthStore.setState({ needsOnlineReauth: true });
+      return;
+    }
     if (!hasFeature('storefrontEnabled')) return;
     try {
       const q = query(tenantCollection('onlineOrders'), where('status', '==', 'PENDING'));
@@ -79,7 +84,7 @@ export default function Layout() {
     } catch (e) {
       console.warn('Error setting up online orders count', e);
     }
-  }, [tenantCtx?.tenantId, subBanner.isBlocked]);
+  }, [authReady, tenantCtx?.tenantId, subBanner.isBlocked, token, isOnline]);
 
   // Real-time in-app notifications for authorized managers & admins (when Staff Portal is open)
   useEffect(() => {
@@ -311,7 +316,12 @@ export default function Layout() {
   };
 
   useEffect(() => {
+    if (!authReady) return;
     if (IS_SAAS_ENABLED && (!tenantCtx?.tenantId || subBanner.isBlocked)) return;
+    if (IS_SAAS_ENABLED && token === 'offline-cached-token' && !auth.currentUser && isOnline) {
+      useAuthStore.setState({ needsOnlineReauth: true });
+      return;
+    }
 
     // Critical data — loads on mount
     loadSettings();
@@ -334,6 +344,10 @@ export default function Layout() {
     }
 
     const onBrowserOnline = () => {
+      if (IS_SAAS_ENABLED && useAuthStore.getState().token === 'offline-cached-token' && !auth.currentUser) {
+        useAuthStore.setState({ needsOnlineReauth: true });
+        return;
+      }
       nudgeFirestoreNetwork(false).then(() => reattachTenantListeners()).catch(() => {});
     };
     window.addEventListener('online', onBrowserOnline);
@@ -342,7 +356,7 @@ export default function Layout() {
       timers.forEach((t) => clearTimeout(t));
       window.removeEventListener('online', onBrowserOnline);
     };
-  }, [user?.id, user?.role, tenantCtx?.tenantId, subBanner.isBlocked]);
+  }, [authReady, user?.id, user?.role, user?.branchId, tenantCtx?.tenantId, subBanner.isBlocked, token, isOnline]);
 
   // System Lock Logic
   useEffect(() => {
@@ -1332,6 +1346,20 @@ export default function Layout() {
       </aside>
       
       <main className={`flex-1 overflow-auto bg-gray-50 pt-24 md:pt-0 ${hideShopBottomNav ? 'pb-4' : 'pb-16'} md:pb-0 h-full w-full`}>
+        {IS_SAAS_ENABLED && needsOnlineReauth && !isPlatformAdminOnly && (
+          <div className="px-4 py-2.5 text-xs font-bold flex items-center justify-between gap-2 bg-amber-600 text-white">
+            <span className="truncate">
+              Signed in offline. Re-authenticate with your password or passkey to sync with Cloud (queued offline sales remain saved).
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="px-3 py-1 rounded-lg bg-white text-amber-800 hover:bg-amber-50 shrink-0 font-bold transition cursor-pointer"
+            >
+              Sign In to Sync
+            </button>
+          </div>
+        )}
         {IS_SAAS_ENABLED && !isPlatformAdminOnly && (subBanner.isTrial || subBanner.isGrace) && !subBanner.isBlocked && (
           <div className={`px-4 py-2 text-xs font-bold flex items-center justify-between gap-2 ${
             subBanner.isGrace

@@ -237,7 +237,27 @@ async function runTests() {
     console.log('✓ Test 7 Passed: Automatic stale challenge cleanup and localhost RP detection');
   }
 
-  console.log('\n--- ALL WORKER SECURITY & INTEGRATION TESTS PASSED (7/7) ---');
+  // Test 8: Credential list/delete reject unauthenticated requests
+  {
+    const listReq = new Request('http://worker.internal/v1/credentials', {
+      method: 'GET',
+      headers: { Origin: 'https://msikaflo.web.app' },
+    });
+    const listRes = await worker.fetch(listReq, mockEnv);
+    assert.equal(listRes.status, 400);
+    const listBody = await listRes.json();
+    assert.match(listBody.error, /Sign in/);
+
+    const delReq = new Request('http://worker.internal/v1/credentials/cred-1', {
+      method: 'DELETE',
+      headers: { Origin: 'https://msikaflo.web.app' },
+    });
+    const delRes = await worker.fetch(delReq, mockEnv);
+    assert.equal(delRes.status, 400);
+    console.log('✓ Test 8 Passed: Credential management endpoints require authentication');
+  }
+
+  console.log('\n--- ALL WORKER SECURITY & INTEGRATION TESTS PASSED (8/8) ---');
 }
 
 runTests().catch(err => {

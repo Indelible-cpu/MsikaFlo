@@ -60,12 +60,37 @@ export async function requestPushPermission(
       };
     }
 
+    // Unregister any historical FCM worker registered on root scope '/' so VitePWA's SW owns '/'
+    const existingRegs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+    for (const reg of existingRegs) {
+      const scriptUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+      if (scriptUrl.includes('firebase-messaging-sw.js') && reg.scope === `${window.location.origin}/`) {
+        await reg.unregister().catch(() => {});
+      }
+    }
+
     const registration = await navigator.serviceWorker.register(
       '/firebase-messaging-sw.js',
-      { scope: '/' },
+      { scope: '/firebase-cloud-messaging-push-scope' },
     );
 
-    await navigator.serviceWorker.ready;
+    if (!registration.active) {
+      await new Promise<void>((resolve) => {
+        const sw = registration.installing || registration.waiting;
+        if (!sw) {
+          resolve();
+          return;
+        }
+        const onStateChange = () => {
+          if (sw.state === 'activated' || sw.state === 'redundant') {
+            sw.removeEventListener('statechange', onStateChange);
+            resolve();
+          }
+        };
+        sw.addEventListener('statechange', onStateChange);
+        setTimeout(resolve, 4000);
+      });
+    }
 
     const messaging = await getFirebaseMessaging();
     if (!messaging) {

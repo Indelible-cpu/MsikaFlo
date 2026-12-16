@@ -19,9 +19,10 @@ import {
   type Query,
   type QuerySnapshot
 } from 'firebase/firestore';
-import { db, tenantCollection, tenantDoc } from '../lib/firebase';
+import { auth, db, tenantCollection, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
+  SAAS_API_URL,
   getActiveTenantId,
   registerTenantResetHandler,
   tenantDocPath,
@@ -144,15 +145,7 @@ export const useExpenseStore = create<ExpenseState>()(
             )
           );
 
-          let expDate = data.date || getLocalDateString();
-          const amount = Number(data.amount) || 0;
-          // If this is the September salary of 8500 recorded on 2026-10-01, adjust date to 2026-09-30
-          if (!IS_SAAS_ENABLED && amount === 8500 && (expDate === '2026-10-01' || expDate === '2026-10-02') && isSalaryPayment) {
-            expDate = '2026-09-30';
-            if (data.date !== '2026-09-30') {
-              updateDoc(doc.ref, { date: '2026-09-30' }).catch(() => {});
-            }
-          }
+          const expDate = data.date || getLocalDateString();
 
           return {
             id: doc.id,
@@ -309,7 +302,7 @@ export interface SaleRecord {
   customerPhone?: string;
   customerId?: string;
   status: 'completed' | 'refunded' | 'voided';
-  syncStatus: 'synced' | 'pending';
+  syncStatus: 'synced' | 'pending' | 'conflict';
   branch?: string;
   dueDate?: string;
   isCredit?: boolean;
@@ -728,12 +721,84 @@ export const useSaleStore = create<SaleState>()(
         newSale.creditPaid = 0;
       }
 
-      // Step 1: Immediately save to durable emergency offline backup in LocalStorage
-      // Even if the browser tab is closed right away, this sale will NEVER be lost
+      const applyOptimisticStockDeduction = async (queueFirestoreFallback: boolean) => {
+        const { useProductStore } = await import('./cartStore');
+        if (Array.isArray(sale.items)) {
+          sale.items.forEach((item: any) => {
+            if (!item.isService && !item.isOther && item.productId && !item.productId.startsWith('other_') && !item.productId.startsWith('stationery_')) {
+              useProductStore.getState().decrementStockOptimistic(item.productId, item.quantity);
+              if (queueFirestoreFallback) {
+                const invRef = tenantDoc('products', item.productId);
+                updateDoc(invRef, { stock: increment(-item.quantity) }).catch(e => {
+                  console.warn(`Stock decrement deferred for ${item.productId}:`, e);
+                });
+              }
+            } else if (item.materialsConsumed && Array.isArray(item.materialsConsumed)) {
+              item.materialsConsumed.forEach((mat: any) => {
+                const matId = mat.inventoryItemId || mat.productId;
+                const matQty = (mat.quantityPerUnit || mat.quantityUsed || 1) * item.quantity;
+                useProductStore.getState().decrementStockOptimistic(matId, matQty);
+                if (queueFirestoreFallback) {
+                  const invRef = tenantDoc('products', matId);
+                  updateDoc(invRef, { stock: increment(-matQty) }).catch(e => {
+                    console.warn(`Material decrement deferred for ${matId}:`, e);
+                  });
+                }
+              });
+            }
+          });
+        }
+      };
+
+      const isSaaSTransactional = IS_SAAS_ENABLED && Boolean(SAAS_API_URL);
+      const canSubmitOnline =
+        isSaaSTransactional &&
+        Boolean(auth.currentUser) &&
+        useSyncQueueStore.getState().isOnline &&
+        (typeof navigator === 'undefined' || navigator.onLine);
+
+      // Step 1: Save to durable emergency offline backup BEFORE attempting network write
       saveSaleToOfflineBackup(saleId, newSale);
 
-      // Step 2: Optimistically prepend the new sale to local state immediately
-      // This makes the sale visible on Dashboard and Sales page INSTANTLY offline
+      if (canSubmitOnline) {
+        const result = await useSyncQueueStore.getState().syncSaleNowWithResult(saleId);
+        if (result.success) {
+          removeSalesFromOfflineBackup([saleId]);
+          const syncedRecord = {
+            ...newSale,
+            syncStatus: 'synced' as const,
+            branch: branchId,
+          };
+          set((state) => {
+            const nextSales = [syncedRecord as any, ...state.sales.filter(s => s.id !== saleId)];
+            saveSalesToCache(nextSales, true);
+            return { sales: nextSales };
+          });
+          await applyOptimisticStockDeduction(false);
+          return;
+        }
+
+        if (result.conflict || result.rejected) {
+          removeSalesFromOfflineBackup([saleId]);
+          throw new Error(result.error || 'Insufficient stock to complete this sale.');
+        }
+
+        // Network/timeout fallback: keep in offline backup so it syncs atomically via worker on reconnect
+        const pendingRecord = {
+          ...newSale,
+          syncStatus: 'pending' as const,
+          branch: branchId,
+        };
+        set((state) => {
+          const nextSales = [pendingRecord as any, ...state.sales.filter(s => s.id !== saleId)];
+          saveSalesToCache(nextSales, true);
+          return { sales: nextSales };
+        });
+        await applyOptimisticStockDeduction(false);
+        throw new Error('OFFLINE_QUEUED');
+      }
+
+      // Offline or legacy path
       const optimisticRecord = {
         ...newSale,
         syncStatus: 'pending' as const,
@@ -744,34 +809,12 @@ export const useSaleStore = create<SaleState>()(
         saveSalesToCache(nextSales, true);
         return { sales: nextSales };
       });
+      await applyOptimisticStockDeduction(!isSaaSTransactional);
 
-      // Step 3: Optimistically decrement product stock in memory & queue Firestore stock update
-      // Kept separate from the sale document write so a missing/deleted product never blocks a sale
-      const { useProductStore } = await import('./cartStore');
-      if (Array.isArray(sale.items)) {
-        sale.items.forEach((item: any) => {
-          if (!item.isService && !item.isOther && item.productId && !item.productId.startsWith('other_') && !item.productId.startsWith('stationery_')) {
-            useProductStore.getState().decrementStockOptimistic(item.productId, item.quantity);
-            const invRef = tenantDoc('products', item.productId);
-            updateDoc(invRef, { stock: increment(-item.quantity) }).catch(e => {
-              console.warn(`Stock decrement deferred for ${item.productId}:`, e);
-            });
-          } else if (item.materialsConsumed && Array.isArray(item.materialsConsumed)) {
-            item.materialsConsumed.forEach((mat: any) => {
-              const matId = mat.inventoryItemId || mat.productId;
-              const matQty = (mat.quantityPerUnit || mat.quantityUsed || 1) * item.quantity;
-              useProductStore.getState().decrementStockOptimistic(matId, matQty);
-              const invRef = tenantDoc('products', matId);
-              updateDoc(invRef, { stock: increment(-matQty) }).catch(e => {
-                console.warn(`Material decrement deferred for ${matId}:`, e);
-              });
-            });
-          }
-        });
+      if (isSaaSTransactional) {
+        throw new Error('OFFLINE_QUEUED');
       }
 
-      // Step 4: Fire instant single-sale upload (SDK with 7s timeout + REST API fallback)
-      // Non-blocking for 0ms POS checkout; on failure it remains in backup for auto-retry.
       useSyncQueueStore.getState().syncSaleNow(saleId).catch(() => {});
     },
     restoreStationeryMaterials: async (saleId) => {
@@ -883,7 +926,54 @@ export const useSaleStore = create<SaleState>()(
           }
         }
 
-        // Optimistic UI update immediately
+        // SaaS authoritative path when online
+        if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser && (typeof navigator === 'undefined' || navigator.onLine)) {
+          try {
+            const token = await auth.currentUser.getIdToken();
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 8000);
+            try {
+              const res = await fetch(`${SAAS_API_URL}/v1/tenant/sales/${encodeURIComponent(id)}/status`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ status: newStatus }),
+                signal: controller.signal,
+              });
+              const body = await res.json().catch(() => ({}));
+              if (res.ok) {
+                set((state) => {
+                  const nextSales = state.sales.map((s) =>
+                    s.id === id ? { ...s, status: newStatus } : s
+                  );
+                  saveSalesToCache(nextSales, true);
+                  return { sales: nextSales };
+                });
+                if (stockAdjustments.length > 0) {
+                  const { useProductStore } = await import('./cartStore');
+                  for (const adj of stockAdjustments) {
+                    useProductStore.getState().decrementStockOptimistic(adj.productId, -adj.delta);
+                  }
+                }
+                return;
+              }
+              if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+                throw new Error(body?.message || body?.error || 'Could not update sale status.');
+              }
+            } finally {
+              clearTimeout(timer);
+            }
+          } catch (netErr: any) {
+            if (netErr?.message && !netErr.name?.includes('Abort') && !String(netErr.message).toLowerCase().includes('fetch') && !String(netErr.message).toLowerCase().includes('network')) {
+              throw netErr;
+            }
+            // Fall through cleanly to offline queue on network failure/timeout
+          }
+        }
+
+        // Optimistic UI update + SINGLE durable queue (no parallel Firestore stock double-write)
         set((state) => {
           const nextSales = state.sales.map((s) =>
             s.id === id ? { ...s, status: newStatus } : s
@@ -909,22 +999,9 @@ export const useSaleStore = create<SaleState>()(
           createdAt: Date.now(),
         });
 
-        // Attempt immediate cloud write; if offline/slow, syncQueueStore retries safely
-        Promise.resolve()
-          .then(async () => {
-            await updateDoc(tenantDoc('sales', id), { status: newStatus });
-            for (const adj of stockAdjustments) {
-              if (adj.delta !== 0) {
-                await updateDoc(tenantDoc('products', adj.productId), {
-                  stock: increment(adj.delta),
-                }).catch(() => {});
-              }
-            }
-            removeOfflineOps([opId]);
-          })
-          .catch((e) => {
-            console.warn('Sale status update queued for background sync:', e);
-          });
+        if (!IS_SAAS_ENABLED && typeof navigator !== 'undefined' && navigator.onLine) {
+          await useSyncQueueStore.getState().syncAll(false).catch(() => {});
+        }
       } catch (e) {
         console.error('Failed to update sale status', e);
         throw e;
@@ -1377,8 +1454,8 @@ interface EmployeeState {
   ) => Promise<void>;
   clearAdvancePay: (id: string) => Promise<void>;
   restoreClearedAdvancePay: (id: string) => Promise<void>;
-  deleteAdvancePay: (employeeId: string, advanceRecordId: string, amount: number) => Promise<void>;
-  restoreAdvancePay: (employeeId: string, advanceRecordId: string, amount: number) => Promise<void>;
+  deleteAdvancePay: (employeeId: string, advanceRecordId: string, amount: number, expenseId?: string) => Promise<void>;
+  restoreAdvancePay: (employeeId: string, advanceRecordId: string, amount: number, expenseId?: string) => Promise<void>;
   loadAdvanceHistory: (id: string) => Promise<void>;
   loadSalaryHistory: (id: string) => Promise<void>;
   getActiveCount: () => number;
@@ -1563,9 +1640,11 @@ export const useEmployeeStore = create<EmployeeState>()(
         previousAdvancePay: 0,
       }).catch(e => console.warn('Offline write deferred or failed:', e));
     },
-    deleteAdvancePay: async (employeeId: string, advanceRecordId: string, amount: number) => {
+    deleteAdvancePay: async (employeeId: string, advanceRecordId: string, amount: number, expenseId?: string) => {
       const currentUser = useAuthStore.getState().user?.name || 'Admin';
       const now = Date.now();
+      const emp = get().employees.find(e => e.id === employeeId);
+      const resolvedExpenseId = expenseId || emp?.advanceHistory?.find(r => r.id === advanceRecordId)?.expenseId;
 
       // 1. If it was linked from legacy expenses
       if (advanceRecordId.startsWith('exp_')) {
@@ -1585,17 +1664,21 @@ export const useEmployeeStore = create<EmployeeState>()(
         }).catch(e => console.warn('Failed to reduce employee advancePay balance:', e));
       }
 
-      // Also soft-delete any corresponding expense in expenses collection
-      const matchingExp = useExpenseStore.getState().expenses.find(
-        e => e.employeeId === employeeId && e.amount === amount && e.isSalaryAdvance && !e.isDeleted
-      );
+      // Soft-delete exact linked expense by expenseId first, with guarded fallback
+      const expensesList = useExpenseStore.getState().expenses;
+      const matchingExp = resolvedExpenseId
+        ? expensesList.find(e => e.id === resolvedExpenseId && !e.isDeleted)
+        : expensesList.find(e => e.employeeId === employeeId && e.amount === amount && e.isSalaryAdvance && !e.isDeleted);
       if (matchingExp && !advanceRecordId.startsWith('exp_')) {
         await useExpenseStore.getState().deleteExpense(matchingExp.id);
       }
 
       await get().loadAdvanceHistory(employeeId);
     },
-    restoreAdvancePay: async (employeeId: string, advanceRecordId: string, amount: number) => {
+    restoreAdvancePay: async (employeeId: string, advanceRecordId: string, amount: number, expenseId?: string) => {
+      const emp = get().employees.find(e => e.id === employeeId);
+      const resolvedExpenseId = expenseId || emp?.advanceHistory?.find(r => r.id === advanceRecordId)?.expenseId;
+
       // 1. If it was linked from legacy expenses
       if (advanceRecordId.startsWith('exp_')) {
         const rawExpId = advanceRecordId.replace('exp_', '');
@@ -1614,10 +1697,11 @@ export const useEmployeeStore = create<EmployeeState>()(
         }).catch(e => console.warn('Failed to restore employee advancePay balance:', e));
       }
 
-      // Also restore any corresponding deleted expense in expenses collection
-      const matchingDeletedExp = useExpenseStore.getState().expenses.find(
-        e => e.employeeId === employeeId && e.amount === amount && e.isSalaryAdvance && e.isDeleted
-      );
+      // Restore exact linked deleted expense by expenseId first, with guarded fallback
+      const expensesList = useExpenseStore.getState().expenses;
+      const matchingDeletedExp = resolvedExpenseId
+        ? expensesList.find(e => e.id === resolvedExpenseId && e.isDeleted)
+        : expensesList.find(e => e.employeeId === employeeId && e.amount === amount && e.isSalaryAdvance && e.isDeleted);
       if (matchingDeletedExp && !advanceRecordId.startsWith('exp_')) {
         await useExpenseStore.getState().restoreExpense(matchingDeletedExp.id);
       }
@@ -1746,15 +1830,14 @@ export const useEmployeeStore = create<EmployeeState>()(
           };
         });
 
-        // 2. Fetch directly from expenses collection in Firestore
+        // 2. Fetch targeted expenses for this employee (avoids full collection scan & name-substring collisions)
         const legacyRecords: AdvancePayRecord[] = [];
         if (emp) {
           const fullName = `${emp.firstName} ${emp.lastName}`.trim().toLowerCase();
-          const firstName = emp.firstName.trim().toLowerCase();
-          const lastName = emp.lastName.trim().toLowerCase();
 
           try {
-            const expSnapshot = await getDocs(tenantCollection('expenses'));
+            const expQuery = query(tenantCollection('expenses'), where('employeeId', '==', id));
+            const expSnapshot = await getDocs(expQuery);
             expSnapshot.docs.forEach(ed => {
               const data = ed.data();
               const title = (data.title || '').toLowerCase();
@@ -1762,10 +1845,7 @@ export const useEmployeeStore = create<EmployeeState>()(
               const cat = (data.category || '').toLowerCase();
               const combined = `${title} ${desc} ${cat}`;
 
-              const matchesEmp = 
-                combined.includes(fullName) || 
-                (firstName.length > 2 && combined.includes(firstName)) ||
-                (lastName.length > 2 && combined.includes(lastName));
+              const matchesEmp = data.employeeId ? data.employeeId === id : (fullName.length > 0 && combined.includes(fullName));
 
               if (!matchesEmp) return;
 
@@ -1856,8 +1936,7 @@ export const useEmployeeStore = create<EmployeeState>()(
           let advanceDeducted = rawAdv !== undefined && rawAdv !== null ? Number(rawAdv) || 0 : 0;
           let grossSalary = Number(data.grossSalary) || (netPaid + advanceDeducted) || (emp?.salary || 0);
 
-          // If advanceDeducted is 0, but grossSalary exceeds netPaid and it's not the 8500 September settlement:
-          if (advanceDeducted === 0 && grossSalary > netPaid && netPaid > 8500) {
+          if (advanceDeducted === 0 && grossSalary > netPaid) {
             advanceDeducted = grossSalary - netPaid;
           }
 
@@ -1888,15 +1967,6 @@ export const useEmployeeStore = create<EmployeeState>()(
             }
           }
 
-          // If record is the 8,500 payment from early October for September, align payment date to 2026-09-30
-          if (!IS_SAAS_ENABLED && netPaid === 8500 && (dateStr === '2026-10-01' || dateStr === '2026-10-02' || salaryMonth === '2026-09')) {
-            dateStr = '2026-09-30';
-            salaryMonth = '2026-09';
-            if (data.date !== '2026-09-30' || data.salaryMonth !== '2026-09') {
-              updateDoc(d.ref, { date: '2026-09-30', salaryMonth: '2026-09' }).catch(e => console.warn('Salary record sync failed:', e));
-            }
-          }
-
           return {
             id: d.id,
             grossSalary,
@@ -1911,15 +1981,14 @@ export const useEmployeeStore = create<EmployeeState>()(
           };
         });
 
-        // 2. Fetch directly from expenses collection in Firestore
+        // 2. Fetch targeted expenses for this employee (avoids full collection scan & name-substring collisions)
         const legacyRecords: SalaryPayRecord[] = [];
         if (emp) {
           const fullName = `${emp.firstName} ${emp.lastName}`.trim().toLowerCase();
-          const firstName = emp.firstName.trim().toLowerCase();
-          const lastName = emp.lastName.trim().toLowerCase();
 
           try {
-            const expSnapshot = await getDocs(tenantCollection('expenses'));
+            const expQuery = query(tenantCollection('expenses'), where('employeeId', '==', id));
+            const expSnapshot = await getDocs(expQuery);
             expSnapshot.docs.forEach(ed => {
               const data = ed.data();
               const title = (data.title || '').toLowerCase();
@@ -1927,10 +1996,7 @@ export const useEmployeeStore = create<EmployeeState>()(
               const cat = (data.category || '').toLowerCase();
               const combined = `${title} ${desc} ${cat}`;
 
-              const matchesEmp = 
-                combined.includes(fullName) || 
-                (firstName.length > 2 && combined.includes(firstName)) ||
-                (lastName.length > 2 && combined.includes(lastName));
+              const matchesEmp = data.employeeId ? data.employeeId === id : (fullName.length > 0 && combined.includes(fullName));
 
               if (!matchesEmp) return;
 
@@ -1983,20 +2049,12 @@ export const useEmployeeStore = create<EmployeeState>()(
                 }
               }
 
-              if (!IS_SAAS_ENABLED && netPaid === 8500 && (expDate === '2026-10-01' || expDate === '2026-10-02' || salaryMonth === '2026-09')) {
-                expDate = '2026-09-30';
-                salaryMonth = '2026-09';
-                if (data.date !== '2026-09-30') {
-                  updateDoc(ed.ref, { date: '2026-09-30' }).catch(() => {});
-                }
-              }
-
               const alreadyHas = subRecords.some(r => (r.date === expDate || r.salaryMonth === salaryMonth) && r.netPaid === netPaid);
               if (!alreadyHas) {
                 const rawExpAdv = data.advanceDeducted ?? data.advanceDeduction ?? data.advancesDeducted;
                 let advanceDeducted = rawExpAdv !== undefined && rawExpAdv !== null ? Number(rawExpAdv) || 0 : 0;
                 let grossSalary = Number(data.grossSalary) || (netPaid + advanceDeducted) || (emp?.salary || 0);
-                if (advanceDeducted === 0 && grossSalary > netPaid && netPaid > 8500) {
+                if (advanceDeducted === 0 && grossSalary > netPaid) {
                   advanceDeducted = grossSalary - netPaid;
                 }
 

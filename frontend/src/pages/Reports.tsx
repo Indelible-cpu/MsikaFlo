@@ -253,7 +253,7 @@ export default function Reports() {
           return {
             id: doc.id,
             invoiceNumber: s.invoiceNumber || doc.id,
-            date: s.date || d.toISOString().slice(0, 10),
+            date: s.date || formatYMD(d),
             time: s.time || d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
             createdAt: typeof s.createdAt === 'number' ? s.createdAt : d.getTime(),
             cashier: s.cashier || 'Unknown',
@@ -383,7 +383,7 @@ export default function Reports() {
 
   // Only count completed sales everywhere
   const completedSales = useMemo(
-    () => effectiveSales.filter(s => (s.status ?? 'completed') === 'completed'),
+    () => effectiveSales.filter(s => (s.status ?? 'completed').toLowerCase() === 'completed'),
     [effectiveSales],
   );
 
@@ -476,13 +476,13 @@ export default function Reports() {
       const daySales = completedSales.filter(s => s.date === dateStr);
 
       const directAndInitial = daySales.reduce((sum, s) => {
-        if (s.paymentMethod === 'CREDIT') return sum + (s.amountPaid || 0);
+        if (s.paymentMethod === 'CREDIT' || s.isCredit) return sum + (s.amountPaid || 0);
         return sum + s.total;
       }, 0);
 
       let repayments = 0;
       completedSales.forEach(s => {
-        if (s.paymentMethod === 'CREDIT' && (s as any).repayments) {
+        if ((s.paymentMethod === 'CREDIT' || s.isCredit) && (s as any).repayments) {
           (s as any).repayments.forEach((rep: any) => {
             if (rep.date && rep.date.startsWith(dateStr)) repayments += rep.amount;
           });

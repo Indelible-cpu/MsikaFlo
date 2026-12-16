@@ -3,7 +3,10 @@ import {
   useSyncQueueStore,
   checkRealConnectivity,
   invalidateConnectivityCache,
+  getOfflineSalesBackup,
+  getOfflineOps,
 } from '../store/syncQueueStore';
+import { hasDirtyForm, isTransactionInFlight } from '../utils/appSessionGuard';
 
 let daemonMountCount = 0;
 let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
@@ -89,11 +92,18 @@ function handlePageHide() {
 }
 
 function handleBeforeUnload(e: BeforeUnloadEvent) {
-  const state = useSyncQueueStore.getState();
-  if (state.pendingCount > 0) {
-    state.flushOnPageHide(true);
+  const localUnsynced = getOfflineSalesBackup().length + getOfflineOps().length;
+  const activeWork = isTransactionInFlight() || hasDirtyForm();
+
+  if (localUnsynced > 0) {
+    useSyncQueueStore.getState().flushOnPageHide(true);
+  }
+
+  // Only prompt Chrome's "Reload site?" dialog if genuine un-uploaded local records
+  // or an active in-flight checkout/unsaved form exist — never for stale Firestore ticks.
+  if (localUnsynced > 0 || activeWork) {
     e.preventDefault();
-    e.returnValue = 'You have unsynced transactions! Leaving now may delay synchronization.';
+    e.returnValue = 'You have unsaved changes or offline transactions pending upload.';
     return e.returnValue;
   }
 }

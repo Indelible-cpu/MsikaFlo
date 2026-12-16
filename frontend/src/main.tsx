@@ -3,17 +3,34 @@ import { createRoot } from 'react-dom/client'
 import { Toaster } from 'sonner'
 import './index.css'
 import App from './App.tsx'
+import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { initPWAUpdate } from './utils/pwaUpdate'
+import { isInteractiveWorkBusy, onIdleForUpdate } from './utils/appSessionGuard'
+import { reportClientError } from './utils/telemetry'
+
+function reloadSafelyOnChunkMismatch() {
+  const lastReload = sessionStorage.getItem('last_chunk_reload');
+  const now = Date.now();
+  if (lastReload && now - parseInt(lastReload, 10) <= 10000) return;
+
+  if (isInteractiveWorkBusy()) {
+    const unsub = onIdleForUpdate(() => {
+      if (isInteractiveWorkBusy()) return;
+      unsub();
+      sessionStorage.setItem('last_chunk_reload', Date.now().toString());
+      window.location.reload();
+    });
+    return;
+  }
+
+  sessionStorage.setItem('last_chunk_reload', now.toString());
+  window.location.reload();
+}
 
 // Auto-reload on stale Vite chunk hashes following new production deployments
 window.addEventListener('vite:preloadError', (event) => {
   event.preventDefault();
-  const lastReload = sessionStorage.getItem('last_chunk_reload');
-  const now = Date.now();
-  if (!lastReload || now - parseInt(lastReload, 10) > 10000) {
-    sessionStorage.setItem('last_chunk_reload', now.toString());
-    window.location.reload();
-  }
+  reloadSafelyOnChunkMismatch();
 });
 
 window.addEventListener('unhandledrejection', (event) => {
@@ -24,12 +41,13 @@ window.addEventListener('unhandledrejection', (event) => {
     reason.includes('Failed to load module script')
   ) {
     event.preventDefault();
-    const lastReload = sessionStorage.getItem('last_chunk_reload');
-    const now = Date.now();
-    if (!lastReload || now - parseInt(lastReload, 10) > 10000) {
-      sessionStorage.setItem('last_chunk_reload', now.toString());
-      window.location.reload();
-    }
+    reloadSafelyOnChunkMismatch();
+  }
+});
+
+window.addEventListener('error', (event) => {
+  if (event?.message) {
+    reportClientError('RUNTIME_ERROR', event.message);
   }
 });
 
@@ -38,7 +56,9 @@ initPWAUpdate();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
     <Toaster position="top-right" richColors closeButton />
   </StrictMode>,
 )

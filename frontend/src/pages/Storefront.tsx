@@ -1053,7 +1053,15 @@ export default function Storefront() {
                                 {item.quantity}
                               </span>
                               <button
-                                onClick={() => updateQuantity(item.id, item.quantity + 1)}
+                                onClick={() => {
+                                  const prod = products.find((p) => p.id === item.id);
+                                  const maxStock = prod && !prod.isService ? Math.max(0, Number(prod.stock) || 0) : undefined;
+                                  if (maxStock !== undefined && item.quantity >= maxStock) {
+                                    toast.error(`Only ${maxStock} ${item.unit || 'pcs'} available in stock.`);
+                                    return;
+                                  }
+                                  updateQuantity(item.id, item.quantity + 1, maxStock);
+                                }}
                                 className="w-8 h-8 flex items-center justify-center text-slate-600 hover:text-blue-600 cursor-pointer transition"
                               >
                                 <Plus size={14} />

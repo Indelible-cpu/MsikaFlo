@@ -14,6 +14,61 @@ interface ServiceAccount {
 
 interface Env {
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  ALLOWED_ORIGINS?: string;
+}
+
+function getCorsHeaders(request: Request, env?: Env): Record<string, string> {
+  const origin = request.headers.get('Origin') || '';
+  const allowlist = (
+    env?.ALLOWED_ORIGINS ||
+    'https://msikaflo.web.app,https://msikaflo.firebaseapp.com,https://jefinvestment-e1fc1.web.app,http://localhost:5173'
+  )
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+  if (origin && allowlist.includes(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
+  return headers;
+}
+
+async function verifyBearerTokenWithAuth(
+  idToken: string,
+  accessToken: string,
+  projectId: string,
+): Promise<{ uid: string; tenantId?: string; role?: string } | null> {
+  const lookupUrl = `https://identitytoolkit.googleapis.com/v1/projects/${projectId}/accounts:lookup`;
+  const res = await fetch(lookupUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ idToken }),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as {
+    users?: Array<{ localId?: string; disabled?: boolean; customAttributes?: string }>;
+  };
+  const user = data.users?.[0];
+  if (!user?.localId || user.disabled) return null;
+  let claims: Record<string, unknown> = {};
+  try {
+    claims = JSON.parse(user.customAttributes || '{}');
+  } catch {
+    claims = {};
+  }
+  return {
+    uid: user.localId,
+    tenantId: typeof claims.tenantId === 'string' ? claims.tenantId : undefined,
+    role: typeof claims.role === 'string' ? claims.role : undefined,
+  };
 }
 
 function pemToArrayBuffer(pem: string): ArrayBuffer {
@@ -91,19 +146,25 @@ async function getGoogleAccessToken(sa: ServiceAccount): Promise<string> {
   return tokenData.access_token;
 }
 
-export const onRequestOptions: PagesFunction = async () => {
+export const onRequestOptions: PagesFunction<Env> = async (context) => {
   return new Response(null, {
     status: 204,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    },
+    headers: getCorsHeaders(context.request, context.env),
   });
 };
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
+  const corsHeaders = getCorsHeaders(context.request, context.env);
   try {
+    const authHeader = context.request.headers.get('Authorization') || '';
+    if (!authHeader.startsWith('Bearer ')) {
+      return new Response(JSON.stringify({ success: false, error: 'Authentication required.' }), {
+        status: 401,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const idToken = authHeader.slice(7).trim();
+
     const rawBody = await context.request.json();
     const {
       type,
@@ -150,8 +211,17 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const accessToken = await getGoogleAccessToken(serviceAccount);
     const projectId = serviceAccount.project_id || 'jefinvestment-e1fc1';
 
-    // Query Firestore for users with role ADMIN or MANAGER
-    const firestoreUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users`;
+    const caller = await verifyBearerTokenWithAuth(idToken, accessToken, projectId);
+    if (!caller) {
+      return new Response(JSON.stringify({ success: false, error: 'Invalid or expired authentication token.' }), {
+        status: 401,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    // Scope users query to verified tenant when running in SaaS multi-tenant mode
+    const usersPath = caller.tenantId ? `tenants/${caller.tenantId}/users` : 'users';
+    const firestoreUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${usersPath}`;
     const usersRes = await fetch(firestoreUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });

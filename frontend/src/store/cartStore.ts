@@ -19,6 +19,8 @@ import {
   tenantDocPath,
 } from '../lib/tenantContext';
 import { getLimit, isWithinLimit } from '../lib/entitlements';
+import { validateCartStock } from '../utils/stockValidation';
+import { setActiveCartItemCount } from '../utils/appSessionGuard';
 import { registerListener } from './authStore';
 import { useSyncQueueStore } from './syncQueueStore';
 
@@ -220,7 +222,7 @@ export const useProductStore = create<ProductState>()(
       decrementStockOptimistic: (id, qty) => {
         set((state) => ({
           products: state.products.map((p) =>
-            p.id === id ? { ...p, stock: Math.max(0, (p.stock || 0) - qty) } : p,
+            p.id === id ? { ...p, stock: Number(((p.stock || 0) - qty).toFixed(4)) } : p,
           ),
         }));
       },
@@ -266,8 +268,8 @@ interface CartState {
   items: CartItem[];
   globalDiscount: number;
   heldCarts: HeldCart[];
-  addItem: (item: CartItem) => void;
-  updateQuantity: (id: string, quantity: number) => void;
+  addItem: (item: CartItem) => { ok: boolean; error?: string };
+  updateQuantity: (id: string, quantity: number) => { ok: boolean; error?: string };
   updateItemDiscount: (id: string, discount: number) => void;
   removeItem: (id: string) => void;
   setGlobalDiscount: (discount: number) => void;
@@ -275,7 +277,7 @@ interface CartState {
   getSubtotal: () => number;
   getTotal: () => number;
   holdCart: (userId: string, name: string) => void;
-  restoreCart: (userId: string, id: string) => void;
+  restoreCart: (userId: string, id: string) => { ok: boolean; error?: string };
   removeHeldCart: (userId: string, id: string) => void;
   loadHeldCarts: (userId: string) => void;
 }
@@ -287,33 +289,56 @@ export const useCartStore = create<CartState>()(
       globalDiscount: 0,
       heldCarts: [],
 
-      addItem: (newItem: CartItem) => set((state: CartState) => {
+      addItem: (newItem: CartItem) => {
+        const state = get();
         const existing = state.items.find((i: CartItem) => i.id === newItem.id);
-        if (existing) {
-          return {
-            items: state.items.map((i: CartItem) =>
-              i.id === newItem.id ? { ...i, quantity: i.quantity + 1 } : i,
-            ),
-          };
-        }
-        return { items: [...state.items, { ...newItem, quantity: 1, discount: 0 }] };
-      }),
+        const addQty = Math.max(1, Number(newItem.quantity) || 1);
+        const nextItems = existing
+          ? state.items.map((i: CartItem) =>
+              i.id === newItem.id ? { ...i, quantity: i.quantity + addQty } : i,
+            )
+          : [...state.items, { ...newItem, quantity: addQty, discount: 0 }];
 
-      updateQuantity: (id: string, quantity: number) => set((state: CartState) => ({
-        items: state.items.map((i: CartItem) => (i.id === id ? { ...i, quantity: Math.max(1, quantity) } : i)),
-      })),
+        const check = validateCartStock(nextItems, useProductStore.getState().products);
+        if (!check.ok) {
+          return { ok: false, error: check.error };
+        }
+        set({ items: nextItems });
+        setActiveCartItemCount(nextItems.length);
+        return { ok: true };
+      },
+
+      updateQuantity: (id: string, quantity: number) => {
+        const cleanQty = Math.max(1, Math.floor(Number(quantity) || 1));
+        const state = get();
+        const nextItems = state.items.map((i: CartItem) =>
+          i.id === id ? { ...i, quantity: cleanQty } : i,
+        );
+        const check = validateCartStock(nextItems, useProductStore.getState().products);
+        if (!check.ok) {
+          return { ok: false, error: check.error };
+        }
+        set({ items: nextItems });
+        setActiveCartItemCount(nextItems.length);
+        return { ok: true };
+      },
 
       updateItemDiscount: (id: string, discount: number) => set((state: CartState) => ({
         items: state.items.map((i: CartItem) => (i.id === id ? { ...i, discount: Math.max(0, discount) } : i)),
       })),
 
-      removeItem: (id: string) => set((state: CartState) => ({
-        items: state.items.filter((i: CartItem) => i.id !== id),
-      })),
+      removeItem: (id: string) => set((state: CartState) => {
+        const nextItems = state.items.filter((i: CartItem) => i.id !== id);
+        setActiveCartItemCount(nextItems.length);
+        return { items: nextItems };
+      }),
 
       setGlobalDiscount: (discount: number) => set({ globalDiscount: Math.max(0, discount) }),
 
-      clearCart: () => set({ items: [], globalDiscount: 0 }),
+      clearCart: () => {
+        setActiveCartItemCount(0);
+        set({ items: [], globalDiscount: 0 });
+      },
 
       getSubtotal: () => {
         return get().items.reduce((sum: number, item: CartItem) => sum + item.unitPrice * item.quantity - item.discount, 0);
@@ -345,15 +370,21 @@ export const useCartStore = create<CartState>()(
         }
       },
 
-      restoreCart: async (userId: string, id: string) => {
+      restoreCart: (userId: string, id: string) => {
         const { heldCarts } = get();
         const cartToRestore = heldCarts.find((c) => c.id === id);
-        if (!cartToRestore) return;
+        if (!cartToRestore) return { ok: false, error: 'Held cart not found.' };
+
+        const check = validateCartStock(cartToRestore.items, useProductStore.getState().products);
+        if (!check.ok) {
+          return { ok: false, error: check.error };
+        }
 
         set(() => ({
           items: cartToRestore.items,
           globalDiscount: cartToRestore.globalDiscount,
         }));
+        setActiveCartItemCount(cartToRestore.items.length);
 
         try {
           deleteDoc(doc(db, tenantDocPath('users', userId), 'heldCarts', id))
@@ -361,6 +392,7 @@ export const useCartStore = create<CartState>()(
         } catch (error) {
           console.error('Failed to remove restored cart from Firestore', error);
         }
+        return { ok: true };
       },
 
       removeHeldCart: async (userId: string, id: string) => {
@@ -409,6 +441,9 @@ export const useCartStore = create<CartState>()(
       name: 'jef-cart-storage',
       storage: createJSONStorage(() => cartStorage),
       partialize: (state) => ({ items: state.items, globalDiscount: state.globalDiscount }),
+      onRehydrateStorage: () => (state) => {
+        setActiveCartItemCount(state?.items?.length || 0);
+      },
     },
   ),
 );

@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { onSnapshot, updateDoc, deleteDoc, query, orderBy } from 'firebase/firestore';
 import { tenantCollection, tenantDoc } from '../lib/firebase';
+import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
 import { useSettingsStore } from '../store/settingsStore';
 import { useCartStore } from '../store/cartStore';
 import { useProductStore } from '../store/cartStore';
@@ -180,9 +181,10 @@ export default function OnlineOrders() {
       } else {
         const match = products.find((p) => p.id === item.id);
         if (match) {
-          // Add existing inventory item
+          // Add existing inventory item respecting available stock
+          let addedAll = true;
           for (let i = 0; i < item.quantity; i++) {
-            addPosItem({
+            const res = addPosItem({
               id: match.id,
               name: match.name,
               sku: match.sku,
@@ -193,8 +195,13 @@ export default function OnlineOrders() {
               costPrice: match.costPrice,
               category: match.category,
             });
+            if (!res.ok) {
+              addedAll = false;
+              toast.warning(`Limited stock for "${match.name}"`, { description: res.error });
+              break;
+            }
           }
-          loadedCount++;
+          if (addedAll || (match.stock ?? 0) > 0 || match.isService) loadedCount++;
         } else {
           // Fallback for items with slight changes
           for (let i = 0; i < item.quantity; i++) {
@@ -289,7 +296,11 @@ export default function OnlineOrders() {
 
         <div className="flex items-center gap-2 sm:gap-3">
           <button
-            onClick={() => window.open('/store', '_blank')}
+            onClick={() => {
+              const ctx = getTenantContext();
+              const publicUrl = IS_SAAS_ENABLED && ctx?.slug ? `/s/${ctx.slug}` : '/store';
+              window.open(publicUrl, '_blank');
+            }}
             className="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs rounded-xl border border-blue-200 transition flex items-center gap-1.5 cursor-pointer"
           >
             <ExternalLink size={14} />
