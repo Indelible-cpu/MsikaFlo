@@ -20,15 +20,46 @@ interface ReceiptPreviewModalProps {
   customerId?: string;
   invoiceNumber: string;
   dueDate?: string;
+  createdAt?: number;
+  transactionDate?: string;
+  transactionTime?: string;
   repayments?: Array<{ amount: number; method: string; date: string; cashier?: string }>;
   isSettledCredit?: boolean;
   onClose: () => void;
   onNewSale?: () => void;
 }
 
+function formatTransactionDate(createdAt?: number, transactionDate?: string, transactionTime?: string): string {
+  if (typeof createdAt === 'number' && Number.isFinite(createdAt) && createdAt > 0) {
+    return new Date(createdAt).toLocaleString('en-GB');
+  }
+  if (transactionDate) {
+    const trimmedDate = transactionDate.trim();
+    const match = trimmedDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (match) {
+      const year = Number(match[1]);
+      const month = Number(match[2]) - 1;
+      const day = Number(match[3]);
+      const timeMatch = (transactionTime || '').trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+      if (timeMatch) {
+        const dt = new Date(year, month, day, Number(timeMatch[1]), Number(timeMatch[2]), Number(timeMatch[3] || 0));
+        return dt.toLocaleString('en-GB');
+      }
+      return new Date(year, month, day).toLocaleDateString('en-GB');
+    }
+    const parsed = new Date(trimmedDate);
+    if (!Number.isNaN(parsed.getTime())) {
+      return transactionTime ? `${parsed.toLocaleDateString('en-GB')}, ${transactionTime}` : parsed.toLocaleString('en-GB');
+    }
+    return transactionTime ? `${trimmedDate} ${transactionTime}` : trimmedDate;
+  }
+  return new Date().toLocaleString('en-GB');
+}
+
 export default function ReceiptPreviewModal({
   items, subtotal, discount, taxAmount, taxName, taxType, total,
   paymentMethod, amountPaid, customerName, customerPhone, customerId, invoiceNumber, dueDate,
+  createdAt, transactionDate, transactionTime,
   repayments, isSettledCredit,
   onClose, onNewSale
 }: ReceiptPreviewModalProps) {
@@ -36,7 +67,7 @@ export default function ReceiptPreviewModal({
   const [sharing, setSharing] = useState(false);
   const settings = useSettingsStore();
   const previewRef = useRef<HTMLDivElement>(null);
-  const date = new Date().toLocaleString('en-GB');
+  const date = formatTransactionDate(createdAt, transactionDate, transactionTime);
   const change = paymentMethod === 'CASH' ? amountPaid - total : 0;
   
   // Clean incoming ID to prevent double prefixing if old data had INV- hardcoded

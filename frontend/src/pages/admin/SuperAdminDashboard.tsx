@@ -50,6 +50,7 @@ interface OverviewResponse {
     packageId: PackageId;
     billingCycle: 'monthly' | 'annual';
     subscriptionStatus: SubscriptionStatus;
+    suspensionReason?: string;
     currentPeriodEnd: number;
     userCount?: number;
     productCount?: number;
@@ -217,6 +218,8 @@ export default function SuperAdminDashboard() {
   const [adminPicDraft, setAdminPicDraft] = useState(user?.profilePic || '');
   const [deleteTarget, setDeleteTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [suspendTarget, setSuspendTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
+  const [suspendReason, setSuspendReason] = useState('Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.');
   const [proofModal, setProofModal] = useState<{
     businessName: string;
     records: OverviewResponse['payments'];
@@ -309,7 +312,7 @@ export default function SuperAdminDashboard() {
 
   const mutateTenant = async (
     tenantId: string,
-    payload: { subscriptionStatus?: SubscriptionStatus; packageId?: PackageId; extendDays?: number },
+    payload: { subscriptionStatus?: SubscriptionStatus; suspensionReason?: string; packageId?: PackageId; extendDays?: number },
   ) => {
     if (!auth.currentUser) return;
     setBusyKey(tenantId);
@@ -698,6 +701,11 @@ export default function SuperAdminDashboard() {
                           }`}>
                             {t.subscriptionStatus}
                           </span>
+                          {t.subscriptionStatus === 'suspended' && t.suspensionReason && (
+                            <div className="text-[10px] text-rose-700 mt-1 max-w-[180px] line-clamp-2" title={t.suspensionReason}>
+                              {t.suspensionReason}
+                            </div>
+                          )}
                         </td>
                         <td className="p-3 text-slate-600">
                           {new Date(t.currentPeriodEnd).toLocaleDateString()}
@@ -733,7 +741,10 @@ export default function SuperAdminDashboard() {
                               <button
                                 type="button"
                                 disabled={busyKey === t.id}
-                                onClick={() => mutateTenant(t.id, { subscriptionStatus: 'suspended' })}
+                                onClick={() => {
+                                  setSuspendTarget(t);
+                                  setSuspendReason('Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.');
+                                }}
                                 className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold cursor-pointer"
                               >
                                 Suspend
@@ -1456,6 +1467,102 @@ export default function SuperAdminDashboard() {
                 </div>
               );
             })()}
+          </div>
+        </div>
+      )}
+
+      {/* Suspend Tenant Modal (with Reason) */}
+      {suspendTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!busyKey) setSuspendTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-rose-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-rose-100 bg-rose-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-rose-800">
+                <AlertTriangle size={18} className="shrink-0" />
+                <h3 className="font-black text-sm">Suspend Business — {suspendTarget.businessName}</h3>
+              </div>
+              <button
+                type="button"
+                disabled={!!busyKey}
+                onClick={() => setSuspendTarget(null)}
+                className="p-1 rounded-lg text-rose-500 hover:bg-rose-100 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                This immediately blocks POS, Inventory, Sales, Reports, and Storefront for <strong>{suspendTarget.businessName}</strong> and displays this reason along with the Proof of Payment upload option.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.',
+                  'Overdue subscription balance. Please pay and upload proof of payment.',
+                  'Account temporarily suspended pending verification.',
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setSuspendReason(preset)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold text-left cursor-pointer"
+                  >
+                    {preset.split('.')[0]}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1.5">
+                  Reason shown to tenant *
+                </label>
+                <textarea
+                  rows={3}
+                  value={suspendReason}
+                  onChange={(e) => setSuspendReason(e.target.value)}
+                  placeholder="Enter reason for suspension..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-rose-500 outline-none"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={!!busyKey}
+                  onClick={() => setSuspendTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!!busyKey || !suspendReason.trim()}
+                  onClick={async () => {
+                    const target = suspendTarget;
+                    const reason = suspendReason.trim();
+                    await mutateTenant(target.id, {
+                      subscriptionStatus: 'suspended',
+                      suspensionReason: reason,
+                    });
+                    setSuspendTarget(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {busyKey === suspendTarget.id ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      <span>Suspending...</span>
+                    </>
+                  ) : (
+                    <span>Suspend Immediately</span>
+                  )}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

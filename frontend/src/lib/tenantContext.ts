@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import type { StateStorage } from 'zustand/middleware';
 
 export type SubscriptionStatus = 'trial' | 'active' | 'grace' | 'suspended';
@@ -26,6 +27,7 @@ export interface TenantSessionContext {
   packageId: PackageId;
   billingCycle: BillingCycle;
   subscriptionStatus: SubscriptionStatus;
+  suspensionReason?: string;
   trialEndsAt: number;
   currentPeriodEnd: number;
   graceEndsAt: number;
@@ -45,6 +47,18 @@ const MAX_CLOCK_KEY = 'msikaflo_monotonic_clock';
 let memoryContext: TenantSessionContext | null = null;
 let isResettingTenantStores = false;
 const tenantResetListeners = new Set<(nextTenantId: string | null) => void>();
+const tenantContextListeners = new Set<() => void>();
+
+export function subscribeTenantContext(fn: () => void): () => void {
+  tenantContextListeners.add(fn);
+  return () => {
+    tenantContextListeners.delete(fn);
+  };
+}
+
+export function useTenantContext(): TenantSessionContext | null {
+  return useSyncExternalStore(subscribeTenantContext, getTenantContext, getTenantContext);
+}
 
 export function registerTenantResetHandler(fn: (nextTenantId: string | null) => void): () => void {
   tenantResetListeners.add(fn);
@@ -108,6 +122,13 @@ export function setTenantContext(ctx: TenantSessionContext | null): void {
   if (prevScope !== nextScope || ctx === null) {
     notifyTenantReset(ctx?.tenantId || null);
   }
+  tenantContextListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore subscriber errors
+    }
+  });
 }
 
 export function updateMonotonicClock(nowMs: number = Date.now()): void {

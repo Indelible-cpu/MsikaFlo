@@ -39,6 +39,7 @@ import {
   getOfflineOps,
   useSyncQueueStore 
 } from './syncQueueStore';
+import { validateCartStock } from '../utils/stockValidation';
 
 // ─── Local Date Utility ───────────────────────────────────────────────────────
 export const getLocalDateString = (d: Date = new Date()): string => {
@@ -675,6 +676,33 @@ export const useSaleStore = create<SaleState>()(
       }
     },
     addSale: async (sale) => {
+      // Enforce strict stock limits before persisting or queuing any sale (online or offline)
+      const { useProductStore } = await import('./cartStore');
+      const liveProducts = useProductStore.getState().products;
+      if (Array.isArray(sale.items) && liveProducts.length > 0) {
+        const cartItemsForValidation = sale.items.map((item: any) => ({
+          id: String(item.productId || item.id || ''),
+          name: item.name || 'Item',
+          sku: item.sku || '',
+          unitPrice: Number(item.unitPrice) || 0,
+          quantity: Number(item.quantity) || 0,
+          discount: 0,
+          isService: !!item.isService,
+          isOther: !!item.isOther,
+          materialsConsumed: Array.isArray(item.materialsConsumed)
+            ? item.materialsConsumed.map((mat: any) => ({
+                inventoryItemId: String(mat.inventoryItemId || mat.productId || ''),
+                quantityPerUnit: Number(mat.quantityPerUnit ?? mat.quantityUsed ?? 1),
+                name: mat.name || '',
+              }))
+            : undefined,
+        }));
+        const stockCheck = validateCartStock(cartItemsForValidation, liveProducts);
+        if (!stockCheck.ok) {
+          throw new Error(stockCheck.error || 'Insufficient stock to complete this sale.');
+        }
+      }
+
       // Recursively remove any undefined values from payload (Firestore strictly throws on undefined fields)
       const sanitizeFirestoreData = (data: any): any => {
         if (data === null || data === undefined) return null;
@@ -700,7 +728,11 @@ export const useSaleStore = create<SaleState>()(
 
       // Build explicit date + time strings so Dashboard and Sales page can find this sale
       // immediately offline — using accurate local date (YYYY-MM-DD)
-      const now = new Date();
+      const txCreatedAt =
+        typeof cleanedSale.createdAt === 'number' && Number.isFinite(cleanedSale.createdAt) && cleanedSale.createdAt > 0
+          ? cleanedSale.createdAt
+          : Date.now();
+      const now = new Date(txCreatedAt);
       const saleDate = getLocalDateString(now);
       const saleTime = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); // "HH:MM"
 
@@ -710,7 +742,7 @@ export const useSaleStore = create<SaleState>()(
         branchId,
         date: saleDate,
         time: saleTime,
-        createdAt: now.getTime(),
+        createdAt: txCreatedAt,
         status: 'completed',
       };
 
@@ -1139,6 +1171,8 @@ export interface CreditRecord {
   repayments: CreditRepaymentEntry[];
   dueDate: string;
   date: string;
+  time?: string;
+  createdAt?: number;
   status: 'PENDING' | 'PARTIALLY_PAID' | 'OVERDUE' | 'FULLY_PAID';
   items?: any[];
   subtotal?: number;
@@ -1246,6 +1280,8 @@ export const useCreditStore = create<CreditState>()(
             repayments: repaymentsList,
             dueDate,
             date: c.date || getLocalDateString(new Date(c.createdAt || Date.now())),
+            time: c.time || '',
+            createdAt: typeof c.createdAt === 'number' ? c.createdAt : undefined,
             status,
             items: c.items || [],
             subtotal: Number(c.subtotal) || totalAmount,

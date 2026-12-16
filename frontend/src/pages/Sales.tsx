@@ -916,6 +916,9 @@ export default function Sales() {
           customerName={reprintSale.customerName}
           customerPhone={reprintSale.customerPhone}
           invoiceNumber={reprintSale.invoiceNumber}
+          createdAt={reprintSale.createdAt}
+          transactionDate={reprintSale.date}
+          transactionTime={reprintSale.time}
           onClose={() => setReprintSale(null)}
         />
       )}

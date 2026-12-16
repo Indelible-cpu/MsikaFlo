@@ -90,7 +90,7 @@ export function getSubscriptionBannerState(): {
       isGrace: false,
       isTrial: false,
       daysRemaining: 0,
-      reason: 'Your MsikaFlo subscription is suspended. Please renew to resume operations.',
+      reason: ctx.suspensionReason?.trim() || 'Subscription expired. Pay to continue using MsikaFlo and upload your proof of payment.',
     };
   }
 

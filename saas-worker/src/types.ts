@@ -52,6 +52,8 @@ export interface TenantRecord {
   packageId: PackageId;
   billingCycle: BillingCycle;
   subscriptionStatus: SubscriptionStatus;
+  suspensionReason?: string;
+  suspendedAt?: number | null;
   trialEndsAt: number;
   currentPeriodStart: number;
   currentPeriodEnd: number;

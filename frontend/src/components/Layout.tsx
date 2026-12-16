@@ -3,7 +3,7 @@ import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Shield, Sparkles, Landmark, Building2, DollarSign, Image as ImageIcon, LifeBuoy } from 'lucide-react';
 import { query, where, onSnapshot } from 'firebase/firestore';
 import { auth, nudgeFirestoreNetwork, tenantCollection } from '../lib/firebase';
-import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, getTenantContext, useTenantContext } from '../lib/tenantContext';
 import { hasFeature, getSubscriptionBannerState } from '../lib/entitlements';
 import { useAdminNavCounts, usePlatformLogo } from '../lib/platformBranding';
 import MediaImage from './MediaImage';
@@ -21,7 +21,7 @@ import ProfilePhotoModal from './ProfilePhotoModal';
 
 export default function Layout() {
 
-  const { user, logout, loadProfile, unlockTemporarily, passwordRequests, loadPasswordRequests, authReady, needsOnlineReauth, token } = useAuthStore();
+  const { user, logout, loadProfile, loadTenantStatus, unlockTemporarily, passwordRequests, loadPasswordRequests, authReady, needsOnlineReauth, token } = useAuthStore();
   const { companyName, companyLogo, loadSettings, autoLockEnabled, workTimeStart, workTimeEnd, idleLockMinutes, currency, mraTaxEnabled } = useSettingsStore();
 
   // Use fine-grained selectors — subscribes only to what Layout needs,
@@ -43,7 +43,7 @@ export default function Layout() {
   const [pendingOnlineOrdersCount, setPendingOnlineOrdersCount] = useState(0);
   const location = useLocation();
   const navigate = useNavigate();
-  const tenantCtx = getTenantContext();
+  const tenantCtx = useTenantContext();
   const [, setTenantRecoveryTick] = useState(0);
   useEffect(() => {
     if (IS_SAAS_ENABLED && user && !user.isSuperAdmin && !tenantCtx?.tenantId) {
@@ -65,6 +65,12 @@ export default function Layout() {
   const platformLogoUrl = usePlatformLogo();
 
   // Listen to pending online orders count in real time
+  useEffect(() => {
+    if (!authReady || !IS_SAAS_ENABLED || !tenantCtx?.tenantId || isPlatformAdminOnly) return;
+    if (token === 'offline-cached-token' && !auth.currentUser) return;
+    loadTenantStatus();
+  }, [authReady, tenantCtx?.tenantId, isPlatformAdminOnly, token, loadTenantStatus]);
+
   useEffect(() => {
     if (!authReady) return;
     if (IS_SAAS_ENABLED && (!tenantCtx?.tenantId || subBanner.isBlocked)) return;
@@ -318,6 +324,12 @@ export default function Layout() {
     reattachTenantListeners();
     await syncAll(true);
   };
+
+  useEffect(() => {
+    if (!authReady || !IS_SAAS_ENABLED || !tenantCtx?.tenantId || isPlatformAdminOnly) return;
+    if (token === 'offline-cached-token' && !auth.currentUser) return;
+    loadTenantStatus();
+  }, [authReady, tenantCtx?.tenantId, isPlatformAdminOnly, token, loadTenantStatus]);
 
   useEffect(() => {
     if (!authReady) return;

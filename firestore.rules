@@ -8,11 +8,11 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isAuthenticated() && request.auth.token.isSuperAdmin == true;
+      return isAuthenticated() && request.auth.token.get('isSuperAdmin', false) == true;
     }
 
     function belongsToTenant(tenantId) {
-      return isAuthenticated() && request.auth.token.tenantId == tenantId;
+      return isAuthenticated() && request.auth.token.get('tenantId', '') == tenantId;
     }
 
     function tenantData(tenantId) {
@@ -21,7 +21,7 @@ service cloud.firestore {
 
     function isTenantUsable(tenantId) {
       return exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
-        tenantData(tenantId).subscriptionStatus in ['trial', 'active', 'grace'];
+        tenantData(tenantId).get('subscriptionStatus', '') in ['trial', 'active', 'grace'];
     }
 
     function tenantUserDoc(tenantId) {
@@ -31,12 +31,12 @@ service cloud.firestore {
     function isActiveTenantMember(tenantId) {
       return belongsToTenant(tenantId) &&
         exists(/databases/$(database)/documents/tenants/$(tenantId)/users/$(request.auth.uid)) &&
-        tenantUserDoc(tenantId).isSuspended != true &&
-        tenantUserDoc(tenantId).isActive != false;
+        tenantUserDoc(tenantId).get('isSuspended', false) != true &&
+        tenantUserDoc(tenantId).get('isActive', true) != false;
     }
 
     function tenantRole(tenantId) {
-      return isActiveTenantMember(tenantId) ? tenantUserDoc(tenantId).role : null;
+      return isActiveTenantMember(tenantId) ? tenantUserDoc(tenantId).get('role', null) : null;
     }
 
     function isTenantAdmin(tenantId) {
@@ -232,7 +232,7 @@ service cloud.firestore {
 
       match /passwordRequests/{requestId} {
         allow read: if isTenantAdmin(tenantId) || (
-          isActiveTenantMember(tenantId) && resource.data.userId == request.auth.uid
+          isActiveTenantMember(tenantId) && resource.data.get('userId', '') == request.auth.uid
         );
         allow create: if isActiveTenantMember(tenantId) &&
           request.resource.data.userId == request.auth.uid &&
@@ -269,12 +269,18 @@ service cloud.firestore {
 
     // Platform-only collections (payments, trialPhones, provisioningLogs, supportTickets, platformAuditLogs)
     match /payments/{txRef} {
-      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.tenantId == request.auth.token.tenantId);
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() &&
+        resource.data.get('tenantId', '') == request.auth.token.get('tenantId', '__none__')
+      );
       allow write: if false;
     }
 
     match /supportTickets/{ticketId} {
-      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.tenantId == request.auth.token.tenantId);
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() &&
+        resource.data.get('tenantId', '') == request.auth.token.get('tenantId', '__none__')
+      );
       allow write: if false;
     }
 

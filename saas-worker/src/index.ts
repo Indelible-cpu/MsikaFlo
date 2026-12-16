@@ -264,6 +264,8 @@ async function applyVerifiedPayment(
         packageId: pkg.id,
         billingCycle: paymentDoc.billingCycle,
         subscriptionStatus: 'active',
+        suspensionReason: '',
+        suspendedAt: null,
         currentPeriodStart: startMs,
         currentPeriodEnd: endMs,
         graceEndsAt,
@@ -309,6 +311,8 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
     if (nowMs >= graceEnd) {
       await fsSetDoc(env, `tenants/${tenant.id}`, {
         subscriptionStatus: 'suspended',
+        suspensionReason: 'Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.',
+        suspendedAt: nowMs,
         updatedAt: nowMs,
       });
       suspended += 1;
@@ -1719,6 +1723,19 @@ export default {
             if (!updates.subscriptionStatus && tenant.subscriptionStatus === 'suspended') {
               updates.subscriptionStatus = 'active';
             }
+          }
+          if (updates.subscriptionStatus === 'suspended') {
+            const customReason = typeof input.suspensionReason === 'string' ? input.suspensionReason.trim().slice(0, 300) : '';
+            updates.suspensionReason =
+              customReason || 'Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.';
+            updates.suspendedAt = Date.now();
+          } else if (
+            updates.subscriptionStatus === 'active' ||
+            updates.subscriptionStatus === 'trial' ||
+            updates.subscriptionStatus === 'grace'
+          ) {
+            updates.suspensionReason = '';
+            updates.suspendedAt = null;
           }
 
           await fsSetDoc(env, `tenants/${tenantId}`, updates);

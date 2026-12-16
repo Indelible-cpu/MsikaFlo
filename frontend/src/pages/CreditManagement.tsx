@@ -82,6 +82,9 @@ export default function CreditManagement() {
       customerId: c.customerId,
       invoiceNumber: c.invoiceNumber,
       dueDate: c.dueDate,
+      createdAt: c.createdAt,
+      transactionDate: c.date,
+      transactionTime: c.time,
       repayments: paymentHistory,
       isSettledCredit: true,
     });

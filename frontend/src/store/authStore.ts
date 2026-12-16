@@ -31,6 +31,7 @@ import {
   type TenantSessionContext,
 } from '../lib/tenantContext';
 import { removePushToken } from '../utils/pushNotifications';
+import { toast } from 'sonner';
 
 // ─── Offline Credential Cache ──────────────────────────────────────────────────
 const OFFLINE_CACHE_KEY = 'jef-offline-credential-cache';
@@ -70,6 +71,8 @@ let currentUsersTenant: string | null = null;
 let usersRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let currentPasswordReqsUnsub: (() => void) | null = null;
 let currentPasswordReqsTenant: string | null = null;
+let currentTenantStatusUnsub: (() => void) | null = null;
+let currentTenantStatusId: string | null = null;
 
 export function registerListener(unsub: () => void) {
   activeListeners.push(unsub);
@@ -89,6 +92,8 @@ export function unsubscribeAllListeners() {
   currentUsersTenant = null;
   currentPasswordReqsUnsub = null;
   currentPasswordReqsTenant = null;
+  currentTenantStatusUnsub = null;
+  currentTenantStatusId = null;
 }
 
 async function syncTenantSessionFromFirebaseUser(firebaseUser: import('firebase/auth').User): Promise<{
@@ -165,6 +170,7 @@ async function syncTenantSessionFromFirebaseUser(firebaseUser: import('firebase/
             packageId: t.packageId,
             billingCycle: t.billingCycle,
             subscriptionStatus: t.subscriptionStatus,
+            suspensionReason: typeof t.suspensionReason === 'string' ? t.suspensionReason : '',
             trialEndsAt: Number(t.trialEndsAt || 0),
             currentPeriodEnd: Number(t.currentPeriodEnd || 0),
             graceEndsAt: Number(t.graceEndsAt || 0),
@@ -198,6 +204,7 @@ async function syncTenantSessionFromFirebaseUser(firebaseUser: import('firebase/
         packageId: t.packageId || 'basic',
         billingCycle: t.billingCycle || 'monthly',
         subscriptionStatus: t.subscriptionStatus || 'trial',
+        suspensionReason: typeof t.suspensionReason === 'string' ? t.suspensionReason : '',
         trialEndsAt: Number(t.trialEndsAt || 0),
         currentPeriodEnd: Number(t.currentPeriodEnd || 0),
         graceEndsAt: Number(t.graceEndsAt || 0),
@@ -285,6 +292,7 @@ interface AuthState {
   logout: () => void;
   updateProfile: (name: string, profilePic?: string) => Promise<void>;
   loadProfile: () => Promise<void>;
+  loadTenantStatus: () => void;
   resetPassword: (userId: string, newPassword: string) => Promise<void>;
   addUser: (user: { name: string; email: string; password: string; role: string; branchId?: string }) => Promise<void>;
   deleteUser: (userId: string) => Promise<void>;
@@ -718,34 +726,40 @@ export const useAuthStore = create<AuthState>()(
         try {
           currentProfileUid = profileKey;
           const rawUnsub = onSnapshot(tenantDoc('users', state.user.id), (userDoc) => {
-            if (userDoc.exists()) {
-              const data = userDoc.data();
-              if (data.isSuspended === true || data.isActive === false) {
-                get().logout();
-                return;
+            const isFromCache = userDoc.metadata.fromCache;
+            if (!userDoc.exists()) {
+              if (!isFromCache) {
+                toast.error('Account or workspace removed. Signing out...');
+                void get().logout();
               }
-              const current = get().user;
-              const nextRole = (data.role as User['role']) || current?.role;
-              const nextBranchId = data.branchId !== undefined ? (data.branchId || 'main') : current?.branchId;
-              const roleOrBranchChanged =
-                Boolean(current) &&
-                (current?.role !== nextRole || (current?.branchId || 'main') !== (nextBranchId || 'main'));
-              if (roleOrBranchChanged && auth.currentUser) {
-                auth.currentUser.getIdToken(true).catch(() => {});
-              }
-              set((state) => ({
-                user: state.user ? {
-                  ...state.user,
-                  ...(data.name && { name: data.name }),
-                  ...(data.profilePic !== undefined && { profilePic: data.profilePic || '' }),
-                  ...(data.role && { role: data.role as User['role'] }),
-                  ...(data.branchId !== undefined && { branchId: data.branchId || 'main' }),
-                  ...(data.branchName !== undefined && { branchName: data.branchName || 'Main Branch' }),
-                  requiresPasswordChange: data.requiresPasswordChange === true,
-                  warnings: Array.isArray(data.warnings) ? data.warnings : [],
-                } : null,
-              }));
+              return;
             }
+            const data = userDoc.data();
+            if (data.isSuspended === true || data.isActive === false) {
+              get().logout();
+              return;
+            }
+            const current = get().user;
+            const nextRole = (data.role as User['role']) || current?.role;
+            const nextBranchId = data.branchId !== undefined ? (data.branchId || 'main') : current?.branchId;
+            const roleOrBranchChanged =
+              Boolean(current) &&
+              (current?.role !== nextRole || (current?.branchId || 'main') !== (nextBranchId || 'main'));
+            if (roleOrBranchChanged && auth.currentUser) {
+              auth.currentUser.getIdToken(true).catch(() => {});
+            }
+            set((state) => ({
+              user: state.user ? {
+                ...state.user,
+                ...(data.name && { name: data.name }),
+                ...(data.profilePic !== undefined && { profilePic: data.profilePic || '' }),
+                ...(data.role && { role: data.role as User['role'] }),
+                ...(data.branchId !== undefined && { branchId: data.branchId || 'main' }),
+                ...(data.branchName !== undefined && { branchName: data.branchName || 'Main Branch' }),
+                requiresPasswordChange: data.requiresPasswordChange === true,
+                warnings: Array.isArray(data.warnings) ? data.warnings : [],
+              } : null,
+            }));
           }, (err) => {
             console.warn('Failed to load profile from Firestore', err);
             currentProfileUnsub = null;
@@ -762,6 +776,107 @@ export const useAuthStore = create<AuthState>()(
           registerListener(wrappedUnsub);
         } catch (err) {
           console.warn('Failed to set up profile listener', err);
+        }
+      },
+
+      loadTenantStatus: () => {
+        if (!IS_SAAS_ENABLED) return;
+        const state = get();
+        if (!state.user || state.user.id.startsWith('local-')) return;
+        if (state.user.isSuperAdmin && !state.user.tenantId) return;
+        const tenantKey = getActiveTenantId();
+        if (!tenantKey) return;
+        if (currentTenantStatusUnsub && currentTenantStatusId === tenantKey) return;
+        if (currentTenantStatusUnsub) {
+          try { currentTenantStatusUnsub(); } catch {}
+          currentTenantStatusUnsub = null;
+        }
+        try {
+          currentTenantStatusId = tenantKey;
+          const rawUnsub = onSnapshot(doc(db, 'tenants', tenantKey), (tenantSnap) => {
+            const isFromCache = tenantSnap.metadata.fromCache;
+            if (!tenantSnap.exists()) {
+              if (!isFromCache) {
+                toast.error('Business workspace removed or deleted.', {
+                  description: 'Contact Indelible Technologies if you need assistance.',
+                });
+                void get().logout();
+              }
+              return;
+            }
+            const t = tenantSnap.data() as any;
+            const prevCtx = getTenantContext();
+            if (!prevCtx || prevCtx.tenantId !== tenantKey) return;
+
+            const nextStatus = (t.subscriptionStatus || prevCtx.subscriptionStatus) as TenantSessionContext['subscriptionStatus'];
+            const nextReason = typeof t.suspensionReason === 'string' ? t.suspensionReason : '';
+            const nextPkg = t.packageId || prevCtx.packageId;
+            const nextCycle = t.billingCycle || prevCtx.billingCycle;
+            const nextTrialEnd = Number(t.trialEndsAt ?? prevCtx.trialEndsAt);
+            const nextPeriodEnd = Number(t.currentPeriodEnd ?? prevCtx.currentPeriodEnd);
+            const nextGraceEnd = Number(t.graceEndsAt ?? prevCtx.graceEndsAt);
+            const nextEntitlements = t.entitlements || prevCtx.entitlements;
+
+            const changed =
+              prevCtx.subscriptionStatus !== nextStatus ||
+              (prevCtx.suspensionReason || '') !== nextReason ||
+              prevCtx.packageId !== nextPkg ||
+              prevCtx.billingCycle !== nextCycle ||
+              prevCtx.trialEndsAt !== nextTrialEnd ||
+              prevCtx.currentPeriodEnd !== nextPeriodEnd ||
+              prevCtx.graceEndsAt !== nextGraceEnd ||
+              JSON.stringify(prevCtx.entitlements) !== JSON.stringify(nextEntitlements);
+
+            if (changed) {
+              setTenantContext({
+                ...prevCtx,
+                packageId: nextPkg,
+                billingCycle: nextCycle,
+                subscriptionStatus: nextStatus,
+                suspensionReason: nextReason,
+                trialEndsAt: nextTrialEnd,
+                currentPeriodEnd: nextPeriodEnd,
+                graceEndsAt: nextGraceEnd,
+                entitlements: nextEntitlements,
+                lastServerSyncAt: Date.now(),
+              });
+
+              if (nextStatus === 'suspended' && prevCtx.subscriptionStatus !== 'suspended') {
+                toast.error('Workspace Suspended', {
+                  description: nextReason || 'Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.',
+                });
+              } else if (prevCtx.subscriptionStatus === 'suspended' && nextStatus !== 'suspended') {
+                toast.success('Subscription Reactivated', {
+                  description: 'Full workspace access has been restored.',
+                });
+                void get().refreshTenantSession();
+              }
+            }
+          }, (err) => {
+            console.warn('Tenant status listener notice:', err);
+            currentTenantStatusUnsub = null;
+            currentTenantStatusId = null;
+            if (err?.code === 'permission-denied' && auth.currentUser) {
+              auth.currentUser.reload().catch((reloadErr: any) => {
+                const code = reloadErr?.code || '';
+                if (code === 'auth/user-not-found' || code === 'auth/user-disabled' || code === 'auth/user-token-expired') {
+                  toast.error('Account or workspace has been removed.');
+                  void get().logout();
+                }
+              });
+            }
+          });
+          const wrappedUnsub = () => {
+            if (currentTenantStatusUnsub === wrappedUnsub) {
+              currentTenantStatusUnsub = null;
+              currentTenantStatusId = null;
+            }
+            rawUnsub();
+          };
+          currentTenantStatusUnsub = wrappedUnsub;
+          registerListener(wrappedUnsub);
+        } catch (err) {
+          console.warn('Failed to set up tenant status listener', err);
         }
       },
 

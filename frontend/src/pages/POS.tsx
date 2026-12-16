@@ -13,6 +13,13 @@ import { generateInvoiceNumber } from '../utils/invoiceNumber';
 import { toast } from 'sonner';
 import { dispatchSalePushNotification } from '../utils/pushNotifications';
 import { calcDailyRealizedProfit, getRemittanceAppreciation } from '../utils/profitUtils';
+import {
+  validateCartStock,
+  getInCartDemandForProduct,
+  getRemainingStockForProduct,
+  getMaxAllowedQuantityForCartItem,
+  canIncrementCartItem,
+} from '../utils/stockValidation';
 
 export default function POS() {
   const location = useLocation();
@@ -42,7 +49,7 @@ export default function POS() {
   const [receiptData, setReceiptData] = useState<null | {
     items: CartItem[]; subtotal: number; discount: number; taxAmount: number;
     taxName: string; taxType: string; total: number; paymentMethod: string;
-    amountPaid: number; customerName?: string; customerPhone?: string; customerId?: string; invoiceNumber: string; dueDate?: string;
+    amountPaid: number; customerName?: string; customerPhone?: string; customerId?: string; invoiceNumber: string; dueDate?: string; createdAt?: number;
   }>(null);
   const [txStatus, setTxStatus] = useState<{ type: 'success' | 'error', message: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -191,6 +198,16 @@ export default function POS() {
     return baseTotal;
   }, [cart.getTotal(), taxRate, taxType]);
 
+  const productMap = useMemo(
+    () => new Map(products.map((p) => [p.id, p])),
+    [products],
+  );
+
+  const cartStockCheck = useMemo(
+    () => validateCartStock(cart.items, products),
+    [cart.items, products],
+  );
+
   // Load stationery services (when enabled) and products when POS mounts
   useEffect(() => {
     loadProducts();
@@ -261,7 +278,6 @@ const playSound = (type: 'success' | 'error') => {
       return;
     }
 
-    const { validateCartStock } = await import('../utils/stockValidation');
     const stockCheck = validateCartStock(cart.items, products);
     if (!stockCheck.ok) {
       playSound('error');
@@ -312,6 +328,7 @@ const playSound = (type: 'success' | 'error') => {
     }
 
     const invoiceNumber = generateInvoiceNumber();
+    const txTimestamp = Date.now();
     const cartSnapshot = [...cart.items];
     const submittedPaid = paymentMethod === 'CREDIT'
       ? Number(creditInitialPayment || 0)
@@ -326,6 +343,7 @@ const playSound = (type: 'success' | 'error') => {
     beginTransactionWork();
     try {
       await addSale({
+        createdAt: txTimestamp,
         invoiceNumber,
         cashier: useAuthStore.getState().user?.name || 'Staff',
         items: cartSnapshot.map(i => {
@@ -382,6 +400,7 @@ const playSound = (type: 'success' | 'error') => {
         customerId: creditCustId,
         dueDate: creditDue,
         invoiceNumber,
+        createdAt: txTimestamp,
       });
 
       const actuallyOnline = useSyncQueueStore.getState().isOnline;
@@ -456,14 +475,24 @@ const playSound = (type: 'success' | 'error') => {
   };
 
   // Use a ref to keep the latest values without re-binding the event listener on every render
-  const shortcutsRef = useRef({ handlePayNow, cart, showHeldCarts, setShowHeldCarts, isSubmitting, searchInputRef, receiptData, handleHoldCart: () => {} });
+  const shortcutsRef = useRef({ handlePayNow, cart, showHeldCarts, setShowHeldCarts, isSubmitting, canSell: false, searchInputRef, receiptData, handleHoldCart: () => {} });
   useEffect(() => {
-    shortcutsRef.current = { handlePayNow, cart, showHeldCarts, setShowHeldCarts, isSubmitting, searchInputRef, receiptData, handleHoldCart };
+    shortcutsRef.current = {
+      handlePayNow,
+      cart,
+      showHeldCarts,
+      setShowHeldCarts,
+      isSubmitting,
+      canSell: cart.items.length > 0 && !isSubmitting && cartStockCheck.ok,
+      searchInputRef,
+      receiptData,
+      handleHoldCart,
+    };
   });
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      const { handlePayNow, cart, showHeldCarts, setShowHeldCarts, isSubmitting, searchInputRef, receiptData, handleHoldCart } = shortcutsRef.current;
+      const { handlePayNow, cart, showHeldCarts, setShowHeldCarts, canSell, searchInputRef, receiptData, handleHoldCart } = shortcutsRef.current;
       const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
       const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select';
 
@@ -472,7 +501,7 @@ const playSound = (type: 'success' | 'error') => {
         searchInputRef.current?.focus();
       } else if (e.key === 'F8' || (e.key === 'Enter' && !isTyping && cart.items.length > 0 && !receiptData && !showHeldCarts)) {
         e.preventDefault();
-        if (cart.items.length > 0 && !isSubmitting) handlePayNow();
+        if (canSell) handlePayNow();
       } else if (e.key === 'F9') {
         e.preventDefault();
         if (cart.items.length > 0) {
@@ -784,18 +813,21 @@ const playSound = (type: 'success' | 'error') => {
             ) : (
               <>
                 {filteredProducts.map(product => {
-                  const inCartQty = cart.items.find(i => i.id === product.id)?.quantity || 0;
-                  const outOfStock = !product.isService && ((product.stock ?? 0) <= 0 || inCartQty >= (product.stock ?? 0));
+                  const inCartDemand = getInCartDemandForProduct(product.id, cart.items);
+                  const availableStock = Math.max(0, Number(product.stock) || 0);
+                  const outOfStock = !product.isService && (availableStock <= 0 || inCartDemand >= availableStock);
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={product.id}
+                      disabled={outOfStock}
                       onClick={() => {
                         if (outOfStock) {
                           playSound('error');
                           toast.error('Insufficient stock', {
-                            description: (product.stock ?? 0) <= 0
+                            description: availableStock <= 0
                               ? `${product.name} is out of stock.`
-                              : `Maximum available (${product.stock}) already in cart.`,
+                              : `Maximum available (${availableStock}) already in cart.`,
                           });
                           return;
                         }
@@ -807,17 +839,17 @@ const playSound = (type: 'success' | 'error') => {
                         }
                         setSearchTerm('');
                       }}
-                      className={`border p-3 rounded-lg flex flex-col justify-between h-32 transition ${
+                      className={`border p-3 rounded-lg flex flex-col justify-between h-32 text-left transition ${
                         outOfStock
                           ? 'opacity-50 cursor-not-allowed bg-gray-50'
                           : 'cursor-pointer hover:border-primary hover:shadow-md bg-white'
                       }`}
                     >
-                      <div>
+                      <div className="w-full">
                         <h3 className="font-semibold text-sm line-clamp-2">{product.name}</h3>
                         <span className="text-xs text-gray-500">{product.sku}</span>
                       </div>
-                      <div className="flex justify-between items-end">
+                      <div className="flex justify-between items-end w-full">
                         <div className="font-bold text-primary text-sm">{settings.currency} {product.sellingPrice.toLocaleString()}</div>
                         {!product.isService && (
                           <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
@@ -828,31 +860,51 @@ const playSound = (type: 'success' | 'error') => {
                         )}
                         {product.isService && <span className="text-xs bg-purple-100 text-purple-600 px-1.5 py-0.5 rounded-full">Service</span>}
                       </div>
-                      {outOfStock && <div className="text-xs text-red-500 font-semibold text-center">Out of Stock</div>}
-                    </div>
+                      {outOfStock && (
+                        <div className="text-xs text-red-500 font-semibold text-center w-full">
+                          {availableStock <= 0 ? 'Out of Stock' : `Max in Cart (${inCartDemand}/${availableStock})`}
+                        </div>
+                      )}
+                    </button>
                   );
                 })}
 
                 {/* Stationery Service Cards */}
-                {filteredStationeryServices.map(svc => (
-                  <div
-                    key={svc.id}
-                    onClick={() => handleAddStationeryToCart(svc)}
-                    className="border-2 border-blue-200 p-3 rounded-lg flex flex-col justify-between h-32 cursor-pointer hover:border-blue-500 hover:shadow-md bg-blue-50 transition"
-                  >
-                    <div>
-                      <div className="flex items-center gap-1 mb-0.5">
-                        <Printer size={12} className="text-blue-600" />
-                        <span className="text-[10px] font-semibold text-blue-600 uppercase">Stationery</span>
+                {filteredStationeryServices.map(svc => {
+                  const svcOutOfStock = svc.materialsUsed.some((mat) => {
+                    const prod = productMap.get(mat.inventoryItemId);
+                    if (!prod || prod.isService) return false;
+                    return getRemainingStockForProduct(prod, cart.items) < (Number(mat.quantityPerUnit) || 0);
+                  });
+                  return (
+                    <button
+                      type="button"
+                      key={svc.id}
+                      disabled={svcOutOfStock}
+                      onClick={() => handleAddStationeryToCart(svc)}
+                      className={`border-2 p-3 rounded-lg flex flex-col justify-between h-32 text-left transition ${
+                        svcOutOfStock
+                          ? 'border-gray-200 bg-gray-50 opacity-50 cursor-not-allowed'
+                          : 'border-blue-200 cursor-pointer hover:border-blue-500 hover:shadow-md bg-blue-50'
+                      }`}
+                    >
+                      <div className="w-full">
+                        <div className="flex items-center gap-1 mb-0.5">
+                          <Printer size={12} className="text-blue-600" />
+                          <span className="text-[10px] font-semibold text-blue-600 uppercase">Stationery</span>
+                        </div>
+                        <h3 className="font-semibold text-sm line-clamp-2">{svc.serviceName}</h3>
                       </div>
-                      <h3 className="font-semibold text-sm line-clamp-2">{svc.serviceName}</h3>
-                    </div>
-                    <div className="flex justify-between items-end">
-                      <div className="font-bold text-blue-700 text-sm">{settings.currency} {svc.sellingPrice.toLocaleString()}/{svc.unit || 'unit'}</div>
-                      <Plus size={16} className="text-blue-500" />
-                    </div>
-                  </div>
-                ))}
+                      <div className="flex justify-between items-end w-full">
+                        <div className="font-bold text-blue-700 text-sm">{settings.currency} {svc.sellingPrice.toLocaleString()}/{svc.unit || 'unit'}</div>
+                        {!svcOutOfStock && <Plus size={16} className="text-blue-500" />}
+                      </div>
+                      {svcOutOfStock && (
+                        <div className="text-xs text-red-500 font-semibold text-center w-full">Material Out of Stock</div>
+                      )}
+                    </button>
+                  );
+                })}
               </>
             )}
           </div>
@@ -879,18 +931,36 @@ const playSound = (type: 'success' | 'error') => {
             {cart.items.length === 0 ? (
               <div className="text-center text-gray-500 mt-10">Cart is empty</div>
             ) : (
-              cart.items.map((item: CartItem) => (
-                <div key={item.id} className="flex justify-between items-start border-b pb-4">
+              cart.items.map((item: CartItem) => {
+                const maxAllowedQty = getMaxAllowedQuantityForCartItem(item, cart.items, products);
+                const canIncrement = canIncrementCartItem(item, cart.items, products);
+                const isOverStock = Number.isFinite(maxAllowedQty) && item.quantity > maxAllowedQty;
+                const isAtStockLimit = Number.isFinite(maxAllowedQty) && item.quantity >= maxAllowedQty;
+                return (
+                <div key={item.id} className={`flex justify-between items-start border-b pb-4 ${isOverStock ? 'bg-red-50/80 -mx-2 px-2 py-2 rounded-lg border-red-200' : ''}`}>
                   <div className="flex-1">
                     <h4 className="font-medium">{item.name}</h4>
                     <div className="text-sm text-gray-500">{settings.currency} {item.unitPrice.toLocaleString()}</div>
+                    {isAtStockLimit && (
+                      <div className={`text-[11px] font-semibold mt-0.5 ${isOverStock ? 'text-red-600' : 'text-amber-600'}`}>
+                        {isOverStock
+                          ? `Exceeds stock (${item.quantity} > ${maxAllowedQty} available)`
+                          : `Max stock reached (${item.quantity}/${maxAllowedQty})`}
+                      </div>
+                    )}
                     <div className="flex items-center gap-2 mt-2">
-                      <button onClick={() => cart.updateQuantity(item.id, item.quantity - 1)} className="p-1 bg-gray-100 rounded hover:bg-gray-200">
+                      <button
+                        type="button"
+                        disabled={item.quantity <= 1}
+                        onClick={() => cart.updateQuantity(item.id, item.quantity - 1)}
+                        className="p-1 bg-gray-100 rounded hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
                         <Minus size={16} />
                       </button>
                       <input 
                         type="number"
                         min={1}
+                        max={Number.isFinite(maxAllowedQty) ? maxAllowedQty : undefined}
                         value={item.quantity} 
                         onChange={(e) => {
                           const nextQty = Math.max(1, Math.floor(Number(e.target.value) || 1));
@@ -901,9 +971,11 @@ const playSound = (type: 'success' | 'error') => {
                           }
                         }}
                         onFocus={(e) => e.target.select()}
-                        className="w-12 text-center font-medium border rounded outline-none p-1 no-spinners"
+                        className={`w-12 text-center font-medium border rounded outline-none p-1 no-spinners ${isOverStock ? 'border-red-400 text-red-700 bg-white' : ''}`}
                       />
                       <button
+                        type="button"
+                        disabled={!canIncrement}
                         onClick={() => {
                           const res = cart.updateQuantity(item.id, item.quantity + 1);
                           if (!res.ok) {
@@ -911,7 +983,8 @@ const playSound = (type: 'success' | 'error') => {
                             toast.error('Stock limit reached', { description: res.error });
                           }
                         }}
-                        className="p-1 bg-gray-100 rounded hover:bg-gray-200"
+                        className="p-1 bg-gray-100 rounded hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-gray-100"
+                        title={canIncrement ? 'Increase quantity' : 'Maximum available stock reached'}
                       >
                         <Plus size={16} />
                       </button>
@@ -926,7 +999,8 @@ const playSound = (type: 'success' | 'error') => {
                     </div>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
           
@@ -1190,6 +1264,13 @@ const playSound = (type: 'success' | 'error') => {
               </div>
             </div>
             
+            {cart.items.length > 0 && !cartStockCheck.ok && (
+              <div className="mx-4 mt-2 p-2.5 bg-red-50 border border-red-300 text-red-700 rounded-lg text-xs font-semibold flex items-center gap-2">
+                <AlertCircle size={16} className="shrink-0" />
+                <span>{cartStockCheck.error}</span>
+              </div>
+            )}
+
             <div ref={cartActionsRef} className="p-4 border-t grid grid-cols-3 gap-2 bg-gray-100 rounded-b-lg">
               <button 
                 onClick={cart.clearCart}
@@ -1211,10 +1292,10 @@ const playSound = (type: 'success' | 'error') => {
               </button>
               <button 
                 onClick={handlePayNow}
-                className={`p-3 text-white rounded-lg font-bold transition shadow-md disabled:opacity-50 flex flex-col items-center justify-center gap-1 ${
+                className={`p-3 text-white rounded-lg font-bold transition shadow-md disabled:opacity-50 disabled:cursor-not-allowed flex flex-col items-center justify-center gap-1 ${
                   paymentMethod === 'CREDIT' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-primary hover:bg-blue-700'
                 }`}
-                disabled={cart.items.length === 0 || isSubmitting}
+                disabled={cart.items.length === 0 || isSubmitting || !cartStockCheck.ok}
               >
                 <span>{isSubmitting ? 'Processing...' : paymentMethod === 'CREDIT' ? 'Complete Credit Sale' : 'Pay Now'}</span>
                 <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded text-white font-normal">F8</span>

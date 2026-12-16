@@ -295,7 +295,7 @@ export const useCartStore = create<CartState>()(
       addItem: (newItem: CartItem) => {
         const state = get();
         const existing = state.items.find((i: CartItem) => i.id === newItem.id);
-        const addQty = Math.max(1, Number(newItem.quantity) || 1);
+        const addQty = Math.max(1, Math.floor(Number(newItem.quantity) || 1));
         const nextItems = existing
           ? state.items.map((i: CartItem) =>
               i.id === newItem.id ? { ...i, quantity: i.quantity + addQty } : i,
@@ -314,12 +314,18 @@ export const useCartStore = create<CartState>()(
       updateQuantity: (id: string, quantity: number) => {
         const cleanQty = Math.max(1, Math.floor(Number(quantity) || 1));
         const state = get();
+        const existing = state.items.find((i: CartItem) => i.id === id);
+        if (!existing) return { ok: false, error: 'Item not found in cart.' };
+
         const nextItems = state.items.map((i: CartItem) =>
           i.id === id ? { ...i, quantity: cleanQty } : i,
         );
-        const check = validateCartStock(nextItems, useProductStore.getState().products);
-        if (!check.ok) {
-          return { ok: false, error: check.error };
+        // Always allow decreasing an over-stock item so cashiers can bring it back within stock
+        if (cleanQty >= existing.quantity) {
+          const check = validateCartStock(nextItems, useProductStore.getState().products);
+          if (!check.ok) {
+            return { ok: false, error: check.error };
+          }
         }
         set({ items: nextItems });
         setActiveCartItemCount(nextItems.length);

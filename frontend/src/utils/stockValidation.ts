@@ -84,3 +84,45 @@ export function getRemainingStockForProduct(product: Product, items: CartItem[])
   const used = getInCartDemandForProduct(product.id, items);
   return Math.max(0, available - used);
 }
+
+export function getMaxAllowedQuantityForCartItem(
+  item: CartItem,
+  allItems: CartItem[],
+  products: Product[],
+): number {
+  if (item.isOther) return Number.POSITIVE_INFINITY;
+  const productMap = new Map(products.map((p) => [p.id, p]));
+  const otherItems = allItems.filter((i) => i.id !== item.id);
+
+  if (item.materialsConsumed && item.materialsConsumed.length > 0) {
+    let minAllowed = Number.POSITIVE_INFINITY;
+    for (const mat of item.materialsConsumed) {
+      const prod = productMap.get(mat.inventoryItemId);
+      if (!prod || prod.isService) continue;
+      const perUnit = Number(mat.quantityPerUnit) || 0;
+      if (perUnit <= 0) continue;
+      const available = Math.max(0, Number(prod.stock) || 0);
+      const usedByOthers = getInCartDemandForProduct(prod.id, otherItems);
+      const remaining = Math.max(0, available - usedByOthers);
+      minAllowed = Math.min(minAllowed, Math.floor(remaining / perUnit));
+    }
+    return minAllowed;
+  }
+
+  if (item.isService) return Number.POSITIVE_INFINITY;
+
+  const prod = productMap.get(item.id);
+  if (!prod || prod.isService) return Number.POSITIVE_INFINITY;
+  const available = Math.max(0, Number(prod.stock) || 0);
+  const usedByOthers = getInCartDemandForProduct(prod.id, otherItems);
+  return Math.max(0, Math.floor(available - usedByOthers));
+}
+
+export function canIncrementCartItem(
+  item: CartItem,
+  allItems: CartItem[],
+  products: Product[],
+): boolean {
+  const maxAllowed = getMaxAllowedQuantityForCartItem(item, allItems, products);
+  return (Number(item.quantity) || 0) < maxAllowed;
+}

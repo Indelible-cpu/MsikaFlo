@@ -1,6 +1,6 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
-import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, useTenantContext } from '../lib/tenantContext';
 import {
   getSubscriptionBannerState,
   hasFeature,
@@ -43,7 +43,7 @@ export default function ProtectedRoute({
     return <Navigate to="/change-password" replace />;
   }
 
-  const tenantCtx = getTenantContext();
+  const tenantCtx = useTenantContext();
   const isSuperAdmin = user.isSuperAdmin === true || tenantCtx?.isSuperAdmin === true;
   const isStandaloneSuperAdmin = IS_SAAS_ENABLED && isSuperAdmin && !tenantCtx?.tenantId;
 

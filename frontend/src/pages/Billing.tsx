@@ -9,6 +9,8 @@ import {
   Eye,
   HelpCircle,
   Loader2,
+  Mail,
+  Phone,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -21,7 +23,7 @@ import { toast } from 'sonner';
 import { auth } from '../lib/firebase';
 import {
   SAAS_API_URL,
-  getTenantContext,
+  useTenantContext,
   type BillingCycle,
   type PackageId,
 } from '../lib/tenantContext';
@@ -91,11 +93,23 @@ const FALLBACK_ACCOUNTS: BillingAccountChannel[] = [
   },
 ];
 
+const SUPPORT_WHATSAPP_URL = 'https://wa.me/265993732694';
+const SUPPORT_PHONE_URI = 'tel:+265993732694';
+const SUPPORT_EMAIL = 'indelibletechnologiesmw@gmail.com';
+
+function WhatsAppIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M12.031 2c-5.516 0-9.969 4.453-9.969 9.969 0 1.766.469 3.484 1.344 5l-1.406 5.156 5.281-1.375c1.469.797 3.109 1.219 4.75 1.219 5.516 0 9.969-4.453 9.969-9.969S17.547 2 12.031 2zm5.813 14.125c-.25.703-1.438 1.344-2 1.422-.516.078-1.172.109-1.891-.125-.438-.141-.984-.328-1.703-.641-2.984-1.297-4.938-4.313-5.094-4.516-.141-.203-1.219-1.625-1.219-3.094s.766-2.188 1.047-2.484c.266-.297.594-.375.797-.375.203 0 .391 0 .563.016.188.016.438-.078.672.5.25.609.859 2.094.938 2.25.078.156.125.328.016.531-.094.203-.156.328-.313.5-.156.188-.328.406-.469.547-.156.156-.313.328-.141.641.188.313.813 1.344 1.75 2.172 1.203 1.078 2.219 1.406 2.531 1.563.313.156.5.125.688-.078.188-.219.797-.938 1.016-1.25.219-.313.422-.266.719-.156.297.109 1.875.891 2.188 1.047.313.156.531.234.609.359.078.125.078.734-.172 1.438z" />
+    </svg>
+  );
+}
+
 export default function Billing() {
   const { refreshTenantSession, user, logout } = useAuthStore();
   const { pendingCount, isSyncing, syncAll } = useSyncEngine();
 
-  const ctx = getTenantContext();
+  const ctx = useTenantContext();
   const banner = getSubscriptionBannerState();
 
   const [selectedPkg, setSelectedPkg] = useState<PackageId>(ctx?.packageId || 'professional');
@@ -108,6 +122,9 @@ export default function Billing() {
   const [notes, setNotes] = useState('');
   const [proofImage, setProofImage] = useState('');
   const proofInputRef = useRef<HTMLInputElement>(null);
+  const paymentProofSectionRef = useRef<HTMLFormElement>(null);
+  const referenceInputRef = useRef<HTMLInputElement>(null);
+  const [highlightProofUpload, setHighlightProofUpload] = useState(false);
   const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
 
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
@@ -242,6 +259,15 @@ export default function Billing() {
     }
   };
 
+  const scrollToProofUpload = () => {
+    paymentProofSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightProofUpload(true);
+    setTimeout(() => {
+      referenceInputRef.current?.focus();
+    }, 350);
+    setTimeout(() => setHighlightProofUpload(false), 3000);
+  };
+
   return (
     <div className="p-3 sm:p-6 max-w-5xl mx-auto space-y-6 pb-24">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -281,22 +307,68 @@ export default function Billing() {
             <div className="w-11 h-11 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center shrink-0">
               <ShieldAlert className="text-rose-600" size={24} />
             </div>
-            <div className="flex-1 space-y-1.5">
+            <div className="flex-1 space-y-2">
               <h2 className="font-black text-base sm:text-lg text-rose-900">
                 {ctx?.subscriptionStatus === 'suspended'
                   ? `Account Suspended — ${ctx.businessName}`
                   : 'Workspace Access Restricted'}
               </h2>
-              <p className="text-xs sm:text-sm text-rose-800 leading-relaxed">
-                {ctx?.subscriptionStatus === 'suspended'
-                  ? `Your business subscription is currently suspended. POS checkout, Inventory, Sales, Reports, and Storefront cannot be used until your subscription is renewed and activated by Indelible Technologies.`
-                  : banner.reason}
-              </p>
-              <p className="text-xs text-rose-700 font-semibold">
+              <div className="p-3 rounded-xl bg-white/90 border border-rose-200 text-xs sm:text-sm text-rose-950">
+                <span className="font-black uppercase text-[11px] tracking-wider text-rose-700 block mb-0.5">
+                  Reason for Suspension
+                </span>
+                <p className="font-semibold leading-relaxed">
+                  {ctx?.subscriptionStatus === 'suspended'
+                    ? (ctx.suspensionReason?.trim() || 'Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.')
+                    : banner.reason}
+                </p>
+              </div>
+              <p className="text-xs text-rose-800 leading-relaxed">
                 {user?.role === 'ADMIN'
-                  ? 'Pay for your plan below and submit your payment proof to restore full access, or click Sync License Status if you have already been reactivated.'
-                  : 'Please ask your Business Administrator to renew the subscription, or sign out below.'}
+                  ? 'Pay for your plan below and upload your proof of payment to restore full access, or contact support immediately using the icons below.'
+                  : 'Please ask your Business Administrator to pay and upload proof of payment, or contact support immediately using the icons below.'}
               </p>
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                {user?.role === 'ADMIN' && (
+                  <button
+                    type="button"
+                    onClick={scrollToProofUpload}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition"
+                  >
+                    <Upload size={14} />
+                    <span>Upload Proof of Payment</span>
+                  </button>
+                )}
+
+                <a
+                  href={SUPPORT_WHATSAPP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="WhatsApp Support"
+                  title="Chat on WhatsApp"
+                  className="w-9 h-9 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white inline-flex items-center justify-center shadow-xs transition"
+                >
+                  <WhatsAppIcon className="w-5 h-5" />
+                </a>
+
+                <a
+                  href={SUPPORT_PHONE_URI}
+                  aria-label="Call Support"
+                  title="Call Support"
+                  className="w-9 h-9 rounded-xl bg-slate-900 hover:bg-slate-800 text-white inline-flex items-center justify-center shadow-xs transition"
+                >
+                  <Phone size={16} />
+                </a>
+
+                <a
+                  href={`mailto:${SUPPORT_EMAIL}`}
+                  className="px-3 py-2 rounded-xl bg-white hover:bg-rose-100/60 border border-rose-200 text-rose-900 text-xs font-bold inline-flex items-center gap-1.5 transition"
+                >
+                  <Mail size={14} className="text-rose-600 shrink-0" />
+                  <span>{SUPPORT_EMAIL}</span>
+                </a>
+              </div>
             </div>
             <button
               type="button"
@@ -476,7 +548,14 @@ export default function Billing() {
             </div>
 
             {/* Step 3: Submit Proof */}
-            <form onSubmit={handleSubmitProof} className="space-y-3 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+            <form
+              id="payment-proof-section"
+              ref={paymentProofSectionRef}
+              onSubmit={handleSubmitProof}
+              className={`space-y-3 p-4 rounded-2xl bg-slate-50 border transition ${
+                highlightProofUpload ? 'border-blue-600 ring-2 ring-blue-500/40' : 'border-slate-200'
+              }`}
+            >
               <div className="text-xs font-black uppercase tracking-wider text-slate-500">
                 2. Submit Transaction Reference For Activation
               </div>
@@ -484,6 +563,7 @@ export default function Billing() {
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Transaction Reference / ID *</label>
                   <input
+                    ref={referenceInputRef}
                     type="text"
                     required
                     value={referenceId}
@@ -663,9 +743,38 @@ export default function Billing() {
 
       {/* Indelible Support Request */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
-        <h3 className="font-black text-slate-800 text-sm flex items-center gap-2">
-          <HelpCircle size={17} className="text-blue-600" /> Contact Indelible Technologies Support
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="font-black text-slate-800 text-sm flex items-center gap-2">
+            <HelpCircle size={17} className="text-blue-600" /> Contact Indelible Technologies Support
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={SUPPORT_WHATSAPP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="WhatsApp Support"
+              title="Chat on WhatsApp"
+              className="w-8 h-8 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-white inline-flex items-center justify-center transition"
+            >
+              <WhatsAppIcon className="w-4 h-4" />
+            </a>
+            <a
+              href={SUPPORT_PHONE_URI}
+              aria-label="Call Support"
+              title="Call Support"
+              className="w-8 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 text-white inline-flex items-center justify-center transition"
+            >
+              <Phone size={15} />
+            </a>
+            <a
+              href={`mailto:${SUPPORT_EMAIL}`}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+            >
+              <Mail size={13} className="text-blue-600 shrink-0" />
+              <span>{SUPPORT_EMAIL}</span>
+            </a>
+          </div>
+        </div>
         <form onSubmit={handleSupportSubmit} className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
