@@ -975,35 +975,35 @@ export default function SuperAdminDashboard() {
 
               {/* KPI Cards (shown exclusively on Dashboard) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs transition-all">
+                <div className="bg-gradient-to-br from-emerald-50/90 via-white to-white rounded-2xl border border-emerald-200/80 border-t-4 border-t-emerald-500 p-5 shadow-xs transition-all">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">Monthly Recurring Revenue</span>
-                    <span className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
+                    <span className="text-[11px] text-emerald-900/75 font-bold uppercase tracking-wider">Monthly Recurring Revenue</span>
+                    <span className="w-9 h-9 rounded-xl bg-emerald-100/90 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
                       <DollarSign size={17} />
                     </span>
                   </div>
                   <p className="text-2xl font-black text-slate-900 mt-2 tabular-nums">
                     MK {data.kpis.mrrMwk.toLocaleString()}
                   </p>
-                  <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                  <div className="mt-2 pt-2 border-t border-emerald-100/80 flex items-center justify-between text-[11px] text-slate-600">
                     <span>Annualized (ARR)</span>
-                    <span className="font-bold text-slate-700 tabular-nums">MK {data.kpis.arrMwk.toLocaleString()}</span>
+                    <span className="font-bold text-emerald-800 tabular-nums">MK {data.kpis.arrMwk.toLocaleString()}</span>
                   </div>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setSearchParams({ tab: 'tenants' })}
-                  className="bg-white hover:border-blue-300 hover:shadow-md hover:-translate-y-0.5 rounded-2xl border border-slate-200/90 p-5 shadow-xs text-left transition-all cursor-pointer group"
+                  className="bg-gradient-to-br from-blue-50/90 via-white to-white hover:border-blue-300 hover:shadow-md hover:-translate-y-0.5 rounded-2xl border border-blue-200/80 border-t-4 border-t-blue-600 p-5 shadow-xs text-left transition-all cursor-pointer group"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">Subscribed Businesses</span>
-                    <span className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center shrink-0 group-hover:bg-blue-600 group-hover:text-white transition-colors">
+                    <span className="text-[11px] text-blue-900/75 font-bold uppercase tracking-wider">Subscribed Businesses</span>
+                    <span className="w-9 h-9 rounded-xl bg-blue-100/90 border border-blue-200 text-blue-700 flex items-center justify-center shrink-0 group-hover:bg-blue-600 group-hover:text-white transition-colors">
                       <Building2 size={17} />
                     </span>
                   </div>
                   <p className="text-2xl font-black text-slate-900 mt-2 tabular-nums">{data.kpis.totalTenants}</p>
-                  <div className="mt-2 pt-2 border-t border-slate-100 flex items-center gap-2 text-[11px] text-slate-600 font-medium">
+                  <div className="mt-2 pt-2 border-t border-blue-100/80 flex items-center gap-2 text-[11px] text-slate-600 font-medium">
                     <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> {data.kpis.active} Active</span>
                     <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-blue-500" /> {data.kpis.trial} Trial</span>
                     <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-500" /> {data.kpis.suspended} Locked</span>
@@ -1013,19 +1013,19 @@ export default function SuperAdminDashboard() {
                 <button
                   type="button"
                   onClick={() => setSearchParams({ tab: 'payments' })}
-                  className="bg-white hover:border-indigo-300 hover:shadow-md hover:-translate-y-0.5 rounded-2xl border border-slate-200/90 p-5 shadow-xs text-left transition-all cursor-pointer group"
+                  className="bg-gradient-to-br from-indigo-50/90 via-white to-white hover:border-indigo-300 hover:shadow-md hover:-translate-y-0.5 rounded-2xl border border-indigo-200/80 border-t-4 border-t-indigo-600 p-5 shadow-xs text-left transition-all cursor-pointer group"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">Verified Collections</span>
-                    <span className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center shrink-0 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
+                    <span className="text-[11px] text-indigo-900/75 font-bold uppercase tracking-wider">Verified Collections</span>
+                    <span className="w-9 h-9 rounded-xl bg-indigo-100/90 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
                       <CreditCard size={17} />
                     </span>
                   </div>
                   <p className="text-2xl font-black text-slate-900 mt-2 tabular-nums">
                     MK {data.kpis.verifiedRevenueMwk.toLocaleString()}
                   </p>
-                  <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
-                    <span className={data.kpis.pendingManualPayments > 0 ? 'text-amber-700 font-bold' : 'text-slate-500'}>
+                  <div className="mt-2 pt-2 border-t border-indigo-100/80 flex items-center justify-between text-[11px]">
+                    <span className={data.kpis.pendingManualPayments > 0 ? 'text-amber-700 font-bold' : 'text-indigo-800/75 font-medium'}>
                       {data.kpis.pendingManualPayments} manual proof(s) awaiting review
                     </span>
                   </div>
@@ -1034,18 +1034,18 @@ export default function SuperAdminDashboard() {
                 <button
                   type="button"
                   onClick={() => setSearchParams({ tab: 'support' })}
-                  className="bg-white hover:border-slate-300 hover:shadow-md hover:-translate-y-0.5 rounded-2xl border border-slate-200/90 p-5 shadow-xs text-left transition-all cursor-pointer group"
+                  className="bg-gradient-to-br from-rose-50/85 via-white to-white hover:border-rose-300 hover:shadow-md hover:-translate-y-0.5 rounded-2xl border border-rose-200/80 border-t-4 border-t-rose-500 p-5 shadow-xs text-left transition-all cursor-pointer group"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500 font-bold uppercase tracking-wider">Platform Health</span>
-                    <span className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-100 text-rose-600 flex items-center justify-center shrink-0 group-hover:bg-rose-600 group-hover:text-white transition-colors">
+                    <span className="text-[11px] text-rose-900/75 font-bold uppercase tracking-wider">Platform Health</span>
+                    <span className="w-9 h-9 rounded-xl bg-rose-100/90 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0 group-hover:bg-rose-600 group-hover:text-white transition-colors">
                       <Activity size={17} />
                     </span>
                   </div>
                   <p className="text-2xl font-black text-slate-900 mt-2 tabular-nums">
                     {data.kpis.openSupportTickets} Open Help Request{data.kpis.openSupportTickets === 1 ? '' : 's'}
                   </p>
-                  <div className="mt-2 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
+                  <div className="mt-2 pt-2 border-t border-rose-100/80 text-[11px] text-slate-600 font-medium">
                     {data.kpis.failedProvisions} failed provision log(s)
                   </div>
                 </button>
@@ -1082,21 +1082,29 @@ export default function SuperAdminDashboard() {
 
                 {analytics ? (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3">
+                    <div className="bg-white rounded-2xl border border-emerald-200/80 border-t-4 border-t-emerald-500 p-5 shadow-xs space-y-3">
                       <div className="flex items-center justify-between">
                         <h4 className="font-black text-xs text-slate-800">Plan Mix &amp; 7-Day New Business Signups</h4>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-[10px] font-bold text-emerald-700">Onboarding</span>
+                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-100/80 text-[10px] font-bold text-emerald-800">Onboarding</span>
                       </div>
                       <div className="grid grid-cols-3 gap-2.5">
-                        {analytics.packageBreakdown.map((pkg) => (
-                          <div key={pkg.packageId} className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 text-xs">
-                            <div className="font-bold text-slate-600 text-[11px]">{pkg.label}</div>
-                            <div className="text-lg font-black text-blue-700 tabular-nums mt-0.5">{pkg.total}</div>
-                            <div className="text-[10px] text-slate-500">
-                              {pkg.active}A &bull; {pkg.trial}T &bull; {pkg.locked}L
+                        {analytics.packageBreakdown.map((pkg) => {
+                          const tone =
+                            pkg.packageId === 'enterprise'
+                              ? 'bg-indigo-50/90 border-indigo-200/90 text-indigo-700'
+                              : pkg.packageId === 'professional'
+                                ? 'bg-blue-50/90 border-blue-200/90 text-blue-700'
+                                : 'bg-sky-50/90 border-sky-200/90 text-sky-700';
+                          return (
+                            <div key={pkg.packageId} className={`p-3 rounded-xl border text-xs ${tone}`}>
+                              <div className="font-bold text-slate-700 text-[11px]">{pkg.label}</div>
+                              <div className="text-lg font-black tabular-nums mt-0.5">{pkg.total}</div>
+                              <div className="text-[10px] text-slate-600">
+                                {pkg.active}A &bull; {pkg.trial}T &bull; {pkg.locked}L
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                       <div className="h-44 w-full">
                         <ResponsiveContainer width="100%" height="100%">
@@ -1111,10 +1119,10 @@ export default function SuperAdminDashboard() {
                       </div>
                     </div>
 
-                    <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3">
+                    <div className="bg-white rounded-2xl border border-blue-200/80 border-t-4 border-t-blue-600 p-5 shadow-xs space-y-3">
                       <div className="flex items-center justify-between">
                         <h4 className="font-black text-xs text-slate-800">7-Day Verified Subscription Collections</h4>
-                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-[10px] font-bold text-indigo-700">MWK</span>
+                        <span className="px-2.5 py-0.5 rounded-full bg-indigo-100/80 text-[10px] font-bold text-indigo-800">MWK</span>
                       </div>
                       <div className="h-60 w-full">
                         <ResponsiveContainer width="100%" height="100%">
@@ -1638,13 +1646,28 @@ export default function SuperAdminDashboard() {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
               {data.packages.map((pkg) => {
                 const pricing = getPackageEffectivePricing(pkg);
-                const isFeatured = pkg.id === 'professional';
+                const tierTheme =
+                  pkg.id === 'enterprise'
+                    ? {
+                        card: 'bg-gradient-to-b from-indigo-50/70 via-white to-white border-indigo-200 border-t-4 border-t-indigo-600',
+                        priceBox: 'bg-indigo-50/70 border-indigo-100',
+                        priceText: 'text-indigo-700',
+                      }
+                    : pkg.id === 'professional'
+                      ? {
+                          card: 'bg-gradient-to-b from-blue-50/80 via-white to-white border-blue-300 border-t-4 border-t-blue-600 ring-1 ring-blue-100',
+                          priceBox: 'bg-blue-50/80 border-blue-100',
+                          priceText: 'text-blue-700',
+                        }
+                      : {
+                          card: 'bg-gradient-to-b from-sky-50/60 via-white to-white border-sky-200 border-t-4 border-t-sky-500',
+                          priceBox: 'bg-sky-50/70 border-sky-100',
+                          priceText: 'text-sky-700',
+                        };
                 return (
                   <div
                     key={pkg.id}
-                    className={`bg-white rounded-2xl border p-5 flex flex-col justify-between gap-4 shadow-xs transition-all hover:shadow-md ${
-                      isFeatured ? 'border-blue-300 ring-1 ring-blue-100' : 'border-slate-200/90'
-                    }`}
+                    className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 shadow-xs transition-all hover:shadow-md ${tierTheme.card}`}
                   >
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-2">
@@ -1666,13 +1689,13 @@ export default function SuperAdminDashboard() {
 
                       <p className="text-xs text-slate-500 min-h-[32px]">{pkg.tagline}</p>
 
-                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-0.5">
+                      <div className={`p-3 rounded-xl border space-y-0.5 ${tierTheme.priceBox}`}>
                         {pricing.promoActive && (
                           <div className="text-[11px] text-slate-400 line-through tabular-nums">
                             Regular: MK {pricing.regularMonthly.toLocaleString()}/mo &bull; MK {pricing.regularAnnual.toLocaleString()}/yr
                           </div>
                         )}
-                        <div className="text-sm font-black text-blue-700 tabular-nums">
+                        <div className={`text-sm font-black tabular-nums ${tierTheme.priceText}`}>
                           MK {pricing.monthlyPriceMwk.toLocaleString()}/mo &bull; MK {pricing.annualPriceMwk.toLocaleString()}/yr
                         </div>
                         {pricing.promoActive && pricing.endsAt && (
