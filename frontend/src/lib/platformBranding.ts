@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { auth } from './firebase';
 import { SAAS_API_URL } from './tenantContext';
 
 const BRANDING_CACHE_KEY = 'msikaflo-platform-logo';
 const BRANDING_EVENT = 'msikaflo-branding-updated';
 const ADMIN_COUNTS_EVENT = 'msikaflo-admin-counts';
+const ADMIN_NOTIFS_EVENT = 'msikaflo-admin-notifications';
 
 export interface AdminNavCounts {
   tenants?: number;
@@ -13,7 +15,21 @@ export interface AdminNavCounts {
   logs?: number;
 }
 
+export interface AdminNotificationItem {
+  id: string;
+  type: string;
+  tenantId: string;
+  businessName: string;
+  ownerEmail: string;
+  phone?: string;
+  triggerSource?: string;
+  reason: string;
+  read?: boolean;
+  createdAt: number;
+}
+
 let cachedAdminCounts: AdminNavCounts = {};
+let cachedAdminNotifications: AdminNotificationItem[] = [];
 
 export function setAdminNavCounts(counts: AdminNavCounts): void {
   cachedAdminCounts = counts;
@@ -33,6 +49,47 @@ export function useAdminNavCounts(): AdminNavCounts {
     return () => window.removeEventListener(ADMIN_COUNTS_EVENT, onUpdate);
   }, []);
   return counts;
+}
+
+export function setAdminNotifications(items: AdminNotificationItem[]): void {
+  cachedAdminNotifications = items;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(ADMIN_NOTIFS_EVENT, { detail: items }));
+  }
+}
+
+export function useAdminNotifications(): AdminNotificationItem[] {
+  const [items, setItems] = useState<AdminNotificationItem[]>(() => cachedAdminNotifications);
+  useEffect(() => {
+    const onUpdate = (e: Event) => {
+      const next = (e as CustomEvent<AdminNotificationItem[]>).detail;
+      if (Array.isArray(next)) setItems(next);
+    };
+    window.addEventListener(ADMIN_NOTIFS_EVENT, onUpdate);
+    return () => window.removeEventListener(ADMIN_NOTIFS_EVENT, onUpdate);
+  }, []);
+  return items;
+}
+
+export async function markAdminNotificationsRead(id?: string): Promise<void> {
+  const next = cachedAdminNotifications.map((n) =>
+    !id || n.id === id ? { ...n, read: true } : n,
+  );
+  setAdminNotifications(next);
+  if (!SAAS_API_URL || !auth.currentUser) return;
+  try {
+    const token = await auth.currentUser.getIdToken();
+    await fetch(`${SAAS_API_URL}/v1/admin/notifications/read`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(id ? { id } : { all: true }),
+    });
+  } catch {
+    // non-blocking
+  }
 }
 
 export function getCachedPlatformLogo(): string {

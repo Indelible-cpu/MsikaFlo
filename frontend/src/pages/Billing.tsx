@@ -9,11 +9,11 @@ import {
   Eye,
   HelpCircle,
   Loader2,
+  Lock,
   Mail,
   Phone,
   RefreshCw,
   Send,
-  ShieldAlert,
   Smartphone,
   Upload,
   X,
@@ -125,6 +125,7 @@ export default function Billing() {
   const paymentProofSectionRef = useRef<HTMLFormElement>(null);
   const referenceInputRef = useRef<HTMLInputElement>(null);
   const [highlightProofUpload, setHighlightProofUpload] = useState(false);
+  const [showPaymentSection, setShowPaymentSection] = useState(false);
   const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
 
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
@@ -259,144 +260,185 @@ export default function Billing() {
     }
   };
 
-  const scrollToProofUpload = () => {
-    paymentProofSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const openPaymentUploadSection = () => {
+    setShowPaymentSection(true);
     setHighlightProofUpload(true);
     setTimeout(() => {
+      paymentProofSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       referenceInputRef.current?.focus();
-    }, 350);
+    }, 120);
     setTimeout(() => setHighlightProofUpload(false), 3000);
   };
 
+  const lockedReason =
+    ctx?.subscriptionStatus === 'suspended'
+      ? (ctx.suspensionReason?.trim() || 'Your subscription period has ended. Complete payment to continue using MsikaFlo.')
+      : banner.reason;
+
   return (
     <div className="p-3 sm:p-6 max-w-5xl mx-auto space-y-6 pb-24">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
-            <CreditCard className="text-blue-600" /> Plan &amp; Subscription Billing
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500">
-            Pay externally via Airtel Money, TNM Mpamba, NBS Bank, or National Bank (Mo626), then submit your reference below.
-          </p>
+      {(!banner.isBlocked || showPaymentSection) && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
+              <CreditCard className="text-blue-600" /> Plan &amp; Subscription Billing
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500">
+              Complete payment via Airtel Money, TNM Mpamba, NBS Bank, or National Bank (Mo626), then submit your reference below.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={refreshingLicense}
+            onClick={async () => {
+              setRefreshingLicense(true);
+              try {
+                await refreshTenantSession();
+                await fetchBillingData();
+                toast.success('Workspace status refreshed.');
+              } finally {
+                setRefreshingLicense(false);
+              }
+            }}
+            className="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-2 shadow-2xs cursor-pointer self-start sm:self-auto"
+          >
+            <RefreshCw size={14} className={refreshingLicense ? 'animate-spin' : ''} />
+            <span>Refresh Status</span>
+          </button>
         </div>
+      )}
 
-        <button
-          type="button"
-          disabled={refreshingLicense}
-          onClick={async () => {
-            setRefreshingLicense(true);
-            try {
-              await refreshTenantSession();
-              await fetchBillingData();
-              toast.success('Subscription lease synchronized.');
-            } finally {
-              setRefreshingLicense(false);
-            }
-          }}
-          className="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-2 shadow-2xs cursor-pointer self-start sm:self-auto"
-        >
-          <RefreshCw size={14} className={refreshingLicense ? 'animate-spin' : ''} />
-          <span>Sync License Status</span>
-        </button>
-      </div>
-
-      {/* Suspended / Clock Lock Notice with Offline Queue Rescue */}
+      {/* Clean, Polite Workspace Locked Card */}
       {banner.isBlocked && (
-        <div className="p-5 sm:p-6 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-950 space-y-4 shadow-sm">
-          <div className="flex flex-col sm:flex-row sm:items-start gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-rose-100 border border-rose-200 flex items-center justify-center shrink-0">
-              <ShieldAlert className="text-rose-600" size={24} />
+        <div className="p-5 sm:p-7 rounded-2xl bg-white border border-slate-200 text-slate-900 space-y-5 shadow-sm max-w-2xl mx-auto">
+          <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+              <Lock className="text-amber-700" size={22} />
             </div>
             <div className="flex-1 space-y-2">
-              <h2 className="font-black text-base sm:text-lg text-rose-900">
-                {ctx?.subscriptionStatus === 'suspended'
-                  ? `Account Suspended — ${ctx.businessName}`
-                  : 'Workspace Access Restricted'}
-              </h2>
-              <div className="p-3 rounded-xl bg-white/90 border border-rose-200 text-xs sm:text-sm text-rose-950">
-                <span className="font-black uppercase text-[11px] tracking-wider text-rose-700 block mb-0.5">
-                  Reason for Suspension
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold uppercase tracking-wide">
+                  Workspace Locked
                 </span>
-                <p className="font-semibold leading-relaxed">
-                  {ctx?.subscriptionStatus === 'suspended'
-                    ? (ctx.suspensionReason?.trim() || 'Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.')
-                    : banner.reason}
-                </p>
-              </div>
-              <p className="text-xs text-rose-800 leading-relaxed">
-                {user?.role === 'ADMIN'
-                  ? 'Pay for your plan below and upload your proof of payment to restore full access, or contact support immediately using the icons below.'
-                  : 'Please ask your Business Administrator to pay and upload proof of payment, or contact support immediately using the icons below.'}
-              </p>
-
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                {user?.role === 'ADMIN' && (
-                  <button
-                    type="button"
-                    onClick={scrollToProofUpload}
-                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition"
-                  >
-                    <Upload size={14} />
-                    <span>Upload Proof of Payment</span>
-                  </button>
+                {ctx?.businessName && (
+                  <span className="text-xs font-semibold text-slate-500">{ctx.businessName}</span>
                 )}
-
-                <a
-                  href={SUPPORT_WHATSAPP_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="WhatsApp Support"
-                  title="Chat on WhatsApp"
-                  className="w-9 h-9 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white inline-flex items-center justify-center shadow-xs transition"
-                >
-                  <WhatsAppIcon className="w-5 h-5" />
-                </a>
-
-                <a
-                  href={SUPPORT_PHONE_URI}
-                  aria-label="Call Support"
-                  title="Call Support"
-                  className="w-9 h-9 rounded-xl bg-slate-900 hover:bg-slate-800 text-white inline-flex items-center justify-center shadow-xs transition"
-                >
-                  <Phone size={16} />
-                </a>
-
-                <a
-                  href={`mailto:${SUPPORT_EMAIL}`}
-                  className="px-3 py-2 rounded-xl bg-white hover:bg-rose-100/60 border border-rose-200 text-rose-900 text-xs font-bold inline-flex items-center gap-1.5 transition"
-                >
-                  <Mail size={14} className="text-rose-600 shrink-0" />
-                  <span>{SUPPORT_EMAIL}</span>
-                </a>
               </div>
+              <h2 className="font-bold text-lg text-slate-900">
+                Your workspace is temporarily locked
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                {lockedReason}
+              </p>
+              {user?.role !== 'ADMIN' && (
+                <p className="text-xs text-slate-500">
+                  Please contact your Business Administrator to complete renewal.
+                </p>
+              )}
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            {user?.role === 'ADMIN' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (showPaymentSection) {
+                    setShowPaymentSection(false);
+                  } else {
+                    openPaymentUploadSection();
+                  }
+                }}
+                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-2 shadow-xs cursor-pointer transition"
+              >
+                <Upload size={14} />
+                <span>{showPaymentSection ? 'Hide Payment Form' : 'Pay & Upload Payment Proof'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={refreshingLicense}
+              onClick={async () => {
+                setRefreshingLicense(true);
+                try {
+                  await refreshTenantSession();
+                  await fetchBillingData();
+                  toast.success('Workspace status refreshed.');
+                } finally {
+                  setRefreshingLicense(false);
+                }
+              }}
+              className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+            >
+              <RefreshCw size={13} className={refreshingLicense ? 'animate-spin' : ''} />
+              <span>Refresh Status</span>
+            </button>
+
             <button
               type="button"
               onClick={() => logout()}
-              className="px-3.5 py-2 rounded-xl bg-white hover:bg-rose-100 border border-rose-200 text-rose-800 text-xs font-bold shrink-0 self-start cursor-pointer"
+              className="px-3.5 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-semibold cursor-pointer transition"
             >
               Sign Out
             </button>
           </div>
+
+          <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs font-medium text-slate-500">Need help? Reach us directly:</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={SUPPORT_WHATSAPP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="WhatsApp Support"
+                title="Chat on WhatsApp"
+                className="w-9 h-9 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white inline-flex items-center justify-center shadow-2xs transition"
+              >
+                <WhatsAppIcon className="w-5 h-5" />
+              </a>
+
+              <a
+                href={SUPPORT_PHONE_URI}
+                aria-label="Call Support"
+                title="Call Support"
+                className="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-900 text-white inline-flex items-center justify-center shadow-2xs transition"
+              >
+                <Phone size={15} />
+              </a>
+
+              <a
+                href={`mailto:${SUPPORT_EMAIL}`}
+                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+              >
+                <Mail size={14} className="text-blue-600 shrink-0" />
+                <span>{SUPPORT_EMAIL}</span>
+              </a>
+            </div>
+          </div>
+
           {pendingCount > 0 && (
-            <div className="p-3 rounded-xl bg-white border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs text-slate-700">
-                <strong>{pendingCount} offline record(s)</strong> are waiting safely on this device. Sync them to cloud before renewing or signing out.
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-amber-900">
+                <strong>{pendingCount} offline record(s)</strong> saved on this device. Sync them to cloud safely.
               </div>
               <button
                 type="button"
                 disabled={isSyncing}
                 onClick={() => syncAll(true)}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
               >
                 <CloudUpload size={14} className={isSyncing ? 'animate-spin' : ''} />
-                <span>{isSyncing ? 'Syncing...' : 'Sync Offline Records Now'}</span>
+                <span>{isSyncing ? 'Syncing...' : 'Sync Offline Records'}</span>
               </button>
             </div>
           )}
         </div>
       )}
 
+      {(!banner.isBlocked || showPaymentSection) && (
+      <>
       {/* Current Subscription Summary */}
       {ctx && (
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -413,11 +455,9 @@ export default function Billing() {
                 ? 'bg-emerald-100 text-emerald-800'
                 : ctx.subscriptionStatus === 'trial'
                   ? 'bg-blue-100 text-blue-800'
-                  : ctx.subscriptionStatus === 'grace'
-                    ? 'bg-amber-100 text-amber-800'
-                    : 'bg-rose-100 text-rose-800'
+                  : 'bg-amber-100 text-amber-800'
             }`}>
-              {ctx.subscriptionStatus}
+              {ctx.subscriptionStatus === 'suspended' ? 'locked' : ctx.subscriptionStatus}
             </span>
           </div>
           <div>
@@ -813,6 +853,8 @@ export default function Billing() {
           </button>
         </form>
       </div>
+      </>
+      )}
 
       {previewProofUrl && (
         <div

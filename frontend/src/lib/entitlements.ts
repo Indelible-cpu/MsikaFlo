@@ -90,7 +90,7 @@ export function getSubscriptionBannerState(): {
       isGrace: false,
       isTrial: false,
       daysRemaining: 0,
-      reason: ctx.suspensionReason?.trim() || 'Subscription expired. Pay to continue using MsikaFlo and upload your proof of payment.',
+      reason: ctx.suspensionReason?.trim() || 'Your subscription has ended. Please renew to continue using MsikaFlo.',
     };
   }
 
@@ -126,12 +126,32 @@ export function getSubscriptionBannerState(): {
     };
   }
 
-  const targetEnd = ctx.subscriptionStatus === 'trial' ? ctx.trialEndsAt : ctx.currentPeriodEnd;
+  if (ctx.subscriptionStatus === 'trial') {
+    const trialEnd = Number(ctx.trialEndsAt || 0);
+    if (trialEnd > 0 && now >= trialEnd) {
+      return {
+        isBlocked: true,
+        isGrace: false,
+        isTrial: true,
+        daysRemaining: 0,
+        reason: 'Your 14-day free trial has ended. Please renew to continue using MsikaFlo.',
+      };
+    }
+    const daysLeft = trialEnd > 0 ? Math.max(1, Math.ceil((trialEnd - now) / (24 * 60 * 60 * 1000))) : 14;
+    return {
+      isBlocked: false,
+      isGrace: false,
+      isTrial: true,
+      daysRemaining: daysLeft,
+    };
+  }
+
+  const targetEnd = ctx.currentPeriodEnd;
   const daysLeft = Math.max(0, Math.ceil((targetEnd - now) / (24 * 60 * 60 * 1000)));
   return {
     isBlocked: false,
     isGrace: false,
-    isTrial: ctx.subscriptionStatus === 'trial',
+    isTrial: false,
     daysRemaining: daysLeft,
   };
 }

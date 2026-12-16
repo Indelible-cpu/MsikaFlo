@@ -6,7 +6,7 @@
   "workers_dev": true,
   "triggers": {
     "crons": [
-      "0 6 * * *"
+      "0 */6 * * *"
     ]
   },
   "vars": {
@@ -14,7 +14,7 @@
     "ALLOWED_ORIGINS": "https://msikaflo.web.app,https://msikaflo.firebaseapp.com,http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173",
     "SUPER_ADMIN_EMAILS": "indelibletechnologiesmw@gmail.com",
     "DEFAULT_TRIAL_DAYS": "14",
-    "TRIAL_GRACE_DAYS": "3",
+    "TRIAL_GRACE_DAYS": "0",
     "PAID_GRACE_DAYS": "5",
     "AIRTEL_MONEY_NAME": "Indelible Technologies",
     "TNM_MPAMBA_NAME": "Indelible Technologies",

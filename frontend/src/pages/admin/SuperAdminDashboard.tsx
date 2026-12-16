@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
+  Bell,
   Building2,
   CheckCircle2,
   ChevronLeft,
@@ -22,7 +23,15 @@ import {
 import { toast } from 'sonner';
 import { auth } from '../../lib/firebase';
 import { SAAS_API_URL, type PackageId, type SubscriptionStatus } from '../../lib/tenantContext';
-import { setAdminNavCounts, setCachedPlatformLogo, usePlatformLogo } from '../../lib/platformBranding';
+import {
+  setAdminNavCounts,
+  setAdminNotifications,
+  markAdminNotificationsRead,
+  setCachedPlatformLogo,
+  usePlatformLogo,
+  type AdminNotificationItem,
+} from '../../lib/platformBranding';
+import { requestPushPermission, getPushPermissionState } from '../../utils/pushNotifications';
 import { useAuthStore } from '../../store/authStore';
 import { compressDataUrl } from '../../services/mediaService';
 
@@ -39,7 +48,9 @@ interface OverviewResponse {
     pendingManualPayments: number;
     failedProvisions: number;
     openSupportTickets: number;
+    unreadNotifications?: number;
   };
+  notifications?: AdminNotificationItem[];
   tenants: Array<{
     id: string;
     businessName: string;
@@ -170,7 +181,7 @@ const VALID_ADMIN_TABS: AdminTab[] = ['tenants', 'payments', 'accounts', 'brandi
 const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = {
   tenants: {
     title: 'Businesses',
-    subtitle: 'Manage subscribed shops, activate or suspend access, extend periods, review payment proofs, or delete inactive tenants.',
+    subtitle: 'Manage subscribed shops, lock or unlock access, extend periods, review payment proofs, or remove inactive workspaces.',
   },
   payments: {
     title: 'Payments',
@@ -198,12 +209,15 @@ const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = 
   },
 };
 
+let cachedAdminOverview: OverviewResponse | null = null;
+let inFlightOverview: Promise<void> | null = null;
+
 export default function SuperAdminDashboard() {
   const [searchParams] = useSearchParams();
   const rawTab = (searchParams.get('tab') || 'tenants') as AdminTab;
   const activeTab: AdminTab = VALID_ADMIN_TABS.includes(rawTab) ? rawTab : 'tenants';
-  const [data, setData] = useState<OverviewResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<OverviewResponse | null>(() => cachedAdminOverview);
+  const [loading, setLoading] = useState(() => !cachedAdminOverview);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [tenantPage, setTenantPage] = useState(1);
@@ -219,7 +233,8 @@ export default function SuperAdminDashboard() {
   const [deleteTarget, setDeleteTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [suspendTarget, setSuspendTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
-  const [suspendReason, setSuspendReason] = useState('Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.');
+  const [suspendReason, setSuspendReason] = useState('Your free trial or subscription period has ended. Please pay and upload payment proof to unlock your workspace.');
+  const [lockConfirmed, setLockConfirmed] = useState(false);
   const [proofModal, setProofModal] = useState<{
     businessName: string;
     records: OverviewResponse['payments'];
@@ -236,78 +251,122 @@ export default function SuperAdminDashboard() {
     nbmAccountName: 'Indelible Technologies',
   });
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const fetchOverview = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      await auth.authStateReady();
-      if (!SAAS_API_URL) {
-        throw new Error('SaaS API URL is not configured for this build.');
-      }
-      if (!auth.currentUser) {
-        throw new Error('Authentication session not found. Please sign in again.');
-      }
-
-      const token = await auth.currentUser.getIdToken();
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12000);
-      let res: Response;
-      try {
-        res = await fetch(`${SAAS_API_URL}/v1/admin/overview`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error || `Failed to load Indelible Admin Console (HTTP ${res.status}).`);
-      setData(json);
-      setAdminNavCounts({
-        tenants: Array.isArray(json.tenants) ? json.tenants.length : 0,
-        payments: Array.isArray(json.payments) ? json.payments.length : 0,
-        packages: Array.isArray(json.packages) ? json.packages.length : 0,
-        support: Number(json.kpis?.openSupportTickets ?? 0),
-        logs: Array.isArray(json.provisioningLogs) ? json.provisioningLogs.length : 0,
-      });
-      if (json.billingAccountsConfig) {
-        setAccountsForm((prev) => ({ ...prev, ...json.billingAccountsConfig }));
-      }
-      if (json.branding && typeof json.branding.logoUrl === 'string') {
-        setLogoDraft(json.branding.logoUrl);
-        setCachedPlatformLogo(json.branding.logoUrl);
-      }
-      if (json.adminProfile) {
-        const nextName = json.adminProfile.name || 'Super Admin';
-        const nextPic = json.adminProfile.profilePic || '';
-        setAdminNameDraft(nextName);
-        setAdminPicDraft(nextPic);
-        useAuthStore.setState((s) => ({
-          user: s.user
-            ? {
-                ...s.user,
-                name: nextName,
-                ...(nextPic ? { profilePic: nextPic } : {}),
-              }
-            : null,
-        }));
-      }
-    } catch (err: any) {
-      const msg =
-        err?.name === 'AbortError'
-          ? 'Request timed out while loading admin console. Check your network and retry.'
-          : (err?.message || 'Admin overview unavailable.');
-      setLoadError(msg);
-      toast.error(msg);
-    } finally {
-      setLoading(false);
+    if (inFlightOverview) return inFlightOverview;
+    if (!cachedAdminOverview) {
+      setLoading(true);
     }
+    setLoadError(null);
+
+    const run = (async () => {
+      try {
+        await Promise.race([
+          auth.authStateReady(),
+          new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+        ]);
+        if (!SAAS_API_URL) {
+          throw new Error('SaaS API URL is not configured for this build.');
+        }
+        let token = useAuthStore.getState().token || '';
+        if (auth.currentUser) {
+          try {
+            token = await Promise.race([
+              auth.currentUser.getIdToken(),
+              new Promise<string>((_, reject) => setTimeout(() => reject(new Error('Token refresh timed out')), 6000)),
+            ]);
+          } catch {
+            if (!token) throw new Error('Authentication session timed out. Please refresh or sign in again.');
+          }
+        }
+        if (!token) {
+          throw new Error('Authentication session not found. Please sign in again.');
+        }
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+        let res: Response;
+        try {
+          res = await fetch(`${SAAS_API_URL}/v1/admin/overview`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.error || `Failed to load Admin Console (HTTP ${res.status}).`);
+        cachedAdminOverview = json;
+        if (!mountedRef.current) return;
+        setData(json);
+        setAdminNavCounts({
+          tenants: Array.isArray(json.tenants) ? json.tenants.length : 0,
+          payments: Array.isArray(json.payments) ? json.payments.length : 0,
+          packages: Array.isArray(json.packages) ? json.packages.length : 0,
+          support: Number(json.kpis?.openSupportTickets ?? 0),
+          logs: Array.isArray(json.provisioningLogs) ? json.provisioningLogs.length : 0,
+        });
+        setAdminNotifications(Array.isArray(json.notifications) ? json.notifications : []);
+        if (json.billingAccountsConfig) {
+          setAccountsForm((prev) => ({ ...prev, ...json.billingAccountsConfig }));
+        }
+        if (json.branding && typeof json.branding.logoUrl === 'string') {
+          setLogoDraft(json.branding.logoUrl);
+          setCachedPlatformLogo(json.branding.logoUrl);
+        }
+        if (json.adminProfile) {
+          const nextName = json.adminProfile.name || 'Super Admin';
+          const nextPic = json.adminProfile.profilePic || '';
+          setAdminNameDraft(nextName);
+          setAdminPicDraft(nextPic);
+          useAuthStore.setState((s) => ({
+            user: s.user
+              ? {
+                  ...s.user,
+                  name: nextName,
+                  ...(nextPic ? { profilePic: nextPic } : {}),
+                }
+              : null,
+          }));
+        }
+      } catch (err: any) {
+        const msg =
+          err?.name === 'AbortError'
+            ? 'Request timed out while loading admin console. Check your network and retry.'
+            : (err?.message || 'Admin overview unavailable.');
+        if (mountedRef.current) {
+          setLoadError(msg);
+          if (!cachedAdminOverview) toast.error(msg);
+        }
+      } finally {
+        inFlightOverview = null;
+        if (mountedRef.current) {
+          setLoading(false);
+        }
+      }
+    })();
+
+    inFlightOverview = run;
+    return run;
   }, []);
 
   useEffect(() => {
-    if (!authReady) return;
-    fetchOverview();
+    if (authReady) {
+      void fetchOverview();
+      return;
+    }
+    const fallbackTimer = setTimeout(() => {
+      void fetchOverview();
+    }, 2500);
+    return () => clearTimeout(fallbackTimer);
   }, [authReady, fetchOverview]);
 
   const mutateTenant = async (
@@ -588,6 +647,70 @@ export default function SuperAdminDashboard() {
 
       {data && (
         <>
+          {/* Unread Locked Tenant Alerts */}
+          {(data.notifications || []).some((n) => n.read !== true) && (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-2 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-amber-900 font-black text-xs sm:text-sm">
+                  <Bell size={16} className="text-amber-700 shrink-0" />
+                  <span>
+                    Workspace Lock Alerts ({(data.notifications || []).filter((n) => n.read !== true).length})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await markAdminNotificationsRead();
+                    setData((prev) =>
+                      prev
+                        ? { ...prev, notifications: (prev.notifications || []).map((n) => ({ ...n, read: true })) }
+                        : prev,
+                    );
+                  }}
+                  className="px-3 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 text-amber-800 text-[11px] font-bold cursor-pointer"
+                >
+                  Mark All Read
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {(data.notifications || [])
+                  .filter((n) => n.read !== true)
+                  .slice(0, 5)
+                  .map((n) => (
+                    <div
+                      key={n.id}
+                      className="p-2.5 rounded-xl bg-white border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-black text-slate-900">{n.businessName}</span>{' '}
+                        <span className="text-slate-500">({n.ownerEmail})</span>
+                        <div className="text-slate-700 font-medium">{n.reason}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await markAdminNotificationsRead(n.id);
+                          setData((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  notifications: (prev.notifications || []).map((x) =>
+                                    x.id === n.id ? { ...x, read: true } : x,
+                                  ),
+                                }
+                              : prev,
+                          );
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] shrink-0 cursor-pointer self-start sm:self-center"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
           {/* KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
@@ -645,6 +768,20 @@ export default function SuperAdminDashboard() {
               <h2 className="text-lg font-black text-slate-900">{ADMIN_TAB_TITLES[activeTab].title}</h2>
               <p className="text-xs text-slate-500">{ADMIN_TAB_TITLES[activeTab].subtitle}</p>
             </div>
+            {getPushPermissionState() === 'default' && user?.id && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await requestPushPermission(user.id);
+                  if (res.success) toast.success('Push alerts enabled for locked/suspended tenants.');
+                  else toast.error(res.error || 'Could not enable push alerts.');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer self-start sm:self-auto"
+              >
+                <Bell size={14} />
+                <span>Enable Lock Push Alerts</span>
+              </button>
+            )}
           </div>
 
           {/* Tenants Tab */}
@@ -695,14 +832,12 @@ export default function SuperAdminDashboard() {
                               ? 'bg-emerald-100 text-emerald-800'
                               : t.subscriptionStatus === 'trial'
                                 ? 'bg-blue-100 text-blue-800'
-                                : t.subscriptionStatus === 'grace'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-rose-100 text-rose-800'
+                                : 'bg-amber-100 text-amber-800'
                           }`}>
-                            {t.subscriptionStatus}
+                            {t.subscriptionStatus === 'suspended' ? 'locked' : t.subscriptionStatus}
                           </span>
                           {t.subscriptionStatus === 'suspended' && t.suspensionReason && (
-                            <div className="text-[10px] text-rose-700 mt-1 max-w-[180px] line-clamp-2" title={t.suspensionReason}>
+                            <div className="text-[10px] text-slate-600 mt-1 max-w-[180px] line-clamp-2" title={t.suspensionReason}>
                               {t.suspensionReason}
                             </div>
                           )}
@@ -743,11 +878,12 @@ export default function SuperAdminDashboard() {
                                 disabled={busyKey === t.id}
                                 onClick={() => {
                                   setSuspendTarget(t);
-                                  setSuspendReason('Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.');
+                                  setLockConfirmed(false);
+                                  setSuspendReason('Your free trial or subscription period has ended. Please pay and upload payment proof to unlock your workspace.');
                                 }}
-                                className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold cursor-pointer"
                               >
-                                Suspend
+                                Lock
                               </button>
                             ) : (
                               <button
@@ -756,7 +892,7 @@ export default function SuperAdminDashboard() {
                                 onClick={() => mutateTenant(t.id, { subscriptionStatus: 'active' })}
                                 className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold cursor-pointer"
                               >
-                                Reactivate
+                                Unlock
                               </button>
                             )}
                             <button
@@ -1471,7 +1607,7 @@ export default function SuperAdminDashboard() {
         </div>
       )}
 
-      {/* Suspend Tenant Modal (with Reason) */}
+      {/* Lock Workspace Confirmation Modal (with Reason) */}
       {suspendTarget && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
@@ -1480,32 +1616,32 @@ export default function SuperAdminDashboard() {
           }}
         >
           <div
-            className="bg-white rounded-2xl shadow-2xl border border-rose-200 w-full max-w-md overflow-hidden"
+            className="bg-white rounded-2xl shadow-2xl border border-amber-200 w-full max-w-md overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="p-4 border-b border-rose-100 bg-rose-50 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-rose-800">
+            <div className="p-4 border-b border-amber-100 bg-amber-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-amber-900">
                 <AlertTriangle size={18} className="shrink-0" />
-                <h3 className="font-black text-sm">Suspend Business — {suspendTarget.businessName}</h3>
+                <h3 className="font-black text-sm">Lock Business — {suspendTarget.businessName}</h3>
               </div>
               <button
                 type="button"
                 disabled={!!busyKey}
                 onClick={() => setSuspendTarget(null)}
-                className="p-1 rounded-lg text-rose-500 hover:bg-rose-100 cursor-pointer"
+                className="p-1 rounded-lg text-amber-600 hover:bg-amber-100 cursor-pointer"
               >
                 <X size={16} />
               </button>
             </div>
             <div className="p-5 space-y-4 text-xs">
               <p className="text-slate-600 leading-relaxed">
-                This immediately blocks POS, Inventory, Sales, Reports, and Storefront for <strong>{suspendTarget.businessName}</strong> and displays this reason along with the Proof of Payment upload option.
+                This will immediately lock POS, Inventory, Sales, Reports, and Storefront for <strong>{suspendTarget.businessName}</strong> ({suspendTarget.ownerEmail}) until payment is verified or unlocked.
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  'Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.',
-                  'Overdue subscription balance. Please pay and upload proof of payment.',
-                  'Account temporarily suspended pending verification.',
+                  'Your free trial or subscription period has ended. Please pay and upload payment proof to unlock your workspace.',
+                  'Your subscription balance is overdue. Please pay and upload payment proof to continue.',
+                  'Your workspace is temporarily locked for account verification.',
                 ].map((preset) => (
                   <button
                     key={preset}
@@ -1519,16 +1655,27 @@ export default function SuperAdminDashboard() {
               </div>
               <div>
                 <label className="block font-bold text-slate-700 mb-1.5">
-                  Reason shown to tenant *
+                  Message shown to customer *
                 </label>
                 <textarea
                   rows={3}
                   value={suspendReason}
                   onChange={(e) => setSuspendReason(e.target.value)}
-                  placeholder="Enter reason for suspension..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-rose-500 outline-none"
+                  placeholder="Enter a polite reason for locking..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 outline-none"
                 />
               </div>
+              <label className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={lockConfirmed}
+                  onChange={(e) => setLockConfirmed(e.target.checked)}
+                  className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                />
+                <span className="font-semibold text-amber-950">
+                  I confirm I want to lock <strong>{suspendTarget.businessName}</strong> now.
+                </span>
+              </label>
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
@@ -1540,7 +1687,7 @@ export default function SuperAdminDashboard() {
                 </button>
                 <button
                   type="button"
-                  disabled={!!busyKey || !suspendReason.trim()}
+                  disabled={!!busyKey || !suspendReason.trim() || !lockConfirmed}
                   onClick={async () => {
                     const target = suspendTarget;
                     const reason = suspendReason.trim();
@@ -1549,16 +1696,17 @@ export default function SuperAdminDashboard() {
                       suspensionReason: reason,
                     });
                     setSuspendTarget(null);
+                    setLockConfirmed(false);
                   }}
-                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   {busyKey === suspendTarget.id ? (
                     <>
                       <Loader2 size={14} className="animate-spin" />
-                      <span>Suspending...</span>
+                      <span>Locking...</span>
                     </>
                   ) : (
-                    <span>Suspend Immediately</span>
+                    <span>Confirm Lock</span>
                   )}
                 </button>
               </div>

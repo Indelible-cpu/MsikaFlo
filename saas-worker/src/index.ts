@@ -195,6 +195,130 @@ async function sendEmailIfConfigured(env: Env, to: string, subject: string, html
   }
 }
 
+async function notifyTenantAdmins(
+  env: Env,
+  tenant: TenantRecord,
+  title: string,
+  bodyText: string,
+  url: string,
+  emailSubject: string,
+  emailHtml: string,
+): Promise<void> {
+  try {
+    const users = await fsListCollection<any>(env, `tenants/${tenant.id}/users`, 100).catch(() => []);
+    const tokens: string[] = [];
+    for (const u of users) {
+      if (u.isSuspended === true || u.isActive === false) continue;
+      if (u.role !== 'ADMIN' && u.role !== 'MANAGER') continue;
+      if (Array.isArray(u.fcmTokens)) tokens.push(...u.fcmTokens);
+    }
+    if (tokens.length > 0) {
+      await sendFcmMessages(env, tokens, {
+        title,
+        body: bodyText,
+        url,
+        data: { type: 'SUBSCRIPTION_ALERT', tenantId: tenant.id },
+      }).catch(() => {});
+    }
+  } catch {
+    // Non-blocking push alert
+  }
+  await sendEmailIfConfigured(env, tenant.ownerEmail, emailSubject, emailHtml);
+}
+
+async function notifySuperAdminsOfSuspension(
+  env: Env,
+  tenant: TenantRecord,
+  reason: string,
+  triggerSource: 'TRIAL_EXPIRED' | 'GRACE_EXPIRED' | 'MANUAL_ADMIN',
+): Promise<void> {
+  const nowMs = Date.now();
+  const notifId = crypto.randomUUID();
+  const title = `Workspace Locked: ${tenant.businessName}`;
+  const bodyText = `${tenant.businessName} (${tenant.ownerEmail}) was locked (${triggerSource.replace('_', ' ')}): ${reason}`;
+
+  await fsSetDoc(
+    env,
+    `platformNotifications/${notifId}`,
+    {
+      id: notifId,
+      type: 'TENANT_SUSPENDED',
+      tenantId: tenant.id,
+      businessName: tenant.businessName,
+      ownerEmail: tenant.ownerEmail,
+      phone: tenant.phone || '',
+      triggerSource,
+      reason,
+      read: false,
+      createdAt: nowMs,
+    },
+    false,
+  ).catch(() => {});
+
+  try {
+    const tokenDoc = await fsGetDoc<{ tokens?: string[] }>(env, 'platformConfig/adminPushTokens').catch(() => null);
+    const tokens = Array.isArray(tokenDoc?.tokens) ? tokenDoc.tokens.filter(Boolean) : [];
+    if (tokens.length > 0) {
+      await sendFcmMessages(env, tokens, {
+        title,
+        body: bodyText,
+        url: '/admin?tab=tenants',
+        data: { type: 'TENANT_SUSPENDED', tenantId: tenant.id, notifId },
+      }).catch(() => {});
+    }
+  } catch {
+    // Non-blocking
+  }
+
+  const adminEmails = String(env.SUPER_ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim())
+    .filter(Boolean);
+  for (const adminEmail of adminEmails) {
+    await sendEmailIfConfigured(
+      env,
+      adminEmail,
+      `[MsikaFlo Alert] ${tenant.businessName} Workspace Locked`,
+      `<p>Hello Super Admin,</p><p><strong>${tenant.businessName}</strong> (${tenant.ownerEmail}) has been <strong>locked</strong> (${triggerSource}).</p><p><strong>Reason:</strong> ${reason}</p>`,
+    );
+  }
+}
+
+async function autoSuspendExpiredTenant(
+  env: Env,
+  tenant: TenantRecord,
+  nowMs: number,
+  reason: string,
+  triggerSource: 'TRIAL_EXPIRED' | 'GRACE_EXPIRED',
+): Promise<TenantRecord> {
+  await fsSetDoc(env, `tenants/${tenant.id}`, {
+    subscriptionStatus: 'suspended',
+    suspensionReason: reason,
+    suspendedAt: nowMs,
+    updatedAt: nowMs,
+  });
+
+  await notifyTenantAdmins(
+    env,
+    tenant,
+    'Workspace Temporarily Locked — Renewal Needed',
+    reason,
+    '/billing',
+    `MsikaFlo Workspace Locked — ${tenant.businessName}`,
+    `<p>Hello ${tenant.ownerName},</p><p>Your workspace for <strong>${tenant.businessName}</strong> is temporarily locked.</p><p><strong>Reason:</strong> ${reason}</p><p>Please complete payment and upload your proof of payment under Plan &amp; Billing to restore full access.</p>`,
+  );
+
+  await notifySuperAdminsOfSuspension(env, tenant, reason, triggerSource);
+
+  return {
+    ...tenant,
+    subscriptionStatus: 'suspended',
+    suspensionReason: reason,
+    suspendedAt: nowMs,
+    updatedAt: nowMs,
+  };
+}
+
 async function applyVerifiedPayment(
   env: Env,
   txRef: string,
@@ -294,7 +418,7 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
 }> {
   const tenants = await fsListAllDocs<TenantRecord>(env, 'tenants');
   const nowMs = Date.now();
-  const trialGraceDays = Number(env.TRIAL_GRACE_DAYS || 3);
+  const trialGraceDays = Number(env.TRIAL_GRACE_DAYS ?? 0);
   const paidGraceDays = Number(env.PAID_GRACE_DAYS || 5);
 
   let movedToGrace = 0;
@@ -304,24 +428,54 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
   for (const tenant of tenants) {
     if (tenant.subscriptionStatus === 'suspended') continue;
 
-    const periodEnd = tenant.subscriptionStatus === 'trial' ? tenant.trialEndsAt : tenant.currentPeriodEnd;
-    const graceDays = tenant.subscriptionStatus === 'trial' ? trialGraceDays : paidGraceDays;
-    const graceEnd = tenant.graceEndsAt || periodEnd + graceDays * 24 * 60 * 60 * 1000;
+    // 14-day free trial: auto-lock / auto-suspend immediately on Day 14 (nowMs >= trialEndsAt)
+    if (tenant.subscriptionStatus === 'trial') {
+      const trialEnd = Number(tenant.trialEndsAt || 0);
+      const effectiveTrialEnd = trialEnd + Math.max(0, trialGraceDays) * 24 * 60 * 60 * 1000;
+      if (effectiveTrialEnd > 0 && nowMs >= effectiveTrialEnd) {
+        await autoSuspendExpiredTenant(
+          env,
+          tenant,
+          nowMs,
+          'Your 14-day free trial has ended. Please pay and upload your payment proof to continue using MsikaFlo.',
+          'TRIAL_EXPIRED',
+        );
+        suspended += 1;
+        continue;
+      }
+
+      const daysLeft = Math.max(1, Math.ceil((trialEnd - nowMs) / (24 * 60 * 60 * 1000)));
+      if ([13, 10, 7, 5, 4, 3, 2, 1].includes(daysLeft) && tenant.lastReminderDays !== daysLeft) {
+        await fsSetDoc(env, `tenants/${tenant.id}`, {
+          lastReminderDays: daysLeft,
+          updatedAt: nowMs,
+        });
+        remindersSent += 1;
+        await notifyTenantAdmins(
+          env,
+          tenant,
+          `Free Trial Countdown: ${daysLeft} Day${daysLeft === 1 ? '' : 's'} Left`,
+          `Your 14-day free trial for ${tenant.businessName} expires in ${daysLeft} day(s). Pay and upload proof of payment to avoid auto-lock.`,
+          '/billing',
+          `MsikaFlo Trial Reminder: ${daysLeft} Day${daysLeft === 1 ? '' : 's'} Left`,
+          `<p>Hello ${tenant.ownerName},</p><p>Your 14-day free trial for <strong>${tenant.businessName}</strong> expires in <strong>${daysLeft} day(s)</strong>.</p><p>Please subscribe and upload your proof of payment under Plan &amp; Billing before Day 14 to keep uninterrupted access.</p>`,
+        );
+      }
+      continue;
+    }
+
+    const periodEnd = tenant.currentPeriodEnd;
+    const graceEnd = tenant.graceEndsAt || periodEnd + paidGraceDays * 24 * 60 * 60 * 1000;
 
     if (nowMs >= graceEnd) {
-      await fsSetDoc(env, `tenants/${tenant.id}`, {
-        subscriptionStatus: 'suspended',
-        suspensionReason: 'Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.',
-        suspendedAt: nowMs,
-        updatedAt: nowMs,
-      });
-      suspended += 1;
-      await sendEmailIfConfigured(
+      await autoSuspendExpiredTenant(
         env,
-        tenant.ownerEmail,
-        `MsikaFlo Account Suspended — ${tenant.businessName}`,
-        `<p>Hello ${tenant.ownerName},</p><p>Your subscription grace period for <strong>${tenant.businessName}</strong> has ended. Please renew in MsikaFlo Billing to restore full access.</p>`,
+        tenant,
+        nowMs,
+        'Your subscription period has ended. Please pay and upload your payment proof to continue using MsikaFlo.',
+        'GRACE_EXPIRED',
       );
+      suspended += 1;
       continue;
     }
 
@@ -332,11 +486,14 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
         updatedAt: nowMs,
       });
       movedToGrace += 1;
-      await sendEmailIfConfigured(
+      await notifyTenantAdmins(
         env,
-        tenant.ownerEmail,
-        `Action Required: MsikaFlo Subscription Expired (${graceDays}-Day Grace)`,
-        `<p>Hello ${tenant.ownerName},</p><p>Your MsikaFlo plan for <strong>${tenant.businessName}</strong> has expired. You have ${graceDays} days of grace before suspension.</p>`,
+        tenant,
+        `Subscription Expired (${paidGraceDays}-Day Grace)`,
+        `Your MsikaFlo plan for ${tenant.businessName} expired. Renew within ${paidGraceDays} days before auto-suspension.`,
+        '/billing',
+        `Action Required: MsikaFlo Subscription Expired (${paidGraceDays}-Day Grace)`,
+        `<p>Hello ${tenant.ownerName},</p><p>Your MsikaFlo plan for <strong>${tenant.businessName}</strong> has expired. You have ${paidGraceDays} days of grace before suspension.</p>`,
       );
       continue;
     }
@@ -348,11 +505,14 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
         updatedAt: nowMs,
       });
       remindersSent += 1;
-      await sendEmailIfConfigured(
+      await notifyTenantAdmins(
         env,
-        tenant.ownerEmail,
+        tenant,
+        `Renewal Reminder: ${daysLeft} Day${daysLeft === 1 ? '' : 's'} Left`,
+        `Your MsikaFlo subscription for ${tenant.businessName} expires in ${daysLeft} day(s).`,
+        '/billing',
         `MsikaFlo Renewal Reminder: ${daysLeft} Day${daysLeft === 1 ? '' : 's'} Left`,
-        `<p>Hello ${tenant.ownerName},</p><p>Your MsikaFlo subscription for <strong>${tenant.businessName}</strong> expires in <strong>${daysLeft} day(s)</strong>. Renew anytime from Settings &rarr; Billing.</p>`,
+        `<p>Hello ${tenant.ownerName},</p><p>Your MsikaFlo subscription for <strong>${tenant.businessName}</strong> expires in <strong>${daysLeft} day(s)</strong>. Renew anytime from Plan &amp; Billing.</p>`,
       );
     }
   }
@@ -758,8 +918,8 @@ export default {
         const nowMs = Date.now();
         const trialDays = Number(env.DEFAULT_TRIAL_DAYS || pkg.trialDays || 14);
         const trialEndsAt = nowMs + trialDays * 24 * 60 * 60 * 1000;
-        const trialGraceDays = Number(env.TRIAL_GRACE_DAYS || 3);
-        const graceEndsAt = trialEndsAt + trialGraceDays * 24 * 60 * 60 * 1000;
+        const trialGraceDays = Number(env.TRIAL_GRACE_DAYS ?? 0);
+        const graceEndsAt = trialEndsAt + Math.max(0, trialGraceDays) * 24 * 60 * 60 * 1000;
         const trialEntitlements = getTrialEntitlements(pkg.entitlements);
 
         try {
@@ -923,8 +1083,27 @@ export default {
       if (url.pathname === '/v1/tenant/lease' && request.method === 'POST') {
         const user = await verifyFirebaseIdToken(request, env);
         if (!user.tenantId) return jsonResponse(request, env, { error: 'No tenant associated with account.' }, 403);
-        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${user.tenantId}`);
+        let tenant = await fsGetDoc<TenantRecord>(env, `tenants/${user.tenantId}`);
         if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
+
+        const nowMs = Date.now();
+        if (tenant.subscriptionStatus === 'trial' && tenant.trialEndsAt > 0 && nowMs >= tenant.trialEndsAt) {
+          tenant = await autoSuspendExpiredTenant(
+            env,
+            tenant,
+            nowMs,
+            'Your 14-day free trial has ended. Please pay and upload your payment proof to continue using MsikaFlo.',
+            'TRIAL_EXPIRED',
+          );
+        } else if (tenant.subscriptionStatus === 'grace' && tenant.graceEndsAt > 0 && nowMs >= tenant.graceEndsAt) {
+          tenant = await autoSuspendExpiredTenant(
+            env,
+            tenant,
+            nowMs,
+            'Your subscription period has ended. Please pay and upload your payment proof to continue using MsikaFlo.',
+            'GRACE_EXPIRED',
+          );
+        }
 
         const lease = await signOfflineLease(env, {
           tenantId: tenant.id,
@@ -1613,7 +1792,7 @@ export default {
         }
 
         if (url.pathname === '/v1/admin/overview' && request.method === 'GET') {
-          const [tenants, payments, provLogs, tickets, packages, accountsDoc, brandingDoc, profileDoc] = await Promise.all([
+          const [tenants, payments, provLogs, tickets, packages, accountsDoc, brandingDoc, profileDoc, rawNotifications] = await Promise.all([
             fsListAllDocs<TenantRecord>(env, 'tenants'),
             fsListAllDocs<any>(env, 'payments'),
             fsListAllDocs<any>(env, 'provisioningLogs', 500),
@@ -1622,6 +1801,7 @@ export default {
             fsGetDoc<Record<string, any>>(env, 'platformConfig/billingAccounts').catch(() => null),
             fsGetDoc<{ logoUrl?: string; updatedAt?: number }>(env, 'platformConfig/branding').catch(() => null),
             fsGetDoc<{ name?: string; profilePic?: string; updatedAt?: number }>(env, `platformConfig/adminProfile_${caller.uid}`).catch(() => null),
+            fsListAllDocs<any>(env, 'platformNotifications', 200).catch(() => []),
           ]);
 
           const pkgMap = new Map(packages.map((p) => [p.id, p]));
@@ -1641,6 +1821,10 @@ export default {
             .filter((p) => p.status === 'VERIFIED')
             .reduce((sum, p) => sum + Number(p.paidAmountMwk || p.expectedAmountMwk || 0), 0);
 
+          const sortedNotifications = rawNotifications
+            .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+            .slice(0, 50);
+
           return jsonResponse(request, env, {
             kpis: {
               totalTenants: tenants.length,
@@ -1651,7 +1835,9 @@ export default {
               pendingManualPayments: payments.filter((p) => p.status === 'PENDING_MANUAL').length,
               failedProvisions: provLogs.filter((l) => l.status === 'FAILED').length,
               openSupportTickets: tickets.filter((t) => t.status !== 'RESOLVED').length,
+              unreadNotifications: sortedNotifications.filter((n) => n.read !== true).length,
             },
+            notifications: sortedNotifications,
             tenants: tenants.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)),
             payments: payments
               .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
@@ -1727,7 +1913,7 @@ export default {
           if (updates.subscriptionStatus === 'suspended') {
             const customReason = typeof input.suspensionReason === 'string' ? input.suspensionReason.trim().slice(0, 300) : '';
             updates.suspensionReason =
-              customReason || 'Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.';
+              customReason || 'Your subscription period has ended. Please pay and upload your payment proof to continue using MsikaFlo.';
             updates.suspendedAt = Date.now();
           } else if (
             updates.subscriptionStatus === 'active' ||
@@ -1739,6 +1925,14 @@ export default {
           }
 
           await fsSetDoc(env, `tenants/${tenantId}`, updates);
+          if (updates.subscriptionStatus === 'suspended' && tenant.subscriptionStatus !== 'suspended') {
+            await notifySuperAdminsOfSuspension(
+              env,
+              tenant,
+              String(updates.suspensionReason || 'Suspended by administrator.'),
+              'MANUAL_ADMIN',
+            );
+          }
           await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
             actor: caller.email,
             action: 'ADMIN_TENANT_UPDATE',
@@ -1960,6 +2154,40 @@ export default {
           const pkgId = url.pathname.split('/')[4] as PackageId;
           const input = await readJsonBody<SubscriptionPackage>(request);
           await fsSetDoc(env, `packages/${pkgId}`, { ...input, id: pkgId, updatedAt: Date.now() }, false);
+          return jsonResponse(request, env, { ok: true });
+        }
+
+        if (url.pathname === '/v1/admin/push-token' && request.method === 'POST') {
+          const input = await readJsonBody<{ token?: string }>(request);
+          const token = String(input.token || '').trim();
+          if (!token) return jsonResponse(request, env, { error: 'FCM token is required.' }, 400);
+          const existing = await fsGetDoc<{ tokens?: string[] }>(env, 'platformConfig/adminPushTokens').catch(() => null);
+          const current = Array.isArray(existing?.tokens) ? existing.tokens.filter(Boolean) : [];
+          const nextTokens = Array.from(new Set([token, ...current])).slice(0, 25);
+          await fsSetDoc(env, 'platformConfig/adminPushTokens', {
+            tokens: nextTokens,
+            updatedAt: Date.now(),
+          }, false);
+          return jsonResponse(request, env, { ok: true, count: nextTokens.length });
+        }
+
+        if (url.pathname === '/v1/admin/notifications/read' && request.method === 'POST') {
+          const input = await readJsonBody<{ id?: string; all?: boolean }>(request).catch(() => ({} as any));
+          if (input.id) {
+            await fsSetDoc(env, `platformNotifications/${String(input.id)}`, { read: true, readAt: Date.now() });
+          } else {
+            const allNotifs = await fsListAllDocs<any>(env, 'platformNotifications', 200).catch(() => []);
+            const unread = allNotifs.filter((n) => n.read !== true);
+            if (unread.length > 0) {
+              await fsBatchWrite(
+                env,
+                unread.map((n) => ({
+                  docPath: `platformNotifications/${n.id}`,
+                  data: { read: true, readAt: Date.now() },
+                })),
+              );
+            }
+          }
           return jsonResponse(request, env, { ok: true });
         }
 

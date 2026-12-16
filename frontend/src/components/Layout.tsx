@@ -3,9 +3,16 @@ import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Shield, Sparkles, Landmark, Building2, DollarSign, Image as ImageIcon, LifeBuoy } from 'lucide-react';
 import { query, where, onSnapshot } from 'firebase/firestore';
 import { auth, nudgeFirestoreNetwork, tenantCollection } from '../lib/firebase';
-import { IS_SAAS_ENABLED, getTenantContext, useTenantContext } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, useTenantContext } from '../lib/tenantContext';
 import { hasFeature, getSubscriptionBannerState } from '../lib/entitlements';
-import { useAdminNavCounts, usePlatformLogo } from '../lib/platformBranding';
+import {
+  useAdminNavCounts,
+  setAdminNavCounts,
+  useAdminNotifications,
+  setAdminNotifications,
+  markAdminNotificationsRead,
+  usePlatformLogo,
+} from '../lib/platformBranding';
 import MediaImage from './MediaImage';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -14,7 +21,11 @@ import { useProductStore, useCartStore } from '../store/cartStore';
 import { useSyncEngine } from '../hooks/useSyncEngine';
 import { useThemeStore } from '../store/themeStore';
 import { toast } from 'sonner';
-import { initForegroundNotificationListener, dispatchSalePushNotification } from '../utils/pushNotifications';
+import {
+  initForegroundNotificationListener,
+  dispatchSalePushNotification,
+  requestPushPermission,
+} from '../utils/pushNotifications';
 import { calcDailyRealizedProfit, getRemittanceAppreciation } from '../utils/profitUtils';
 import { APP_VERSION } from '../utils/version';
 import ProfilePhotoModal from './ProfilePhotoModal';
@@ -59,6 +70,12 @@ export default function Layout() {
   const hideShopBottomNav = isSuperAdminUser || isSuspendedTenant || location.pathname.startsWith('/admin');
   const activeAdminTab = new URLSearchParams(location.search).get('tab') || 'tenants';
   const adminCounts = useAdminNavCounts();
+  const adminNotifications = useAdminNotifications();
+  const unreadAdminNotifications = useMemo(
+    () => adminNotifications.filter((n) => n.read !== true),
+    [adminNotifications],
+  );
+  const [, setTrialTick] = useState(0);
   const storefrontPath = IS_SAAS_ENABLED
     ? (tenantCtx?.slug ? `/s/${tenantCtx.slug}` : '')
     : '/store';
@@ -70,6 +87,157 @@ export default function Layout() {
     if (token === 'offline-cached-token' && !auth.currentUser) return;
     loadTenantStatus();
   }, [authReady, tenantCtx?.tenantId, isPlatformAdminOnly, token, loadTenantStatus]);
+
+  // Tenant 14-day free trial daily countdown notifications & auto-lock at exact expiry
+  useEffect(() => {
+    if (!IS_SAAS_ENABLED || isPlatformAdminOnly || !tenantCtx?.tenantId || !subBanner.isTrial) return;
+
+    if (!subBanner.isBlocked && subBanner.daysRemaining > 0) {
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const storageKey = `msikaflo_trial_rem_${tenantCtx.tenantId}_${todayKey}_${subBanner.daysRemaining}`;
+      if (typeof window !== 'undefined' && !localStorage.getItem(storageKey)) {
+        try {
+          localStorage.setItem(storageKey, '1');
+        } catch {
+          // ignore
+        }
+        const remTitle =
+          subBanner.daysRemaining <= 1
+            ? 'Final Day of Free Trial!'
+            : `Free Trial: ${subBanner.daysRemaining} Day(s) Left`;
+        const remBody =
+          subBanner.daysRemaining <= 1
+            ? 'Your 14-day free trial ends today. Pay and upload proof of payment to avoid auto-lock.'
+            : `${subBanner.daysRemaining} day(s) remaining in your 14-day free trial. Subscribe under Plan & Billing to avoid interruption.`;
+
+        toast.warning(remTitle, {
+          description: remBody,
+          duration: 9000,
+          action: {
+            label: 'Pay / Renew',
+            onClick: () => navigate('/billing'),
+          },
+        });
+
+        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted' && 'serviceWorker' in navigator) {
+          navigator.serviceWorker.ready
+            .then((reg) => {
+              reg.showNotification(remTitle, {
+                body: remBody,
+                icon: '/pwa-192x192.png',
+                badge: '/pwa-192x192.png',
+                tag: `msikaflo-trial-${tenantCtx.tenantId}-${subBanner.daysRemaining}`,
+                data: { url: '/billing' },
+              } as any);
+            })
+            .catch(() => {});
+        }
+      }
+    }
+
+    const trialEnd = Number(tenantCtx.trialEndsAt || 0);
+    if (!trialEnd) return;
+    const msLeft = trialEnd - Date.now();
+    const delayMs = msLeft <= 0 ? 1500 : Math.min(msLeft + 1000, 60 * 60 * 1000);
+    const timer = setTimeout(() => {
+      setTrialTick((n) => n + 1);
+      if (Date.now() >= trialEnd && auth.currentUser) {
+        void useAuthStore.getState().refreshTenantSession();
+      }
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [isPlatformAdminOnly, tenantCtx?.tenantId, tenantCtx?.trialEndsAt, subBanner.isTrial, subBanner.isBlocked, subBanner.daysRemaining, navigate]);
+
+  // Super Admin real-time / periodic alert polling & foreground push for locked/suspended tenants
+  useEffect(() => {
+    if (!authReady || !IS_SAAS_ENABLED || !isPlatformAdminOnly || !user?.id || !SAAS_API_URL) return;
+
+    const seenIds = new Set<string>();
+    let initialized = false;
+
+    const pollAdminAlerts = async () => {
+      if (!auth.currentUser || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        const res = await fetch(`${SAAS_API_URL}/v1/admin/overview`, {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as any;
+        const notifs = Array.isArray(json.notifications) ? json.notifications : [];
+        setAdminNotifications(notifs);
+        setAdminNavCounts({
+          tenants: Array.isArray(json.tenants) ? json.tenants.length : 0,
+          payments: Array.isArray(json.payments) ? json.payments.length : 0,
+          packages: Array.isArray(json.packages) ? json.packages.length : 0,
+          support: Number(json.kpis?.openSupportTickets ?? 0),
+          logs: Array.isArray(json.provisioningLogs) ? json.provisioningLogs.length : 0,
+        });
+
+        for (const n of notifs) {
+          if (!n?.id || seenIds.has(n.id)) continue;
+          seenIds.add(n.id);
+          if (initialized && n.read !== true) {
+            toast.warning(`Tenant Locked: ${n.businessName}`, {
+              description: n.reason,
+              duration: 9000,
+              action: {
+                label: 'View',
+                onClick: () => navigate('/admin?tab=tenants'),
+              },
+            });
+            if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted' && 'serviceWorker' in navigator) {
+              navigator.serviceWorker.ready
+                .then((reg) => {
+                  reg.showNotification(`Tenant Locked: ${n.businessName}`, {
+                    body: n.reason,
+                    icon: '/pwa-192x192.png',
+                    badge: '/pwa-192x192.png',
+                    tag: `msikaflo-admin-${n.id}`,
+                    data: { url: '/admin?tab=tenants' },
+                  } as any);
+                })
+                .catch(() => {});
+            }
+          }
+        }
+        initialized = true;
+      } catch {
+        // non-blocking
+      }
+    };
+
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      void requestPushPermission(user.id);
+    }
+
+    void pollAdminAlerts();
+    const interval = setInterval(() => {
+      void pollAdminAlerts();
+    }, 60000);
+
+    const unsubFCM = initForegroundNotificationListener((payload) => {
+      const title = payload.notification?.title || payload.data?.title;
+      const body = payload.notification?.body || payload.data?.body;
+      const targetUrl = payload.data?.url || '/admin?tab=tenants';
+      if (title && body) {
+        toast.warning(title, {
+          description: body,
+          duration: 9000,
+          action: {
+            label: 'View',
+            onClick: () => navigate(targetUrl),
+          },
+        });
+        void pollAdminAlerts();
+      }
+    });
+
+    return () => {
+      clearInterval(interval);
+      unsubFCM();
+    };
+  }, [authReady, isPlatformAdminOnly, user?.id, navigate]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -324,12 +492,6 @@ export default function Layout() {
     reattachTenantListeners();
     await syncAll(true);
   };
-
-  useEffect(() => {
-    if (!authReady || !IS_SAAS_ENABLED || !tenantCtx?.tenantId || isPlatformAdminOnly) return;
-    if (token === 'offline-cached-token' && !auth.currentUser) return;
-    loadTenantStatus();
-  }, [authReady, tenantCtx?.tenantId, isPlatformAdminOnly, token, loadTenantStatus]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -687,7 +849,10 @@ export default function Layout() {
     toast.success('All warnings removed from notifications');
   };
 
-  const notificationCount = lowStockCount + overdueCreditCount + passwordRequestCount + unacknowledgedWarnings.length + pendingOnlineOrdersCount;
+  const trialReminderCount = !isPlatformAdminOnly && IS_SAAS_ENABLED && subBanner.isTrial && !subBanner.isBlocked ? 1 : 0;
+  const notificationCount = isPlatformAdminOnly
+    ? unreadAdminNotifications.length
+    : (lowStockCount + overdueCreditCount + passwordRequestCount + unacknowledgedWarnings.length + pendingOnlineOrdersCount + trialReminderCount);
 
   // Close mobile menu on route change
   useEffect(() => {
@@ -810,57 +975,110 @@ export default function Layout() {
            )}
            {/* Sync Status Badge & Action (hidden on standalone Super Admin) */}
            {!isPlatformAdminOnly && (
-             <>
-               <button
-                 onClick={() => handleManualSync()}
-                 disabled={isSyncing}
-                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold backdrop-blur-sm transition active:scale-95 cursor-pointer ${
-                   pendingCount > 0 || (isOnline && cloudReadError)
-                     ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40 hover:bg-amber-500/35 animate-pulse'
-                     : isOnline
-                       ? 'bg-black/20 text-green-200 border border-green-400/30'
-                       : 'bg-red-500/25 text-red-200 border border-red-400/40'
-                 }`}
-                 title={pendingCount > 0 ? `${pendingCount} offline record(s) pending. Tap to sync now.` : (cloudReadError ? 'Cloud connection interrupted. Tap to reconnect.' : (isOnline ? 'All synced to cloud. Tap to force sync.' : 'Offline mode'))}
-               >
-                 {isSyncing ? (
+             <button
+               onClick={() => handleManualSync()}
+               disabled={isSyncing}
+               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold backdrop-blur-sm transition active:scale-95 cursor-pointer ${
+                 pendingCount > 0 || (isOnline && cloudReadError)
+                   ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40 hover:bg-amber-500/35 animate-pulse'
+                   : isOnline
+                     ? 'bg-black/20 text-green-200 border border-green-400/30'
+                     : 'bg-red-500/25 text-red-200 border border-red-400/40'
+               }`}
+               title={pendingCount > 0 ? `${pendingCount} offline record(s) pending. Tap to sync now.` : (cloudReadError ? 'Cloud connection interrupted. Tap to reconnect.' : (isOnline ? 'All synced to cloud. Tap to force sync.' : 'Offline mode'))}
+             >
+               {isSyncing ? (
+                 <>
+                   <CloudUpload size={14} className="animate-spin text-amber-300 shrink-0" />
+                   <span className="text-amber-100 text-[11px] font-bold">Syncing...</span>
+                 </>
+               ) : pendingCount > 0 ? (
+                 <>
+                   <CloudUpload size={14} className="text-amber-300 shrink-0" />
+                   <span className="text-amber-100 text-[11px] font-bold">{pendingCount} Pending</span>
+                 </>
+               ) : isOnline && cloudReadError ? (
+                 <>
+                   <CloudOff size={14} className="text-amber-300 shrink-0" />
+                   <span className="text-amber-100 text-[11px] font-bold">Reconnecting</span>
+                 </>
+               ) : isOnline ? (
+                 <>
+                   <Cloud size={14} className="text-green-300 shrink-0" />
+                   <span className="text-green-50 text-[11px]">Synced</span>
+                 </>
+               ) : (
+                 <>
+                   <CloudOff size={14} className="text-red-300 shrink-0" />
+                   <span className="text-red-100 text-[11px]">Offline</span>
+                 </>
+               )}
+             </button>
+           )}
+
+           <div className="relative" ref={mobileNotifRef}>
+             <button onClick={() => setShowNotifications(!showNotifications)} className="relative cursor-pointer p-1">
+               <Bell size={24} />
+               {notificationCount > 0 && (
+                 <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-bold w-[18px] h-[18px] rounded-full flex items-center justify-center border-2 border-[#004bb4]">{notificationCount}</span>
+               )}
+             </button>
+             {showNotifications && (
+               <div className="absolute top-10 -right-12 sm:right-0 w-[90vw] max-w-[288px] sm:max-w-none sm:w-80 bg-white text-black shadow-xl rounded-lg border p-2 z-[100] text-sm max-h-80 overflow-y-auto">
+                 <h3 className="font-bold border-b pb-2 mb-2 px-2">Notifications</h3>
+                 {isPlatformAdminOnly ? (
                    <>
-                     <CloudUpload size={14} className="animate-spin text-amber-300 shrink-0" />
-                     <span className="text-amber-100 text-[11px] font-bold">Syncing...</span>
-                   </>
-                 ) : pendingCount > 0 ? (
-                   <>
-                     <CloudUpload size={14} className="text-amber-300 shrink-0" />
-                     <span className="text-amber-100 text-[11px] font-bold">{pendingCount} Pending</span>
-                   </>
-                 ) : isOnline && cloudReadError ? (
-                   <>
-                     <CloudOff size={14} className="text-amber-300 shrink-0" />
-                     <span className="text-amber-100 text-[11px] font-bold">Reconnecting</span>
-                   </>
-                 ) : isOnline ? (
-                   <>
-                     <Cloud size={14} className="text-green-300 shrink-0" />
-                     <span className="text-green-50 text-[11px]">Synced</span>
+                     {unreadAdminNotifications.length > 0 && (
+                       <div className="flex justify-end px-2 mb-1">
+                         <button
+                           type="button"
+                           onClick={() => void markAdminNotificationsRead()}
+                           className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                         >
+                           Mark all read
+                         </button>
+                       </div>
+                     )}
+                     {adminNotifications.length === 0 ? (
+                       <div className="p-2 text-gray-400 text-center">No new notifications</div>
+                     ) : (
+                       adminNotifications.slice(0, 15).map((n) => (
+                         <div
+                           key={n.id}
+                           onClick={() => {
+                             void markAdminNotificationsRead(n.id);
+                             navigate('/admin?tab=tenants');
+                             setShowNotifications(false);
+                           }}
+                           className={`p-2 mb-1 rounded-lg border cursor-pointer text-xs ${
+                             n.read ? 'bg-slate-50 border-slate-200 text-slate-600' : 'bg-rose-50 border-rose-200 text-rose-950'
+                           }`}
+                         >
+                           <div className="font-bold flex items-center justify-between gap-2">
+                             <span className="truncate">{n.businessName}</span>
+                             {!n.read && <span className="text-[9px] bg-rose-600 text-white px-1.5 py-0.5 rounded-full">Locked</span>}
+                           </div>
+                           <p className="text-[11px] mt-0.5 line-clamp-2">{n.reason}</p>
+                           <span className="text-[10px] text-slate-400">{new Date(n.createdAt).toLocaleString()}</span>
+                         </div>
+                       ))
+                     )}
                    </>
                  ) : (
-                   <>
-                     <CloudOff size={14} className="text-red-300 shrink-0" />
-                     <span className="text-red-100 text-[11px]">Offline</span>
-                   </>
+                 <>
+                 {trialReminderCount > 0 && (
+                   <div
+                     onClick={() => { navigate('/billing'); setShowNotifications(false); }}
+                     className="p-2.5 mb-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-xs cursor-pointer hover:bg-amber-100 transition"
+                   >
+                     <div className="font-bold">
+                       Free Trial Countdown: {subBanner.daysRemaining} day(s) left
+                     </div>
+                     <div className="text-[11px] text-amber-800 mt-0.5">
+                       Auto-locks on Day 14. Tap to subscribe &amp; upload proof of payment.
+                     </div>
+                   </div>
                  )}
-               </button>
-
-               <div className="relative" ref={mobileNotifRef}>
-                 <button onClick={() => setShowNotifications(!showNotifications)} className="relative cursor-pointer p-1">
-                   <Bell size={24} />
-                   {notificationCount > 0 && (
-                     <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-bold w-[18px] h-[18px] rounded-full flex items-center justify-center border-2 border-[#004bb4]">{notificationCount}</span>
-                   )}
-                 </button>
-             {showNotifications && (
-               <div className="absolute top-10 -right-12 sm:right-0 w-[90vw] max-w-[288px] sm:max-w-none sm:w-72 bg-white text-black shadow-xl rounded-lg border p-2 z-[100] text-sm max-h-80 overflow-y-auto">
-                 <h3 className="font-bold border-b pb-2 mb-2 px-2">Notifications</h3>
                  {warnings.length > 0 && (
                    <div className="mb-2.5 pb-2 border-b">
                      <div className="px-2 py-1 text-[10px] font-bold text-red-600 uppercase tracking-wider flex items-center justify-between">
@@ -942,11 +1160,11 @@ export default function Layout() {
                  {notificationCount === 0 && (
                    <div className="p-2 text-gray-400 text-center">No new notifications</div>
                  )}
+                 </>
+                 )}
                </div>
              )}
            </div>
-             </>
-           )}
            <button
               type="button"
               onClick={() => setShowProfilePhotoModal(true)}
@@ -976,9 +1194,8 @@ export default function Layout() {
       }`}>
         {/* Branding Area */}
         <div className="p-5 border-b border-blue-700/50 flex flex-col items-center pt-8 md:pt-5 relative">
-          {!isPlatformAdminOnly && (
             <div className="hidden md:block absolute top-4 right-4" ref={desktopNotifRef}>
-              <button onClick={() => setShowNotifications(!showNotifications)} className="text-blue-200 hover:text-white transition relative p-1.5 rounded-lg hover:bg-white/10">
+              <button onClick={() => setShowNotifications(!showNotifications)} className="text-blue-200 hover:text-white transition relative p-1.5 rounded-lg hover:bg-white/10 cursor-pointer">
                 <Bell size={18} />
                 {notificationCount > 0 && (
                   <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-bold w-[16px] h-[16px] rounded-full flex items-center justify-center border border-primary">{notificationCount}</span>
@@ -987,6 +1204,59 @@ export default function Layout() {
               {showNotifications && (
                   <div className="absolute top-8 left-0 sm:left-4 w-96 bg-white text-black shadow-xl rounded-lg border p-2 z-[100] text-sm text-left max-h-80 overflow-y-auto">
                     <h3 className="font-bold border-b pb-2 mb-2 px-2">Notifications</h3>
+                    {isPlatformAdminOnly ? (
+                      <>
+                        {unreadAdminNotifications.length > 0 && (
+                          <div className="flex justify-end px-2 mb-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void markAdminNotificationsRead()}
+                              className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                            >
+                              Mark all read
+                            </button>
+                          </div>
+                        )}
+                        {adminNotifications.length === 0 ? (
+                          <div className="p-2 text-gray-400 text-center">No new notifications</div>
+                        ) : (
+                          adminNotifications.slice(0, 15).map((n) => (
+                            <div
+                              key={n.id}
+                              onClick={() => {
+                                void markAdminNotificationsRead(n.id);
+                                navigate('/admin?tab=tenants');
+                                setShowNotifications(false);
+                              }}
+                              className={`p-2.5 mb-1.5 rounded-lg border cursor-pointer text-xs ${
+                                n.read ? 'bg-slate-50 border-slate-200 text-slate-600' : 'bg-rose-50 border-rose-200 text-rose-950'
+                              }`}
+                            >
+                              <div className="font-bold flex items-center justify-between gap-2">
+                                <span className="truncate">{n.businessName}</span>
+                                {!n.read && <span className="text-[9px] bg-rose-600 text-white px-1.5 py-0.5 rounded-full">Locked</span>}
+                              </div>
+                              <p className="text-[11px] mt-0.5 line-clamp-2">{n.reason}</p>
+                              <span className="text-[10px] text-slate-400">{new Date(n.createdAt).toLocaleString()}</span>
+                            </div>
+                          ))
+                        )}
+                      </>
+                    ) : (
+                    <>
+                    {trialReminderCount > 0 && (
+                      <div
+                        onClick={() => { navigate('/billing'); setShowNotifications(false); }}
+                        className="p-2.5 mb-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-xs cursor-pointer hover:bg-amber-100 transition"
+                      >
+                        <div className="font-bold">
+                          Free Trial Countdown: {subBanner.daysRemaining} day(s) left
+                        </div>
+                        <div className="text-[11px] text-amber-800 mt-0.5">
+                          Auto-locks on Day 14. Click to subscribe &amp; upload proof of payment.
+                        </div>
+                      </div>
+                    )}
                     {warnings.length > 0 && (
                       <div className="mb-2.5 pb-2 border-b">
                         <div className="px-2 py-1 text-[10px] font-bold text-red-600 uppercase tracking-wider flex items-center justify-between">
@@ -1068,10 +1338,11 @@ export default function Layout() {
                    {notificationCount === 0 && (
                      <div className="p-2 text-gray-400 text-center">No new notifications</div>
                    )}
+                   </>
+                   )}
                  </div>
               )}
             </div>
-          )}
           {isPlatformAdminOnly ? (
             <>
               <img
@@ -1307,8 +1578,8 @@ export default function Layout() {
                 <SettingsIcon size={20} /> <span>Settings</span>
               </Link>
             ) : (
-              <div className="text-xs font-bold text-emerald-300 px-2">
-                {isSuspendedTenant ? 'Subscription Restricted' : 'Platform Admin Mode'}
+              <div className="text-xs font-bold text-amber-300 px-2">
+                {isSuspendedTenant ? 'Workspace Locked' : 'Platform Admin Mode'}
               </div>
             )}
             <button
@@ -1405,24 +1676,26 @@ export default function Layout() {
         )}
         {IS_SAAS_ENABLED && !isPlatformAdminOnly && (subBanner.isTrial || subBanner.isGrace) && !subBanner.isBlocked && (
           <div className={`px-4 py-2 text-xs font-bold flex items-center justify-between gap-2 ${
-            subBanner.isGrace
+            subBanner.isGrace || (subBanner.isTrial && subBanner.daysRemaining <= 1)
               ? 'bg-rose-600 text-white'
               : 'bg-amber-50 text-amber-900 border-b border-amber-200'
           }`}>
             <span className="truncate">
               {subBanner.isGrace
                 ? `Subscription grace period: ${subBanner.daysRemaining} day(s) remaining before suspension.`
-                : `Free Trial (${tenantCtx?.packageId?.toUpperCase() || 'TRIAL'}): ${subBanner.daysRemaining} day(s) left.`}
+                : subBanner.daysRemaining <= 1
+                  ? 'Final day of 14-day Free Trial — less than 24h before auto-lock! Pay now to continue.'
+                  : `Free Trial (${tenantCtx?.packageId?.toUpperCase() || 'TRIAL'}): ${subBanner.daysRemaining} day(s) left before Day 14 auto-lock.`}
             </span>
             <Link
               to="/billing"
               className={`px-3 py-1 rounded-lg shrink-0 font-bold transition ${
-                subBanner.isGrace
+                subBanner.isGrace || (subBanner.isTrial && subBanner.daysRemaining <= 1)
                   ? 'bg-white text-rose-700 hover:bg-rose-50'
                   : 'bg-amber-900 text-white hover:bg-amber-950'
               }`}
             >
-              Manage Plan
+              {subBanner.isTrial ? 'Pay / Subscribe' : 'Manage Plan'}
             </Link>
           </div>
         )}

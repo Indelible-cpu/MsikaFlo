@@ -31,6 +31,7 @@ export default function Order() {
 
   const [daysToAnalyze, setDaysToAnalyze] = useState(30);
   const [restocking, setRestocking] = useState(false);
+  const [showRestockConfirm, setShowRestockConfirm] = useState(false);
 
   // ── Compute base suggestions ──────────────────────────────────────────────
   const baseSuggestions = useMemo(() => {
@@ -158,6 +159,7 @@ export default function Order() {
       // Clear list after restock
       setOrderList([]);
       setInitializedFor('');
+      setShowRestockConfirm(false);
     } catch (err: any) {
       toast.error('Restock failed: ' + (err.message || 'Unknown error'));
     } finally {
@@ -430,17 +432,84 @@ export default function Order() {
                 <span className="text-xs text-gray-400">Based on {daysToAnalyze}-day velocity</span>
               </p>
               <button
-                onClick={handleRestock}
+                type="button"
+                onClick={() => {
+                  if (activeOrderList.length === 0) {
+                    toast.error('No items to restock. Quantities are all zero.');
+                    return;
+                  }
+                  setShowRestockConfirm(true);
+                }}
                 disabled={restocking || totalItems === 0}
-                className="flex items-center gap-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white font-bold px-6 py-2.5 rounded-xl text-sm transition shadow-md"
+                className="flex items-center gap-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white font-bold px-6 py-2.5 rounded-xl text-sm transition shadow-md cursor-pointer"
               >
                 <CheckCircle size={18}/>
-                {restocking ? 'Applying Restock…' : `✅ Restock ${totalItems} Item${totalItems !== 1 ? 's' : ''} Now`}
+                {restocking ? 'Applying Restock…' : `Restock ${totalItems} Item${totalItems !== 1 ? 's' : ''} Now`}
               </button>
             </div>
           </>
         )}
       </div>
+
+      {/* ── Restock Confirmation Modal ─────────────────────────────────────── */}
+      {showRestockConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => { if (!restocking) setShowRestockConfirm(false); }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-slate-900">
+                <Package size={18} className="text-blue-600" />
+                <h3 className="font-bold text-sm">Confirm Stock Restock</h3>
+              </div>
+              <button
+                type="button"
+                disabled={restocking}
+                onClick={() => setShowRestockConfirm(false)}
+                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                Are you sure you want to add stock for <strong>{totalItems} item{totalItems !== 1 ? 's' : ''}</strong> (Total cost: <strong>{settings.currency} {grandTotal.toLocaleString()}</strong>)? This will immediately update inventory stock counts.
+              </p>
+              <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-slate-50/50">
+                {activeOrderList.map((r) => (
+                  <div key={r.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-medium text-slate-800 truncate">{r.name}</span>
+                    <span className="font-mono font-bold text-blue-700 shrink-0">+{r.reorderAmount}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={restocking}
+                  onClick={() => setShowRestockConfirm(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={restocking}
+                  onClick={handleRestock}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle size={14} />
+                  <span>{restocking ? 'Applying...' : 'Confirm Restock'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

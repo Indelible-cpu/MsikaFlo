@@ -842,11 +842,11 @@ export const useAuthStore = create<AuthState>()(
               });
 
               if (nextStatus === 'suspended' && prevCtx.subscriptionStatus !== 'suspended') {
-                toast.error('Workspace Suspended', {
-                  description: nextReason || 'Subscription expired. Pay to continue using MsikaFlo and upload proof of payment.',
+                toast.warning('Workspace Locked', {
+                  description: nextReason || 'Your subscription has ended. Please renew to unlock full access.',
                 });
               } else if (prevCtx.subscriptionStatus === 'suspended' && nextStatus !== 'suspended') {
-                toast.success('Subscription Reactivated', {
+                toast.success('Workspace Unlocked', {
                   description: 'Full workspace access has been restored.',
                 });
                 void get().refreshTenantSession();
@@ -1202,6 +1202,20 @@ export const useAuthStore = create<AuthState>()(
   ),
 );
 
+const withAuthTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+  Promise.race([
+    promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), ms)),
+  ]);
+
+if (typeof window !== 'undefined') {
+  setTimeout(() => {
+    if (!useAuthStore.getState().authReady) {
+      useAuthStore.setState({ authReady: true });
+    }
+  }, 6000);
+}
+
 onAuthStateChanged(auth, async (firebaseUser) => {
   if (!firebaseUser) {
     const state = useAuthStore.getState();
@@ -1224,14 +1238,14 @@ onAuthStateChanged(auth, async (firebaseUser) => {
     return;
   }
   try {
-    const token = await firebaseUser.getIdToken();
+    const token = await withAuthTimeout(firebaseUser.getIdToken(), 8000, 'getIdToken');
     useAuthStore.setState({ token, needsOnlineReauth: false });
 
     if (!IS_SAAS_ENABLED) {
       useAuthStore.setState({ authReady: true });
       return;
     }
-    const tokenResult = await firebaseUser.getIdTokenResult(false);
+    const tokenResult = await withAuthTimeout(firebaseUser.getIdTokenResult(false), 8000, 'getIdTokenResult');
     const claims = tokenResult.claims || {};
     const claimTenantId = typeof claims.tenantId === 'string' && claims.tenantId ? claims.tenantId : null;
     const claimIsSuperAdmin = claims.isSuperAdmin === true;
@@ -1243,7 +1257,7 @@ onAuthStateChanged(auth, async (firebaseUser) => {
       (!claimTenantId && !claimIsSuperAdmin);
 
     if (!existingCtx || mismatch) {
-      await syncTenantSessionFromFirebaseUser(firebaseUser).catch((err) => {
+      await withAuthTimeout(syncTenantSessionFromFirebaseUser(firebaseUser), 10000, 'syncTenantSession').catch((err) => {
         console.warn('Auto-sync tenant context on auth restore notice:', err);
       });
     }

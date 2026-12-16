@@ -1,7 +1,7 @@
 import { getToken, onMessage } from 'firebase/messaging';
 import { updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
 import { auth, getFirebaseMessaging, tenantDoc } from '../lib/firebase';
-import { IS_SAAS_ENABLED, SAAS_API_URL, tenantStorageKey } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, tenantStorageKey } from '../lib/tenantContext';
 
 const LOCAL_FCM_TOKEN_KEY = 'msikaflo_fcm_token';
 
@@ -116,13 +116,30 @@ export async function requestPushPermission(
     localStorage.setItem(tenantStorageKey(LOCAL_FCM_TOKEN_KEY), token);
 
     if (userId && !userId.startsWith('local-')) {
-      try {
-        await updateDoc(tenantDoc('users', userId), {
-          fcmTokens: arrayUnion(token),
-          lastTokenUpdate: Date.now(),
-        });
-      } catch (dbErr) {
-        console.warn('Could not persist FCM token to user document:', dbErr);
+      const ctx = getTenantContext();
+      if (IS_SAAS_ENABLED && ctx?.isSuperAdmin && !ctx?.tenantId && SAAS_API_URL && auth.currentUser) {
+        try {
+          const idToken = await auth.currentUser.getIdToken();
+          await fetch(`${SAAS_API_URL}/v1/admin/push-token`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({ token }),
+          });
+        } catch (adminErr) {
+          console.warn('Could not persist Super Admin FCM token:', adminErr);
+        }
+      } else {
+        try {
+          await updateDoc(tenantDoc('users', userId), {
+            fcmTokens: arrayUnion(token),
+            lastTokenUpdate: Date.now(),
+          });
+        } catch (dbErr) {
+          console.warn('Could not persist FCM token to user document:', dbErr);
+        }
       }
     }
 
@@ -140,6 +157,11 @@ export async function removePushToken(userId: string): Promise<void> {
   const storageKey = tenantStorageKey(LOCAL_FCM_TOKEN_KEY);
   const token = localStorage.getItem(storageKey);
   if (!token || !userId || userId.startsWith('local-')) return;
+  const ctx = getTenantContext();
+  if (IS_SAAS_ENABLED && ctx?.isSuperAdmin && !ctx?.tenantId) {
+    localStorage.removeItem(storageKey);
+    return;
+  }
 
   try {
     await updateDoc(tenantDoc('users', userId), {
