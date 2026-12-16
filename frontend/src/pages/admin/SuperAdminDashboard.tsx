@@ -897,8 +897,8 @@ export default function SuperAdminDashboard() {
               <button
                 type="button"
                 onClick={async () => {
-                  const res = await requestPushPermission(user.id);
-                  if (res.success) toast.success('Push alerts enabled for locked/suspended tenants.');
+                  const res = await requestPushPermission(user.id, { isSuperAdmin: true });
+                  if (res.success) toast.success('Push alerts enabled for locked tenants.');
                   else toast.error(res.error || 'Could not enable push alerts.');
                 }}
                 className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer self-start sm:self-auto"

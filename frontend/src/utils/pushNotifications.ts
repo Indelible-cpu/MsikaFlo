@@ -35,6 +35,7 @@ export function getPushPermissionState(): NotificationPermission | 'unsupported'
 
 export async function requestPushPermission(
   userId: string,
+  options?: { isSuperAdmin?: boolean },
 ): Promise<{ success: boolean; token?: string; error?: string }> {
   if (!isPushNotificationSupported()) {
     return {
@@ -113,34 +114,78 @@ export async function requestPushPermission(
       };
     }
 
-    localStorage.setItem(tenantStorageKey(LOCAL_FCM_TOKEN_KEY), token);
+    if (!userId || userId.startsWith('local-')) {
+      localStorage.setItem(tenantStorageKey(LOCAL_FCM_TOKEN_KEY), token);
+      return { success: true, token };
+    }
 
-    if (userId && !userId.startsWith('local-')) {
+    if (IS_SAAS_ENABLED) {
+      if (!auth.currentUser) {
+        await Promise.race([
+          auth.authStateReady(),
+          new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+        ]).catch(() => {});
+      }
+
       const ctx = getTenantContext();
-      if (IS_SAAS_ENABLED && ctx?.isSuperAdmin && !ctx?.tenantId && SAAS_API_URL && auth.currentUser) {
-        try {
-          const idToken = await auth.currentUser.getIdToken();
-          await fetch(`${SAAS_API_URL}/v1/admin/push-token`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({ token }),
-          });
-        } catch (adminErr) {
-          console.warn('Could not persist Super Admin FCM token:', adminErr);
-        }
-      } else {
-        try {
-          await updateDoc(tenantDoc('users', userId), {
-            fcmTokens: arrayUnion(token),
-            lastTokenUpdate: Date.now(),
-          });
-        } catch (dbErr) {
-          console.warn('Could not persist FCM token to user document:', dbErr);
+      let resolvedTenantId = ctx?.tenantId || '';
+      let isSuperAdmin = Boolean(options?.isSuperAdmin || ctx?.isSuperAdmin);
+
+      if ((!resolvedTenantId && !isSuperAdmin) || !ctx) {
+        const claims = await auth.currentUser?.getIdTokenResult().then((r) => r.claims).catch(() => null);
+        if (claims) {
+          if (claims.isSuperAdmin === true) isSuperAdmin = true;
+          if (typeof claims.tenantId === 'string' && claims.tenantId) {
+            resolvedTenantId = claims.tenantId;
+          }
         }
       }
+
+      const storageScope = isSuperAdmin && !resolvedTenantId ? '__superadmin__' : (resolvedTenantId || null);
+      localStorage.setItem(tenantStorageKey(LOCAL_FCM_TOKEN_KEY, storageScope), token);
+
+      if (isSuperAdmin && !resolvedTenantId) {
+        if (SAAS_API_URL && auth.currentUser) {
+          try {
+            const idToken = await auth.currentUser.getIdToken();
+            await fetch(`${SAAS_API_URL}/v1/admin/push-token`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({ token }),
+            });
+          } catch (adminErr) {
+            console.warn('Could not persist Super Admin FCM token:', adminErr);
+          }
+        }
+        return { success: true, token };
+      }
+
+      if (!resolvedTenantId) {
+        return { success: true, token };
+      }
+
+      try {
+        await updateDoc(tenantDoc('users', userId, resolvedTenantId), {
+          fcmTokens: arrayUnion(token),
+          lastTokenUpdate: Date.now(),
+        });
+      } catch (dbErr) {
+        console.warn('Could not persist FCM token to user document:', dbErr);
+      }
+      return { success: true, token };
+    }
+
+    localStorage.setItem(tenantStorageKey(LOCAL_FCM_TOKEN_KEY), token);
+    try {
+      await updateDoc(tenantDoc('users', userId), {
+        fcmTokens: arrayUnion(token),
+        lastTokenUpdate: Date.now(),
+      });
+    } catch (dbErr) {
+      console.warn('Could not persist FCM token to user document:', dbErr);
     }
 
     return { success: true, token };
@@ -154,14 +199,14 @@ export async function requestPushPermission(
 }
 
 export async function removePushToken(userId: string): Promise<void> {
+  const ctx = getTenantContext();
+  if (IS_SAAS_ENABLED && (!ctx?.tenantId || ctx?.isSuperAdmin)) {
+    localStorage.removeItem(tenantStorageKey(LOCAL_FCM_TOKEN_KEY, ctx?.isSuperAdmin && !ctx?.tenantId ? '__superadmin__' : null));
+    return;
+  }
   const storageKey = tenantStorageKey(LOCAL_FCM_TOKEN_KEY);
   const token = localStorage.getItem(storageKey);
   if (!token || !userId || userId.startsWith('local-')) return;
-  const ctx = getTenantContext();
-  if (IS_SAAS_ENABLED && ctx?.isSuperAdmin && !ctx?.tenantId) {
-    localStorage.removeItem(storageKey);
-    return;
-  }
 
   try {
     await updateDoc(tenantDoc('users', userId), {
@@ -191,6 +236,8 @@ export async function updateUserNotificationPrefs(
   prefs: Partial<NotificationPreferences>,
 ): Promise<void> {
   if (!userId || userId.startsWith('local-')) return;
+  const ctx = getTenantContext();
+  if (IS_SAAS_ENABLED && !ctx?.tenantId) return;
   await updateDoc(tenantDoc('users', userId), {
     notificationPrefs: prefs,
   });

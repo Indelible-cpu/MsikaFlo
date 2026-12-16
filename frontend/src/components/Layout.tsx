@@ -208,8 +208,8 @@ export default function Layout() {
       }
     };
 
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      void requestPushPermission(user.id);
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted' && auth.currentUser) {
+      void requestPushPermission(user.id, { isSuperAdmin: true });
     }
 
     void pollAdminAlerts();
