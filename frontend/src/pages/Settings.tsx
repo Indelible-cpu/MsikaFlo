@@ -308,11 +308,12 @@ export default function Settings() {
   const handleSavingsSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const pct = savingsForm.dailySavingsPercentage === '' ? 10 : (parseFloat(String(savingsForm.dailySavingsPercentage)) || 0);
+      const parsedPct = parseFloat(String(savingsForm.dailySavingsPercentage));
+      const pct = savingsForm.dailySavingsPercentage === '' || Number.isNaN(parsedPct) ? 10 : parsedPct;
       const reminderMins = savingsForm.servingReminderMinutes === '' ? 10 : (parseInt(String(savingsForm.servingReminderMinutes), 10) || 10);
       await updateSettings({
         ...savingsForm,
-        dailySavingsPercentage: Math.max(1, Math.min(100, pct)),
+        dailySavingsPercentage: Math.max(0, Math.min(100, pct)),
         servingReminderMinutes: Math.max(1, Math.min(60, reminderMins)),
       });
       toast.success('Daily Savings & Reserve settings saved!');
@@ -1500,9 +1501,9 @@ export default function Settings() {
                   <div className="flex items-center gap-2">
                     <input
                       type="number"
-                      min="1"
+                      min="0"
                       max="100"
-                      step="1"
+                      step="any"
                       value={savingsForm.dailySavingsPercentage}
                       onChange={(e) => {
                         const val = e.target.value;

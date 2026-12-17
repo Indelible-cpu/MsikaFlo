@@ -945,7 +945,7 @@ export default function Layout() {
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
     >
-      <div className="md:hidden absolute top-0 left-0 right-0 h-24 bg-[#004bb4] text-white flex items-start justify-between gap-2 px-3 sm:px-4 pt-4 z-20 overflow-hidden">
+      <div className={`md:hidden absolute top-0 left-0 right-0 h-24 bg-[#004bb4] text-white flex items-start justify-between gap-2 px-3 sm:px-4 pt-4 ${showNotifications ? 'z-[70]' : 'z-30'}`}>
         <div className="flex items-start min-w-0 flex-1 overflow-hidden">
           <div className="flex flex-col mt-0.5 min-w-0 w-full">
             <div className="flex items-center gap-2 min-w-0">
@@ -1190,7 +1190,7 @@ export default function Layout() {
       )}
 
       {/* Sidebar */}
-      <aside className={`w-64 bg-primary text-primary-foreground flex flex-col shadow-xl z-50 fixed md:relative h-full transition-transform duration-300 ${
+      <aside className={`w-64 bg-primary text-primary-foreground flex flex-col shadow-xl ${showNotifications ? 'z-[70]' : 'z-50'} fixed md:relative h-full transition-transform duration-300 ${
         mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
       }`}>
         {/* Branding Area */}
