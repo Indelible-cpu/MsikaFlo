@@ -6,6 +6,7 @@ import App from './App.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { initPWAUpdate } from './utils/pwaUpdate'
 import { isInteractiveWorkBusy, onIdleForUpdate } from './utils/appSessionGuard'
+import { isChunkLoadError } from './utils/lazyWithRetry'
 import { reportClientError } from './utils/telemetry'
 
 function reloadSafelyOnChunkMismatch() {
@@ -34,12 +35,7 @@ window.addEventListener('vite:preloadError', (event) => {
 });
 
 window.addEventListener('unhandledrejection', (event) => {
-  const reason = event.reason?.message || String(event.reason || '');
-  if (
-    reason.includes('Failed to fetch dynamically imported module') ||
-    reason.includes('dynamically imported module') ||
-    reason.includes('Failed to load module script')
-  ) {
+  if (isChunkLoadError(event.reason)) {
     event.preventDefault();
     reloadSafelyOnChunkMismatch();
   }

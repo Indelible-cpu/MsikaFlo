@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { Link } from 'react-router-dom';
 import { onSnapshot } from 'firebase/firestore';
 import { tenantDoc } from '../lib/firebase';
+import { IS_SAAS_ENABLED, getActiveTenantId } from '../lib/tenantContext';
 import { useSaleStore, useCreditStore, useEmployeeStore, useExpenseStore, getLocalDateString } from '../store/dataStore';
 import { useProductStore } from '../store/cartStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -72,6 +73,7 @@ export default function Dashboard() {
   const { products } = useProductStore();
   const settings = useSettingsStore();
   const { user } = useAuthStore();
+  const systemUserCount = useAuthStore(s => Math.max(1, (s.users || []).length));
   const [showCustomize, setShowCustomize] = useState(false);
   const [tempActions, setTempActions] = useState<string[]>(settings.quickActions);
   const [storefrontTodayVisitors, setStorefrontTodayVisitors] = useState<number | null>(null);
@@ -80,25 +82,30 @@ export default function Dashboard() {
 
   // Live storefront visitor count for today
   useEffect(() => {
+    if (IS_SAAS_ENABLED && !getActiveTenantId()) return;
     const now = new Date();
     const y = now.getFullYear();
     const m = String(now.getMonth() + 1).padStart(2, '0');
     const d = String(now.getDate()).padStart(2, '0');
     const todayKey = `${y}-${m}-${d}`;
 
-    const unsub = onSnapshot(
-      tenantDoc('storefrontAnalytics', todayKey),
-      (snap) => {
-        if (snap.exists()) {
-          setStorefrontTodayVisitors(snap.data()?.uniqueVisitors || 0);
-        } else {
-          setStorefrontTodayVisitors(0);
-        }
-      },
-      () => setStorefrontTodayVisitors(0)
-    );
+    try {
+      const unsub = onSnapshot(
+        tenantDoc('storefrontAnalytics', todayKey),
+        (snap) => {
+          if (snap.exists()) {
+            setStorefrontTodayVisitors(snap.data()?.uniqueVisitors || 0);
+          } else {
+            setStorefrontTodayVisitors(0);
+          }
+        },
+        () => setStorefrontTodayVisitors(0)
+      );
 
-    return () => unsub();
+      return () => unsub();
+    } catch {
+      setStorefrontTodayVisitors(0);
+    }
   }, []);
 
   const todayTotal = getTodayTotal();
@@ -462,7 +469,7 @@ export default function Dashboard() {
         <div className="flex flex-col items-center flex-1">
           <div className="bg-blue-50 text-blue-500 p-2 rounded-lg mb-1"><Users size={18} /></div>
           <div className="font-bold text-lg leading-tight">
-            {useAuthStore(s => Math.max(1, s.users.length))}
+            {systemUserCount}
           </div>
           <div className="text-[10px] text-gray-500 text-center leading-tight">System<br/>Users</div>
         </div>
@@ -504,10 +511,10 @@ export default function Dashboard() {
             <Link to="/reports" className="text-sm font-bold text-blue-600 hover:underline">View All</Link>
           </div>
           <div className="space-y-0">
-            {recentSales.map(tx => (
-              <div key={tx.invoiceNumber} className="flex items-center justify-between border-b pb-3 last:border-0">
+            {recentSales.map((tx, idx) => (
+              <div key={tx.invoiceNumber || tx.id || idx} className="flex items-center justify-between border-b pb-3 last:border-0">
                 <div className="flex flex-col">
-                  <span className="font-semibold text-sm">{tx.items.length > 0 ? tx.items[0].name + (tx.items.length > 1 ? ` +${tx.items.length - 1} more` : '') : 'Empty Sale'}</span>
+                  <span className="font-semibold text-sm">{Array.isArray(tx.items) && tx.items.length > 0 ? tx.items[0].name + (tx.items.length > 1 ? ` +${tx.items.length - 1} more` : '') : 'Empty Sale'}</span>
                   <span className="text-xs text-gray-400">{tx.invoiceNumber} · {tx.time}</span>
                 </div>
                 <div className="flex items-center gap-3">
@@ -515,8 +522,8 @@ export default function Dashboard() {
                     tx.paymentMethod === 'CASH' ? 'bg-green-100 text-green-700' :
                     tx.paymentMethod === 'CREDIT' ? 'bg-amber-100 text-amber-700' :
                     'bg-purple-100 text-purple-700'
-                  }`}>{tx.paymentMethod.replace('_', ' ')}</span>
-                  <span className="font-bold text-gray-800">{settings.currency} {tx.total.toLocaleString()}</span>
+                  }`}>{(tx.paymentMethod || 'CASH').replace('_', ' ')}</span>
+                  <span className="font-bold text-gray-800">{settings.currency} {Number(tx.total || 0).toLocaleString()}</span>
                 </div>
               </div>
             ))}

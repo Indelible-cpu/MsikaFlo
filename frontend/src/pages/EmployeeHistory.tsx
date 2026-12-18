@@ -50,6 +50,18 @@ export default function EmployeeHistory() {
     }
   }, [id, loadAdvanceHistory, loadSalaryHistory]);
 
+  const pastMonths = useMemo(() => {
+    const list: Array<{ value: string; label: string }> = [];
+    const n = new Date();
+    for (let i = 2; i <= 14; i++) {
+      const d = new Date(n.getFullYear(), n.getMonth() - i, 1);
+      const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = d.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
+      list.push({ value: val, label });
+    }
+    return list;
+  }, []);
+
   const emp = employees.find(e => e.id === id);
 
   if (isLoading && !emp) {
@@ -92,18 +104,6 @@ export default function EmployeeHistory() {
   const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const lastMonthName = lastMonthDate.toLocaleString('default', { month: 'short' });
   const lastMonthPrefix = `${lastMonthDate.getFullYear()}-${String(lastMonthDate.getMonth() + 1).padStart(2, '0')}`;
-
-  const pastMonths = useMemo(() => {
-    const list: Array<{ value: string; label: string }> = [];
-    const n = new Date();
-    for (let i = 2; i <= 14; i++) {
-      const d = new Date(n.getFullYear(), n.getMonth() - i, 1);
-      const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const label = d.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
-      list.push({ value: val, label });
-    }
-    return list;
-  }, []);
 
   const normalizeDate = (dStr: string, createdAt?: number) => {
     if (!dStr && createdAt) {

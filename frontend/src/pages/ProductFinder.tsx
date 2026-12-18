@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, lazy, Suspense } from 'react';
+import { useState, useMemo, useEffect, useCallback, Suspense } from 'react';
 import {
   Search as SearchIcon, MapPin, ScanBarcode,
   CheckCircle, AlertCircle, XCircle,
@@ -14,10 +14,11 @@ import { useEmbeddingPrewarm } from '../hooks/useEmbeddingPrewarm';
 import { resolveMediaUrl } from '../services/mediaService';
 import MediaImage from '../components/MediaImage';
 import { toast } from 'sonner';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 
 // Lazy-loaded heavy components (only downloaded when user opens them)
-const CameraOcrModal = lazy(() => import('../components/CameraOcrModal'));
-const BarcodeScanner = lazy(() => import('../components/BarcodeScanner'));
+const CameraOcrModal = lazyWithRetry(() => import('../components/CameraOcrModal'));
+const BarcodeScanner = lazyWithRetry(() => import('../components/BarcodeScanner'));
 
 // ── Similarity threshold: only show image matches above 40% ─────────────────
 const SIMILARITY_THRESHOLD = 0.40;
@@ -65,7 +66,7 @@ export default function ProductFinder() {
   }, [searchTerm]);
 
   const normalizeString = (str: string) =>
-    str.toLowerCase().replace(/[\s\-_.,()[\]]+/g, '');
+    (str || '').toLowerCase().replace(/[\s\-_.,()[\]]+/g, '');
 
   // Character bigram similarity for typo tolerance (0–1)
   const bigramSimilarity = (a: string, b: string): number => {
@@ -112,7 +113,7 @@ export default function ProductFinder() {
       }
 
       // Also check raw (un-normalized) search against display name for flexibility
-      if (score === 0 && p.name.toLowerCase().includes(raw)) score = 55;
+      if (score === 0 && (p.name || '').toLowerCase().includes(raw)) score = 55;
 
       if (score > 0) scored.push({ product: p, score });
     }

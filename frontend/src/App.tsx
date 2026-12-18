@@ -1,39 +1,40 @@
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import Layout from './components/Layout'
 import ProtectedRoute from './components/ProtectedRoute'
 import { useSettingsStore } from './store/settingsStore'
 import { useAuthStore } from './store/authStore'
 import { IS_SAAS_ENABLED } from './lib/tenantContext'
+import { lazyWithRetry } from './utils/lazyWithRetry'
 
 // Route-level code splitting — each page is only loaded when visited
-const Dashboard = lazy(() => import('./pages/Dashboard'));
-const POS = lazy(() => import('./pages/POS'));
-const Sales = lazy(() => import('./pages/Sales'));
-const CreditManagement = lazy(() => import('./pages/CreditManagement'));
-const Employees = lazy(() => import('./pages/Employees'));
-const EmployeeProfile = lazy(() => import('./pages/EmployeeProfile'));
-const EmployeeHistory = lazy(() => import('./pages/EmployeeHistory'));
-const EmployeePayslip = lazy(() => import('./pages/EmployeePayslip'));
-const Inventory = lazy(() => import('./pages/Inventory'));
-const Expenses = lazy(() => import('./pages/Expenses'));
-const Reports = lazy(() => import('./pages/Reports'));
-const Login = lazy(() => import('./pages/Login'));
-const Settings = lazy(() => import('./pages/Settings'));
-const TermsOfService = lazy(() => import('./pages/TermsOfService'));
-const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
-const ProductFinder = lazy(() => import('./pages/ProductFinder'));
-const ChangePassword = lazy(() => import('./pages/ChangePassword'));
-const NotFound = lazy(() => import('./pages/NotFound'));
-const Order = lazy(() => import('./pages/Order'));
-const Branches = lazy(() => import('./pages/Branches'));
-const MraTaxTracker = lazy(() => import('./pages/MraTaxTracker'));
-const Storefront = lazy(() => import('./pages/Storefront'));
-const OnlineOrders = lazy(() => import('./pages/OnlineOrders'));
-const Landing = lazy(() => import('./pages/Landing'));
-const Register = lazy(() => import('./pages/Register'));
-const Billing = lazy(() => import('./pages/Billing'));
-const SuperAdminDashboard = lazy(() => import('./pages/admin/SuperAdminDashboard'));
+const Dashboard = lazyWithRetry(() => import('./pages/Dashboard'));
+const POS = lazyWithRetry(() => import('./pages/POS'));
+const Sales = lazyWithRetry(() => import('./pages/Sales'));
+const CreditManagement = lazyWithRetry(() => import('./pages/CreditManagement'));
+const Employees = lazyWithRetry(() => import('./pages/Employees'));
+const EmployeeProfile = lazyWithRetry(() => import('./pages/EmployeeProfile'));
+const EmployeeHistory = lazyWithRetry(() => import('./pages/EmployeeHistory'));
+const EmployeePayslip = lazyWithRetry(() => import('./pages/EmployeePayslip'));
+const Inventory = lazyWithRetry(() => import('./pages/Inventory'));
+const Expenses = lazyWithRetry(() => import('./pages/Expenses'));
+const Reports = lazyWithRetry(() => import('./pages/Reports'));
+const Login = lazyWithRetry(() => import('./pages/Login'));
+const Settings = lazyWithRetry(() => import('./pages/Settings'));
+const TermsOfService = lazyWithRetry(() => import('./pages/TermsOfService'));
+const PrivacyPolicy = lazyWithRetry(() => import('./pages/PrivacyPolicy'));
+const ProductFinder = lazyWithRetry(() => import('./pages/ProductFinder'));
+const ChangePassword = lazyWithRetry(() => import('./pages/ChangePassword'));
+const NotFound = lazyWithRetry(() => import('./pages/NotFound'));
+const Order = lazyWithRetry(() => import('./pages/Order'));
+const Branches = lazyWithRetry(() => import('./pages/Branches'));
+const MraTaxTracker = lazyWithRetry(() => import('./pages/MraTaxTracker'));
+const Storefront = lazyWithRetry(() => import('./pages/Storefront'));
+const OnlineOrders = lazyWithRetry(() => import('./pages/OnlineOrders'));
+const Landing = lazyWithRetry(() => import('./pages/Landing'));
+const Register = lazyWithRetry(() => import('./pages/Register'));
+const Billing = lazyWithRetry(() => import('./pages/Billing'));
+const SuperAdminDashboard = lazyWithRetry(() => import('./pages/admin/SuperAdminDashboard'));
 
 const RootEntry = () => {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);

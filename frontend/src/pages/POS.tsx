@@ -104,8 +104,9 @@ export default function POS() {
   const filteredProducts = products.filter(p => {
     if (p.isEquipment) return false;
     const pCat = normalizeCategory(p.category) || 'General';
-    const matchSearch = p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.sku.toLowerCase().includes(searchTerm.toLowerCase());
+    const q = searchTerm.toLowerCase();
+    const matchSearch = (p.name || '').toLowerCase().includes(q) ||
+      (p.sku || '').toLowerCase().includes(q);
     const matchCat = catFilter === 'All' || pCat === catFilter;
     return matchSearch && matchCat;
   });

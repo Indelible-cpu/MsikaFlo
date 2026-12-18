@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Sparkles, Landmark, Building2, LifeBuoy } from 'lucide-react';
 import { query, where, onSnapshot } from 'firebase/firestore';
@@ -29,6 +29,7 @@ import {
 import { calcDailyRealizedProfit, getRemittanceAppreciation } from '../utils/profitUtils';
 import { APP_VERSION } from '../utils/version';
 import ProfilePhotoModal from './ProfilePhotoModal';
+import { ErrorBoundary } from './ErrorBoundary';
 
 export default function Layout() {
 
@@ -432,12 +433,14 @@ export default function Layout() {
   const [touchStart, setTouchStart] = useState<number | null>(null);
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    setTouchStart(e.targetTouches[0].clientX);
+    const x = e.targetTouches?.[0]?.clientX;
+    if (typeof x === 'number') setTouchStart(x);
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (touchStart === null) return;
-    const currentTouch = e.targetTouches[0].clientX;
+    const currentTouch = e.targetTouches?.[0]?.clientX;
+    if (typeof currentTouch !== 'number') return;
     const diff = currentTouch - touchStart;
     // Open if starting from the left edge (< 40px) and swiping right (> 50px)
     if (diff > 50 && touchStart < 40) {
@@ -724,7 +727,7 @@ export default function Layout() {
   const passwordRequestCount = user?.role === 'ADMIN' ? pendingPasswordRequests.length : 0;
   
   // Official Warnings logic
-  const rawWarnings = useMemo(() => user?.warnings || [], [user?.warnings]);
+  const rawWarnings = useMemo(() => (Array.isArray(user?.warnings) ? user.warnings : []), [user?.warnings]);
   const [dismissedWarnings, setDismissedWarnings] = useState<string[]>(() => {
     const uid = user?.id;
     if (!uid) return [];
@@ -1361,7 +1364,7 @@ export default function Layout() {
                 <MediaImage src={companyLogo} alt={companyName} className="h-16 w-16 object-cover rounded-full overflow-hidden mb-3 shadow-md" />
               ) : (
                 <div className="w-16 h-16 bg-white/20 rounded-full flex items-center justify-center mb-3 shadow-md">
-                  <span className="text-2xl font-bold">{companyName.charAt(0)}</span>
+                  <span className="text-2xl font-bold">{(companyName || 'M').charAt(0)}</span>
                 </div>
               )}
               <div className="flex items-center gap-2">
@@ -1616,7 +1619,7 @@ export default function Layout() {
               <div className="flex flex-col overflow-hidden">
                 <span className="font-bold text-sm truncate">{user?.name}</span>
                 <span className="text-xs text-blue-300 capitalize">
-                  {isPlatformAdminOnly ? 'Super Admin' : user?.role.toLowerCase()}
+                  {isPlatformAdminOnly ? 'Super Admin' : (user?.role || '').toLowerCase()}
                 </span>
                 {user?.branchName && !isPlatformAdminOnly && (
                   <span className="text-[10px] text-blue-400 flex items-center gap-1 mt-0.5 truncate">
@@ -1709,7 +1712,20 @@ export default function Layout() {
             </Link>
           </div>
         )}
-        <Outlet />
+        <ErrorBoundary inline key={location.pathname}>
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center min-h-[60vh] w-full">
+                <div className="flex flex-col items-center gap-3">
+                  <div className="w-9 h-9 border-4 border-blue-600 border-t-transparent rounded-full animate-spin" />
+                  <span className="text-sm text-gray-500 font-medium">Loading...</span>
+                </div>
+              </div>
+            }
+          >
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
       {/* Mobile Bottom Navigation (hidden for Super Admin & /admin routes) */}

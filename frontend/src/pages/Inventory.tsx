@@ -102,7 +102,8 @@ export default function Inventory() {
   ])).filter(c => c && c !== 'General' && c !== 'Other' && c !== 'Smartphones');
 
   const filtered = products.filter(p => {
-    const matchSearch = p.name.toLowerCase().includes(search.toLowerCase()) || p.sku.toLowerCase().includes(search.toLowerCase());
+    const q = search.toLowerCase();
+    const matchSearch = (p.name || '').toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q);
     const matchCat = catFilter === 'All' || p.category === catFilter;
     const matchTab =
       activeTab === 'All' ||

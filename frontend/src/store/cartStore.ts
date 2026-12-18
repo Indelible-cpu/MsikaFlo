@@ -92,8 +92,8 @@ export const useProductStore = create<ProductState>()(
             const p = d.data();
             return {
               id: d.id,
-              name: p.name,
-              sku: p.sku,
+              name: typeof p.name === 'string' && p.name ? p.name : 'Unnamed Item',
+              sku: typeof p.sku === 'string' ? p.sku : String(p.sku || ''),
               category: p.category || p.categoryId || 'General',
               costPrice: Number(p.costPrice) || 0,
               sellingPrice: Number(p.sellingPrice) || 0,

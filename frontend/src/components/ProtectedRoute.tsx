@@ -22,6 +22,7 @@ export default function ProtectedRoute({
 }: ProtectedRouteProps) {
   const { isAuthenticated, user, authReady } = useAuthStore();
   const location = useLocation();
+  const tenantCtx = useTenantContext();
 
   if (!authReady && (!isAuthenticated || !user)) {
     return (
@@ -43,7 +44,6 @@ export default function ProtectedRoute({
     return <Navigate to="/change-password" replace />;
   }
 
-  const tenantCtx = useTenantContext();
   const isSuperAdmin = user.isSuperAdmin === true || tenantCtx?.isSuperAdmin === true;
   const isStandaloneSuperAdmin = IS_SAAS_ENABLED && isSuperAdmin && !tenantCtx?.tenantId;
 
