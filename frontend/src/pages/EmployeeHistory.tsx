@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, History, Share2, Printer, Banknote, CheckCircle,
   Filter, Search, User, Loader2, FileText, RotateCcw, Trash2, AlertCircle
@@ -12,6 +12,7 @@ import { useAuthStore } from '../store/authStore';
 
 export default function EmployeeHistory() {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user } = useAuthStore();
   const isAdmin = user?.role === 'ADMIN';
@@ -27,7 +28,10 @@ export default function EmployeeHistory() {
   const { loadExpenses } = useExpenseStore();
   const settings = useSettingsStore();
 
-  const [historyTab, setHistoryTab] = useState<'advances' | 'salaries' | 'statement'>('advances');
+  const initialTab = searchParams.get('tab');
+  const [historyTab, setHistoryTab] = useState<'advances' | 'salaries' | 'statement'>(
+    initialTab === 'salaries' || initialTab === 'statement' ? initialTab : 'advances'
+  );
   const [showDeletedAdv, setShowDeletedAdv] = useState(false);
   const [isSharingPayroll, setIsSharingPayroll] = useState(false);
   const [historyPreset, setHistoryPreset] = useState<'ALL' | 'THIS_MONTH' | 'LAST_MONTH' | 'MONTH' | 'CUSTOM'>('THIS_MONTH');
@@ -43,12 +47,14 @@ export default function EmployeeHistory() {
     loadExpenses();
   }, [employees.length, loadEmployees, loadExpenses]);
 
+  const emp = employees.find(e => e.id === id);
+
   useEffect(() => {
     if (id) {
       loadAdvanceHistory(id);
       loadSalaryHistory(id);
     }
-  }, [id, loadAdvanceHistory, loadSalaryHistory]);
+  }, [id, emp?.id, loadAdvanceHistory, loadSalaryHistory]);
 
   const pastMonths = useMemo(() => {
     const list: Array<{ value: string; label: string }> = [];
@@ -61,8 +67,6 @@ export default function EmployeeHistory() {
     }
     return list;
   }, []);
-
-  const emp = employees.find(e => e.id === id);
 
   if (isLoading && !emp) {
     return (
@@ -226,6 +230,7 @@ export default function EmployeeHistory() {
   };
 
   // Advance records
+  const isAdvLoading = emp.advanceHistory === undefined;
   const allAdv: AdvancePayRecord[] = emp.advanceHistory || [];
   const activeAdv = allAdv.filter(r => !r.isDeleted);
   const deletedAdv = allAdv.filter(r => r.isDeleted);
@@ -238,6 +243,7 @@ export default function EmployeeHistory() {
   const filteredAdvTotal = filteredAdv.reduce((s, r) => s + r.amount, 0);
 
   // Salary records
+  const isSalLoading = emp.salaryHistory === undefined;
   const allSal: SalaryPayRecord[] = emp.salaryHistory || [];
   const filteredSal = allSal.length > 0
     ? [...allSal].reverse().filter(r => isMatchPeriod(r.date, r.createdAt, r.salaryMonth) && isMatchSearch(r.notes || '', r.loggedBy, r.netPaid))
@@ -248,10 +254,12 @@ export default function EmployeeHistory() {
   // Overall summary metrics
   const totalAdvancesRecovered = allSal.reduce((sum, r) => sum + getSalaryDeduction(r), 0);
   const filteredAdvancesRecovered = filteredSal.reduce((sum, r) => sum + getSalaryDeduction(r), 0);
-  // Current Advance Balance: Total Advances Taken minus Advances actually recovered (strictly non-negative)
-  const currentAdvanceBalance = Math.max(0, totalAdvances - totalAdvancesRecovered);
+  // Keep Current Advance Balance consistent with Employees directory & Profile
+  const currentAdvanceBalance = typeof emp.advancePay === 'number'
+    ? Math.max(0, emp.advancePay)
+    : Math.max(0, totalAdvances - totalAdvancesRecovered);
   // Salary After Advances = Monthly Salary minus current advance balance
-  const salaryAfterAdvances = Math.max(0, emp.salary - currentAdvanceBalance);
+  const salaryAfterAdvances = Math.max(0, (emp.salary || 0) - currentAdvanceBalance);
   // Net salary paid specifically for this calendar month
   const salariesThisMonth = allSal.filter(r => (r.salaryMonth ? r.salaryMonth === thisMonthPrefix : (r.date && r.date.startsWith(thisMonthPrefix))));
   const netSalaryThisMonth = salariesThisMonth.reduce((s, r) => s + r.netPaid, 0);
@@ -287,7 +295,7 @@ export default function EmployeeHistory() {
 
   const handleRestoreAdvance = async (rec: AdvancePayRecord) => {
     try {
-      await restoreAdvancePay(emp.id, rec.id, rec.amount);
+      await restoreAdvancePay(emp.id, rec.id, rec.amount, rec.expenseId);
       toast.success(`Advance payment of ${cur} ${rec.amount.toLocaleString()} restored to active records!`);
     } catch (e: any) {
       toast.error('Failed to restore advance', { description: e.message });
@@ -1164,7 +1172,7 @@ export default function EmployeeHistory() {
             <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${
               historyTab === 'advances' ? 'bg-amber-100 text-amber-900' : 'bg-muted text-gray-600'
             }`}>
-              {allAdv.length}
+              {activeAdv.length}
             </span>
           </button>
 
@@ -1331,7 +1339,7 @@ export default function EmployeeHistory() {
             <div>
               {historyTab === 'advances' && (
                 <span>
-                  Showing <strong className="text-gray-900">{filteredAdv.length}</strong> of {allAdv.length} advance records
+                  Showing <strong className="text-gray-900">{filteredAdv.length}</strong> of {showDeletedAdv ? deletedAdv.length : activeAdv.length} {showDeletedAdv ? 'deleted' : 'active'} advance records
                   &bull; Filtered Total: <strong className="font-mono text-amber-700">{cur} {filteredAdvTotal.toLocaleString()}</strong>
                 </span>
               )}
@@ -1421,17 +1429,42 @@ export default function EmployeeHistory() {
                 </div>
               )}
 
-              {filteredAdv.length === 0 ? (
-                <div className="text-center py-10 text-gray-400 border border-dashed rounded-2xl bg-muted/20">
+              {isAdvLoading ? (
+                <div className="text-center py-10 text-gray-500 border border-dashed rounded-2xl bg-muted/20">
+                  <Loader2 size={28} className="mx-auto mb-2 animate-spin text-amber-600" />
+                  <p className="text-sm font-semibold text-gray-700">Loading advance payment history...</p>
+                </div>
+              ) : filteredAdv.length === 0 ? (
+                <div className="text-center py-10 text-gray-400 border border-dashed rounded-2xl bg-muted/20 px-4">
                   <History size={36} className="mx-auto mb-2 opacity-30 text-amber-600" />
                   <p className="text-sm font-semibold text-gray-700">
-                    {showDeletedAdv ? 'No deleted advance records on file' : 'No genuine advance records for this selection'}
+                    {showDeletedAdv
+                      ? 'No deleted advance records on file'
+                      : activeAdv.length > 0
+                        ? `No advance records in this selected period (${activeAdv.length} recorded in other periods)`
+                        : 'No advance payment records on file'}
                   </p>
                   <p className="text-xs text-gray-400 mt-1 max-w-sm mx-auto">
                     {showDeletedAdv
                       ? 'Deleted advance payments will appear here and can be restored.'
-                      : 'Only authentic employee advances appear here. Normal salary payments are never mixed into this section.'}
+                      : activeAdv.length > 0
+                        ? 'Switch to All Time to view every advance payment recorded for this employee.'
+                        : 'Only authentic employee advances appear here. Normal salary payments are never mixed into this section.'}
                   </p>
+                  {!showDeletedAdv && activeAdv.length > 0 && hasActiveFilter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHistoryPreset('ALL');
+                        setHistoryStartDate('');
+                        setHistoryEndDate('');
+                        setHistorySearch('');
+                      }}
+                      className="mt-3 px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition cursor-pointer shadow-xs"
+                    >
+                      Show All {activeAdv.length} Advance Record{activeAdv.length === 1 ? '' : 's'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="border rounded-xl overflow-hidden shadow-xs">
@@ -1531,13 +1564,38 @@ export default function EmployeeHistory() {
                 </span>
               </div>
 
-              {filteredSal.length === 0 ? (
-                <div className="text-center py-10 text-gray-400 border border-dashed rounded-2xl bg-muted/20">
+              {isSalLoading ? (
+                <div className="text-center py-10 text-gray-500 border border-dashed rounded-2xl bg-muted/20">
+                  <Loader2 size={28} className="mx-auto mb-2 animate-spin text-green-600" />
+                  <p className="text-sm font-semibold text-gray-700">Loading salary payment history...</p>
+                </div>
+              ) : filteredSal.length === 0 ? (
+                <div className="text-center py-10 text-gray-400 border border-dashed rounded-2xl bg-muted/20 px-4">
                   <CheckCircle size={36} className="mx-auto mb-2 opacity-30 text-green-600" />
-                  <p className="text-sm font-semibold text-gray-700">No salary payment records for this selection</p>
-                  <p className="text-xs text-gray-400 mt-1 max-w-sm mx-auto">
-                    Settled salaries recorded via &ldquo;Pay Salary&rdquo; appear here with full gross, advance deductions, and net payouts.
+                  <p className="text-sm font-semibold text-gray-700">
+                    {allSal.length > 0
+                      ? `No salary records in this selected period (${allSal.length} recorded in other periods)`
+                      : 'No salary payment records for this selection'}
                   </p>
+                  <p className="text-xs text-gray-400 mt-1 max-w-sm mx-auto">
+                    {allSal.length > 0
+                      ? 'Switch to All Time to view every salary payment recorded for this employee.'
+                      : 'Settled salaries recorded via "Pay Salary" appear here with full gross, advance deductions, and net payouts.'}
+                  </p>
+                  {allSal.length > 0 && hasActiveFilter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHistoryPreset('ALL');
+                        setHistoryStartDate('');
+                        setHistoryEndDate('');
+                        setHistorySearch('');
+                      }}
+                      className="mt-3 px-4 py-1.5 bg-green-600 hover:bg-green-700 text-white text-xs font-bold rounded-xl transition cursor-pointer shadow-xs"
+                    >
+                      Show All {allSal.length} Salary Record{allSal.length === 1 ? '' : 's'}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="border rounded-xl overflow-hidden shadow-xs">

@@ -78,8 +78,8 @@ interface ExpenseState {
   isLoading: boolean;
   loadExpenses: () => Promise<void>;
   addExpense: (expense: Omit<Expense, 'id' | 'date'> & { date?: string }) => Promise<string | void>;
-  deleteExpense: (id: string, permanent?: boolean) => Promise<void>;
-  restoreExpense: (id: string) => Promise<void>;
+  deleteExpense: (id: string, permanent?: boolean, skipAdvanceBalanceAdjust?: boolean) => Promise<void>;
+  restoreExpense: (id: string, skipAdvanceBalanceAdjust?: boolean) => Promise<void>;
   getTodayTotal: () => number;
 }
 
@@ -225,7 +225,7 @@ export const useExpenseStore = create<ExpenseState>()(
 
       return expId;
     },
-    deleteExpense: async (id, permanent = false) => {
+    deleteExpense: async (id, permanent = false, skipAdvanceBalanceAdjust = false) => {
       const target = get().expenses.find(e => e.id === id);
       const currentUser = useAuthStore.getState().user?.name || 'Admin';
 
@@ -243,8 +243,8 @@ export const useExpenseStore = create<ExpenseState>()(
         deletedBy: currentUser,
       }).catch(e => console.warn('Offline soft-delete deferred:', e));
 
-      // If this was an employee salary advance, also decrement the employee's advance balance
-      if (target && target.isSalaryAdvance && target.employeeId && target.amount > 0) {
+      // If this was an employee salary advance deleted directly from Expenses, also decrement the employee's advance balance
+      if (!skipAdvanceBalanceAdjust && target && target.isSalaryAdvance && target.employeeId && target.amount > 0) {
         updateDoc(tenantDoc('employees', target.employeeId), {
           advancePay: increment(-target.amount)
         }).catch(e => console.warn('Failed to adjust employee advancePay on delete:', e));
@@ -254,7 +254,7 @@ export const useExpenseStore = create<ExpenseState>()(
         expenses: state.expenses.map(e => e.id === id ? { ...e, isDeleted: true, deletedAt: now, deletedBy: currentUser } : e)
       }));
     },
-    restoreExpense: async (id) => {
+    restoreExpense: async (id, skipAdvanceBalanceAdjust = false) => {
       const target = get().expenses.find(e => e.id === id);
 
       // Restore: remove deleted flag
@@ -264,8 +264,8 @@ export const useExpenseStore = create<ExpenseState>()(
         deletedBy: null,
       }).catch(e => console.warn('Offline restore deferred:', e));
 
-      // If this was an employee salary advance, re-increment the employee's advance balance
-      if (target && target.isSalaryAdvance && target.employeeId && target.amount > 0) {
+      // If this was an employee salary advance restored directly from Expenses, re-increment the employee's advance balance
+      if (!skipAdvanceBalanceAdjust && target && target.isSalaryAdvance && target.employeeId && target.amount > 0) {
         updateDoc(tenantDoc('employees', target.employeeId), {
           advancePay: increment(target.amount)
         }).catch(e => console.warn('Failed to restore employee advancePay:', e));
@@ -1501,6 +1501,10 @@ interface EmployeeState {
 let currentEmployeesUnsub: (() => void) | null = null;
 let currentEmployeesKey: string | null = null;
 let employeesRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const employeeHistoryCache = new Map<
+  string,
+  { advanceHistory?: AdvancePayRecord[]; salaryHistory?: SalaryPayRecord[] }
+>();
 
 export const useEmployeeStore = create<EmployeeState>()(
   (set, get) => ({
@@ -1532,6 +1536,7 @@ export const useEmployeeStore = create<EmployeeState>()(
       }
       
       const rawUnsub = onSnapshot(q, (snapshot) => {
+        const prevById = new Map(get().employees.map(emp => [emp.id, emp]));
         const mapped: Employee[] = snapshot.docs.map(doc => {
           const e = doc.data();
           const rawAdv = Number(e.advancePay) || 0;
@@ -1539,6 +1544,8 @@ export const useEmployeeStore = create<EmployeeState>()(
           if (rawAdv < 0) {
             updateDoc(doc.ref, { advancePay: cleanAdv }).catch(() => {});
           }
+          const prev = prevById.get(doc.id);
+          const cached = employeeHistoryCache.get(doc.id);
           return {
             id: doc.id,
             firstName: e.firstName || '',
@@ -1549,6 +1556,7 @@ export const useEmployeeStore = create<EmployeeState>()(
             salary: Number(e.salary) || 0,
             status: e.status || 'PRESENT',
             advancePay: cleanAdv,
+            previousAdvancePay: Number(e.previousAdvancePay) || 0,
             branchId: e.branchId || 'main',
             department: e.department || '',
             photoUrl: e.photoUrl || '',
@@ -1562,6 +1570,8 @@ export const useEmployeeStore = create<EmployeeState>()(
             dateOfBirth: e.dateOfBirth || '',
             dateJoined: e.dateJoined || '',
             createdAt: e.createdAt || Date.now(),
+            advanceHistory: prev?.advanceHistory ?? cached?.advanceHistory,
+            salaryHistory: prev?.salaryHistory ?? cached?.salaryHistory,
           };
         });
         set({ employees: mapped, isLoading: false });
@@ -1616,49 +1626,104 @@ export const useEmployeeStore = create<EmployeeState>()(
       const emp = get().employees.find(e => e.id === id);
       if (!emp) return;
 
-      const branchId = useAuthStore.getState().user?.branchId || 'main';
+      const numAmount = Number(amount) || 0;
+      if (numAmount <= 0) return;
+
+      const branchId = emp.branchId || useAuthStore.getState().user?.branchId || 'main';
       const currentUser = useAuthStore.getState().user?.name || 'System';
       const now = Date.now();
       const dateStr = getLocalDateString();
+      const trimmedNotes = (notes || '').trim();
 
-      // Update employee advance pay running total
-      updateDoc(tenantDoc('employees', id), {
-        advancePay: increment(amount)
-      }).catch(e => console.warn('Offline write deferred or failed:', e));
+      const expDocRef = doc(tenantCollection('expenses'));
+      const expId = expDocRef.id;
+      const advDocRef = doc(collection(db, tenantDocPath('employees', id), 'advanceHistory'));
+      const advId = advDocRef.id;
 
-      // 1. Record the advance as a cash-flow transaction in the expenses ledger.
+      // 1. Build expense & advance history records with deterministic IDs upfront
       // isSalaryAdvance: true marks this as a RECOVERABLE ADVANCE (balance-sheet movement),
-      // NOT an operating expense. Profit calculations must exclude it from gross profit deductions.
-      const expDocRef = await addDoc(tenantCollection('expenses'), {
+      // NOT an operating expense. Profit calculations exclude it from gross profit deductions.
+      const newExpense = {
+        id: expId,
         title: `Salary Advance: ${emp.firstName} ${emp.lastName}`,
-        amount: Number(amount),
+        amount: numAmount,
         category: 'Salary / Advance Pay',
-        description: notes ? `Notes: ${notes}` : `Advance payment to ${emp.firstName} ${emp.lastName}`,
+        description: trimmedNotes ? `Notes: ${trimmedNotes}` : `Advance payment to ${emp.firstName} ${emp.lastName}`,
         paymentMethod: 'CASH',
         date: dateStr,
         loggedBy: currentUser,
         branchId,
         employeeId: id,
         createdAt: now,
-        isSalaryAdvance: true,  // ← KEY FLAG: excludes this from profit deductions
-        isDeleted: false,
-      }).catch(e => {
-        console.warn('Offline expense write deferred or failed:', e);
-        return null;
-      });
-
-      // 2. Save to advance history subcollection with link to expenseId and restorable state
-      const historyRecord = {
-        amount: Number(amount),
-        date: dateStr,
-        notes: notes || '',
-        loggedBy: currentUser,
-        createdAt: now,
-        expenseId: expDocRef?.id || '',
+        isSalaryAdvance: true,
         isDeleted: false,
       };
-      addDoc(collection(db, tenantDocPath('employees', id), 'advanceHistory'), historyRecord)
-        .catch(e => console.warn('Offline write deferred or failed (advance history):', e));
+
+      const historyRecord: AdvancePayRecord = {
+        id: advId,
+        amount: numAmount,
+        date: dateStr,
+        notes: trimmedNotes,
+        loggedBy: currentUser,
+        createdAt: now,
+        expenseId: expId,
+        isDeleted: false,
+      };
+
+      // 2. Durable offline queue for the expense + immediate optimistic updates
+      const opId = `exp_${expId}`;
+      enqueueOfflineOp({
+        id: opId,
+        type: 'EXPENSE_CREATE',
+        docId: expId,
+        payload: newExpense,
+        createdAt: now,
+      });
+
+      useExpenseStore.setState((state) => ({
+        expenses: [newExpense as Expense, ...state.expenses.filter((e) => e.id !== expId)],
+      }));
+
+      const prevCached = employeeHistoryCache.get(id) || {};
+      const baseHistory = emp.advanceHistory ?? prevCached.advanceHistory ?? [];
+      const nextHistory = [...baseHistory.filter((r) => r.id !== advId), historyRecord];
+      employeeHistoryCache.set(id, { ...prevCached, advanceHistory: nextHistory });
+
+      set((state) => ({
+        employees: state.employees.map((e) =>
+          e.id === id
+            ? {
+                ...e,
+                advancePay: Math.max(0, (e.advancePay || 0) + numAmount),
+                advanceHistory: nextHistory,
+              }
+            : e
+        ),
+      }));
+
+      // 3. Persist to Firestore concurrently with a bounded timeout so offline/slow mobile never hangs
+      const expWrite = setDoc(expDocRef, newExpense)
+        .then(() => removeOfflineOps([opId]))
+        .catch((e) => console.warn('Offline expense write queued for sync:', e));
+
+      const advWrite = setDoc(advDocRef, {
+        amount: numAmount,
+        date: dateStr,
+        notes: trimmedNotes,
+        loggedBy: currentUser,
+        createdAt: now,
+        expenseId: expId,
+        isDeleted: false,
+      }).catch((e) => console.warn('Offline write deferred or failed (advance history):', e));
+
+      const empWrite = updateDoc(tenantDoc('employees', id), {
+        advancePay: increment(numAmount),
+      }).catch((e) => console.warn('Offline write deferred or failed (advance balance):', e));
+
+      await Promise.race([
+        Promise.all([expWrite, advWrite, empWrite]),
+        new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+      ]);
     },
     clearAdvancePay: async (id) => {
       const emp = get().employees.find(e => e.id === id);
@@ -1682,10 +1747,28 @@ export const useEmployeeStore = create<EmployeeState>()(
       const emp = get().employees.find(e => e.id === employeeId);
       const resolvedExpenseId = expenseId || emp?.advanceHistory?.find(r => r.id === advanceRecordId)?.expenseId;
 
+      // Optimistic local update for responsive UI
+      const prevCached = employeeHistoryCache.get(employeeId) || {};
+      const currentHist = emp?.advanceHistory ?? prevCached.advanceHistory ?? [];
+      const nextHist = currentHist.map((r) =>
+        r.id === advanceRecordId ? { ...r, isDeleted: true, deletedAt: now, deletedBy: currentUser } : r
+      );
+      employeeHistoryCache.set(employeeId, { ...prevCached, advanceHistory: nextHist });
+      set((state) => ({
+        employees: state.employees.map((e) =>
+          e.id === employeeId
+            ? { ...e, advancePay: Math.max(0, (e.advancePay || 0) - amount), advanceHistory: nextHist }
+            : e
+        ),
+      }));
+
       // 1. If it was linked from legacy expenses
       if (advanceRecordId.startsWith('exp_')) {
         const rawExpId = advanceRecordId.replace('exp_', '');
-        await useExpenseStore.getState().deleteExpense(rawExpId);
+        await useExpenseStore.getState().deleteExpense(rawExpId, false, true);
+        await updateDoc(tenantDoc('employees', employeeId), {
+          advancePay: increment(-amount)
+        }).catch(e => console.warn('Failed to reduce employee advancePay balance:', e));
       } else {
         // Mark subcollection record as soft-deleted
         await updateDoc(doc(db, tenantDocPath('employees', employeeId), 'advanceHistory', advanceRecordId), {
@@ -1700,13 +1783,13 @@ export const useEmployeeStore = create<EmployeeState>()(
         }).catch(e => console.warn('Failed to reduce employee advancePay balance:', e));
       }
 
-      // Soft-delete exact linked expense by expenseId first, with guarded fallback
+      // Soft-delete exact linked expense by expenseId first, with guarded fallback (skip double advancePay decrement)
       const expensesList = useExpenseStore.getState().expenses;
       const matchingExp = resolvedExpenseId
         ? expensesList.find(e => e.id === resolvedExpenseId && !e.isDeleted)
         : expensesList.find(e => e.employeeId === employeeId && e.amount === amount && e.isSalaryAdvance && !e.isDeleted);
       if (matchingExp && !advanceRecordId.startsWith('exp_')) {
-        await useExpenseStore.getState().deleteExpense(matchingExp.id);
+        await useExpenseStore.getState().deleteExpense(matchingExp.id, false, true);
       }
 
       await get().loadAdvanceHistory(employeeId);
@@ -1715,10 +1798,28 @@ export const useEmployeeStore = create<EmployeeState>()(
       const emp = get().employees.find(e => e.id === employeeId);
       const resolvedExpenseId = expenseId || emp?.advanceHistory?.find(r => r.id === advanceRecordId)?.expenseId;
 
+      // Optimistic local update
+      const prevCached = employeeHistoryCache.get(employeeId) || {};
+      const currentHist = emp?.advanceHistory ?? prevCached.advanceHistory ?? [];
+      const nextHist = currentHist.map((r) =>
+        r.id === advanceRecordId ? { ...r, isDeleted: false, deletedAt: undefined, deletedBy: undefined } : r
+      );
+      employeeHistoryCache.set(employeeId, { ...prevCached, advanceHistory: nextHist });
+      set((state) => ({
+        employees: state.employees.map((e) =>
+          e.id === employeeId
+            ? { ...e, advancePay: Math.max(0, (e.advancePay || 0) + amount), advanceHistory: nextHist }
+            : e
+        ),
+      }));
+
       // 1. If it was linked from legacy expenses
       if (advanceRecordId.startsWith('exp_')) {
         const rawExpId = advanceRecordId.replace('exp_', '');
-        await useExpenseStore.getState().restoreExpense(rawExpId);
+        await useExpenseStore.getState().restoreExpense(rawExpId, true);
+        await updateDoc(tenantDoc('employees', employeeId), {
+          advancePay: increment(amount)
+        }).catch(e => console.warn('Failed to restore employee advancePay balance:', e));
       } else {
         // Restore subcollection record
         await updateDoc(doc(db, tenantDocPath('employees', employeeId), 'advanceHistory', advanceRecordId), {
@@ -1733,13 +1834,13 @@ export const useEmployeeStore = create<EmployeeState>()(
         }).catch(e => console.warn('Failed to restore employee advancePay balance:', e));
       }
 
-      // Restore exact linked deleted expense by expenseId first, with guarded fallback
+      // Restore exact linked deleted expense by expenseId first, with guarded fallback (skip double advancePay increment)
       const expensesList = useExpenseStore.getState().expenses;
       const matchingDeletedExp = resolvedExpenseId
         ? expensesList.find(e => e.id === resolvedExpenseId && e.isDeleted)
         : expensesList.find(e => e.employeeId === employeeId && e.amount === amount && e.isSalaryAdvance && e.isDeleted);
       if (matchingDeletedExp && !advanceRecordId.startsWith('exp_')) {
-        await useExpenseStore.getState().restoreExpense(matchingDeletedExp.id);
+        await useExpenseStore.getState().restoreExpense(matchingDeletedExp.id, true);
       }
 
       await get().loadAdvanceHistory(employeeId);
@@ -1792,15 +1893,14 @@ export const useEmployeeStore = create<EmployeeState>()(
       const actualDeduction = typeof advanceDeducted === 'number'
         ? Math.max(0, advanceDeducted)
         : Math.min(Math.max(0, emp.advancePay || 0), Math.max(0, finalGross - Number(netAmount)));
-
-      // Deduct from employee's advance balance
       const newAdvanceBalance = Math.max(0, (emp.advancePay || 0) - actualDeduction);
-      updateDoc(tenantDoc('employees', id), {
-        advancePay: newAdvanceBalance
-      }).catch(e => console.warn('Offline write deferred or failed:', e));
 
-      // ── Save to salary history subcollection (permanent record) ──
-      const salaryRecord = {
+      const salDocRef = doc(collection(db, tenantDocPath('employees', id), 'salaryHistory'));
+      const salId = salDocRef.id;
+      const expDocRef = doc(tenantCollection('expenses'));
+      const expId = expDocRef.id;
+
+      const salaryRecordPayload = {
         grossSalary: finalGross,
         advanceDeducted: actualDeduction,
         netPaid: Number(netAmount),
@@ -1811,11 +1911,9 @@ export const useEmployeeStore = create<EmployeeState>()(
         createdAt: now,
         paymentMethod: paymentMethod || 'CASH',
       };
-      await addDoc(collection(db, tenantDocPath('employees', id), 'salaryHistory'), salaryRecord)
-        .catch(e => console.warn('Offline write deferred or failed (salary history):', e));
 
-      // Automatically record as an expense
-      addDoc(tenantCollection('expenses'), {
+      const newExpense = {
+        id: expId,
         title: `Salary Payment: ${emp.firstName} ${emp.lastName}`,
         amount: Number(netAmount),
         category: 'Salary / Advance Pay',
@@ -1823,16 +1921,58 @@ export const useEmployeeStore = create<EmployeeState>()(
         paymentMethod: paymentMethod || 'CASH',
         date: dateStr,
         loggedBy: currentUser,
-        branchId,
+        branchId: emp.branchId || branchId,
         employeeId: id,
         createdAt: now,
         grossSalary: finalGross,
         advanceDeducted: actualDeduction,
         salaryMonth: finalSalaryMonth,
         isDeleted: false,
+      };
+
+      const opId = `exp_${expId}`;
+      enqueueOfflineOp({
+        id: opId,
+        type: 'EXPENSE_CREATE',
+        docId: expId,
+        payload: newExpense,
+        createdAt: now,
+      });
+      useExpenseStore.setState((state) => ({
+        expenses: [newExpense as Expense, ...state.expenses.filter((e) => e.id !== expId)],
+      }));
+
+      const prevCached = employeeHistoryCache.get(id) || {};
+      const baseSalHist = emp.salaryHistory ?? prevCached.salaryHistory ?? [];
+      const nextSalHist: SalaryPayRecord[] = [
+        ...baseSalHist.filter((r) => r.id !== salId),
+        { id: salId, ...salaryRecordPayload },
+      ];
+      employeeHistoryCache.set(id, { ...prevCached, salaryHistory: nextSalHist });
+
+      set((state) => ({
+        employees: state.employees.map((e) =>
+          e.id === id
+            ? { ...e, advancePay: newAdvanceBalance, salaryHistory: nextSalHist }
+            : e
+        ),
+      }));
+
+      const empWrite = updateDoc(tenantDoc('employees', id), {
+        advancePay: newAdvanceBalance,
       }).catch(e => console.warn('Offline write deferred or failed:', e));
 
-      await get().loadSalaryHistory(id);
+      const salWrite = setDoc(salDocRef, salaryRecordPayload)
+        .catch(e => console.warn('Offline write deferred or failed (salary history):', e));
+
+      const expWrite = setDoc(expDocRef, newExpense)
+        .then(() => removeOfflineOps([opId]))
+        .catch(e => console.warn('Offline write deferred or failed:', e));
+
+      await Promise.race([
+        Promise.all([empWrite, salWrite, expWrite]),
+        new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+      ]);
     },
     getActiveCount: () => get().employees.filter(e => e.status === 'PRESENT').length,
     getTotalAdvancePay: () => get().employees.reduce((sum, e) => sum + (e.advancePay || 0), 0),
@@ -1866,75 +2006,97 @@ export const useEmployeeStore = create<EmployeeState>()(
           };
         });
 
-        // 2. Fetch targeted expenses for this employee (avoids full collection scan & name-substring collisions)
+        // 2. Fetch targeted expenses for this employee (works even before `employees` store finishes hydrating)
         const legacyRecords: AdvancePayRecord[] = [];
-        if (emp) {
-          const fullName = `${emp.firstName} ${emp.lastName}`.trim().toLowerCase();
+        const fullName = emp ? `${emp.firstName} ${emp.lastName}`.trim().toLowerCase() : '';
+        const seenExpenseIds = new Set<string>();
 
-          try {
-            const expQuery = query(tenantCollection('expenses'), where('employeeId', '==', id));
-            const expSnapshot = await getDocs(expQuery);
-            expSnapshot.docs.forEach(ed => {
-              const data = ed.data();
-              const title = (data.title || '').toLowerCase();
-              const desc = (data.description || '').toLowerCase();
-              const cat = (data.category || '').toLowerCase();
-              const combined = `${title} ${desc} ${cat}`;
+        const processExpenseCandidate = (expId: string, data: Record<string, any>) => {
+          if (seenExpenseIds.has(expId)) return;
+          seenExpenseIds.add(expId);
 
-              const matchesEmp = data.employeeId ? data.employeeId === id : (fullName.length > 0 && combined.includes(fullName));
+          const title = (data.title || '').toLowerCase();
+          const desc = (data.description || '').toLowerCase();
+          const cat = (data.category || '').toLowerCase();
+          const combined = `${title} ${desc} ${cat}`;
 
-              if (!matchesEmp) return;
+          const matchesEmp = data.employeeId
+            ? data.employeeId === id
+            : (fullName.length > 0 && combined.includes(fullName));
 
-              // Ensure salary payments are NEVER classified as advances
-              const isSalaryPayment = title.includes('salary payment') ||
-                desc.includes('net salary payment') ||
-                (
-                  (title.includes('salary') || desc.includes('salary')) &&
-                  !title.includes('advance') && !desc.includes('advance')
-                );
-              if (isSalaryPayment) return;
+          if (!matchesEmp) return;
 
-              const isAdvance = 
-                title.includes('advance') || 
-                desc.includes('advance') ||
-                (cat.includes('advance') && !title.includes('salary'));
+          // Ensure salary payments are NEVER classified as advances
+          const isSalaryPayment = title.includes('salary payment') ||
+            desc.includes('net salary payment') ||
+            (
+              (title.includes('salary') || desc.includes('salary')) &&
+              !title.includes('advance') && !desc.includes('advance') && data.isSalaryAdvance !== true
+            );
+          if (isSalaryPayment) return;
 
-              if (!isAdvance) return;
+          const isAdvance =
+            data.isSalaryAdvance === true ||
+            title.includes('advance') ||
+            desc.includes('advance') ||
+            (cat.includes('advance') && !title.includes('salary'));
 
-              let expCreated = 0;
-              if (typeof data.createdAt === 'number') expCreated = data.createdAt;
-              else if (data.createdAt?.seconds) expCreated = data.createdAt.seconds * 1000;
-              else if (data.createdAt?.toDate) expCreated = data.createdAt.toDate().getTime();
+          if (!isAdvance) return;
 
-              let expDate = data.date || '';
-              if (!expDate && expCreated > 0) {
-                const cd = new Date(expCreated);
-                expDate = `${cd.getFullYear()}-${String(cd.getMonth() + 1).padStart(2, '0')}-${String(cd.getDate()).padStart(2, '0')}`;
-              }
+          let expCreated = 0;
+          if (typeof data.createdAt === 'number') expCreated = data.createdAt;
+          else if (data.createdAt?.seconds) expCreated = data.createdAt.seconds * 1000;
+          else if (data.createdAt?.toDate) expCreated = data.createdAt.toDate().getTime();
 
-              const amount = Number(data.amount) || 0;
-              const alreadyHas = subRecords.some(r => r.date === expDate && r.amount === amount);
-              if (!alreadyHas) {
-                legacyRecords.push({
-                  id: `exp_${ed.id}`,
-                  amount,
-                  date: expDate,
-                  notes: data.description || data.title || 'Salary Advance',
-                  loggedBy: data.loggedBy || 'System',
-                  createdAt: expCreated || (expDate ? new Date(expDate).getTime() : Date.now()),
-                  isDeleted: data.isDeleted === true,
-                  deletedAt: data.deletedAt || undefined,
-                  deletedBy: data.deletedBy || undefined,
-                  expenseId: ed.id,
-                });
-              }
-            });
-          } catch (expErr) {
-            console.warn('Could not query expenses for legacy advance history:', expErr);
+          let expDate = data.date || '';
+          if (!expDate && expCreated > 0) {
+            const cd = new Date(expCreated);
+            expDate = `${cd.getFullYear()}-${String(cd.getMonth() + 1).padStart(2, '0')}-${String(cd.getDate()).padStart(2, '0')}`;
           }
+
+          const amount = Number(data.amount) || 0;
+          const alreadyHas = subRecords.some((r) => {
+            if (r.expenseId && r.expenseId === expId) return true;
+            // Legacy records without expenseId: match same date, amount, and ~15s timestamp window
+            // so two separate advances of the same amount on the same day are never merged away
+            if (!r.expenseId && r.date === expDate && r.amount === amount) {
+              if (!expCreated || !r.createdAt) return true;
+              return Math.abs(r.createdAt - expCreated) < 15000;
+            }
+            return false;
+          });
+          if (!alreadyHas) {
+            legacyRecords.push({
+              id: `exp_${expId}`,
+              amount,
+              date: expDate,
+              notes: data.description || data.title || 'Salary Advance',
+              loggedBy: data.loggedBy || 'System',
+              createdAt: expCreated || (expDate ? new Date(expDate).getTime() : Date.now()),
+              isDeleted: data.isDeleted === true,
+              deletedAt: data.deletedAt || undefined,
+              deletedBy: data.deletedBy || undefined,
+              expenseId: expId,
+            });
+          }
+        };
+
+        try {
+          const expQuery = query(tenantCollection('expenses'), where('employeeId', '==', id));
+          const expSnapshot = await getDocs(expQuery);
+          expSnapshot.docs.forEach((ed) => processExpenseCandidate(ed.id, ed.data()));
+        } catch (expErr) {
+          console.warn('Could not query expenses for legacy advance history:', expErr);
+        }
+
+        // Also check in-memory expenses (covers offline-created advances and manual name-matched entries)
+        for (const exp of useExpenseStore.getState().expenses) {
+          processExpenseCandidate(exp.id, exp as any);
         }
 
         const merged = [...subRecords, ...legacyRecords].sort((a, b) => a.createdAt - b.createdAt);
+        const prevCached = employeeHistoryCache.get(id) || {};
+        employeeHistoryCache.set(id, { ...prevCached, advanceHistory: merged });
 
         set(state => ({
           employees: state.employees.map(e =>
@@ -1943,10 +2105,15 @@ export const useEmployeeStore = create<EmployeeState>()(
         }));
       } catch (err) {
         console.warn('Failed to load advance history:', err);
+        const prevCached = employeeHistoryCache.get(id) || {};
+        const fallback = prevCached.advanceHistory ?? [];
+        if (!prevCached.advanceHistory) {
+          employeeHistoryCache.set(id, { ...prevCached, advanceHistory: fallback });
+        }
         // Set to empty array so spinner doesn't show indefinitely
         set(state => ({
           employees: state.employees.map(e =>
-            e.id === id ? { ...e, advanceHistory: e.advanceHistory ?? [] } : e
+            e.id === id ? { ...e, advanceHistory: e.advanceHistory ?? fallback } : e
           )
         }));
       }
@@ -2017,103 +2184,102 @@ export const useEmployeeStore = create<EmployeeState>()(
           };
         });
 
-        // 2. Fetch targeted expenses for this employee (avoids full collection scan & name-substring collisions)
+        // 2. Fetch targeted expenses for this employee (works even before `employees` store finishes hydrating)
         const legacyRecords: SalaryPayRecord[] = [];
-        if (emp) {
-          const fullName = `${emp.firstName} ${emp.lastName}`.trim().toLowerCase();
+        const fullName = emp ? `${emp.firstName} ${emp.lastName}`.trim().toLowerCase() : '';
+        try {
+          const expQuery = query(tenantCollection('expenses'), where('employeeId', '==', id));
+          const expSnapshot = await getDocs(expQuery);
+          expSnapshot.docs.forEach(ed => {
+            const data = ed.data();
+            const title = (data.title || '').toLowerCase();
+            const desc = (data.description || '').toLowerCase();
+            const cat = (data.category || '').toLowerCase();
+            const combined = `${title} ${desc} ${cat}`;
 
-          try {
-            const expQuery = query(tenantCollection('expenses'), where('employeeId', '==', id));
-            const expSnapshot = await getDocs(expQuery);
-            expSnapshot.docs.forEach(ed => {
-              const data = ed.data();
-              const title = (data.title || '').toLowerCase();
-              const desc = (data.description || '').toLowerCase();
-              const cat = (data.category || '').toLowerCase();
-              const combined = `${title} ${desc} ${cat}`;
+            const matchesEmp = data.employeeId ? data.employeeId === id : (fullName.length > 0 && combined.includes(fullName));
 
-              const matchesEmp = data.employeeId ? data.employeeId === id : (fullName.length > 0 && combined.includes(fullName));
+            if (!matchesEmp) return;
 
-              if (!matchesEmp) return;
+            // Use title as the primary discriminator:
+            // "Salary Payment: ..." → salary
+            // "Salary Advance: ..."  → advance
+            // Category "Salary / Advance Pay" contains both words so DON'T use it to exclude
+            const isSalary = title.includes('salary payment') ||
+              desc.includes('net salary payment') ||
+              (
+                (title.includes('salary') || desc.includes('salary')) &&
+                !title.includes('advance') && !desc.includes('advance') && data.isSalaryAdvance !== true
+              );
 
-              // Use title as the primary discriminator:
-              // "Salary Payment: ..." → salary
-              // "Salary Advance: ..."  → advance
-              // Category "Salary / Advance Pay" contains both words so DON'T use it to exclude
-              const isSalary = title.includes('salary payment') ||
-                desc.includes('net salary payment') ||
-                (
-                  (title.includes('salary') || desc.includes('salary')) &&
-                  !title.includes('advance') && !desc.includes('advance')
-                );
+            if (!isSalary) return;
 
-              if (!isSalary) return;
+            let expCreated = 0;
+            if (typeof data.createdAt === 'number') expCreated = data.createdAt;
+            else if (data.createdAt?.seconds) expCreated = data.createdAt.seconds * 1000;
+            else if (data.createdAt?.toDate) expCreated = data.createdAt.toDate().getTime();
 
-              let expCreated = 0;
-              if (typeof data.createdAt === 'number') expCreated = data.createdAt;
-              else if (data.createdAt?.seconds) expCreated = data.createdAt.seconds * 1000;
-              else if (data.createdAt?.toDate) expCreated = data.createdAt.toDate().getTime();
+            let expDate = data.date || '';
+            if (!expDate && expCreated > 0) {
+              const cd = new Date(expCreated);
+              expDate = `${cd.getFullYear()}-${String(cd.getMonth() + 1).padStart(2, '0')}-${String(cd.getDate()).padStart(2, '0')}`;
+            }
 
-              let expDate = data.date || '';
-              if (!expDate && expCreated > 0) {
-                const cd = new Date(expCreated);
-                expDate = `${cd.getFullYear()}-${String(cd.getMonth() + 1).padStart(2, '0')}-${String(cd.getDate()).padStart(2, '0')}`;
+            const netPaid = Number(data.amount) || 0;
+            let salaryMonth = '';
+            const combinedText = `${data.title || ''} ${data.description || ''}`;
+            const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+            for (let mIdx = 0; mIdx < months.length; mIdx++) {
+              const mName = months[mIdx];
+              if (new RegExp(`\\b${mName}\\b`, 'i').test(combinedText)) {
+                const yearMatch = combinedText.match(/\b(20\d{2})\b/);
+                const yr = yearMatch ? yearMatch[1] : (expDate ? new Date(expDate).getFullYear() : new Date().getFullYear());
+                salaryMonth = `${yr}-${String(mIdx + 1).padStart(2, '0')}`;
+                break;
               }
-
-              const netPaid = Number(data.amount) || 0;
-              let salaryMonth = '';
-              const combinedText = `${data.title || ''} ${data.description || ''}`;
-              const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-              for (let mIdx = 0; mIdx < months.length; mIdx++) {
-                const mName = months[mIdx];
-                if (new RegExp(`\\b${mName}\\b`, 'i').test(combinedText)) {
-                  const yearMatch = combinedText.match(/\b(20\d{2})\b/);
-                  const yr = yearMatch ? yearMatch[1] : (expDate ? new Date(expDate).getFullYear() : new Date().getFullYear());
-                  salaryMonth = `${yr}-${String(mIdx + 1).padStart(2, '0')}`;
-                  break;
+            }
+            if (!salaryMonth && expDate) {
+              const dt = new Date(expDate);
+              if (!isNaN(dt.getTime())) {
+                if (dt.getDate() <= 15) {
+                  const prev = new Date(dt.getFullYear(), dt.getMonth() - 1, 1);
+                  salaryMonth = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
+                } else {
+                  salaryMonth = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
                 }
               }
-              if (!salaryMonth && expDate) {
-                const dt = new Date(expDate);
-                if (!isNaN(dt.getTime())) {
-                  if (dt.getDate() <= 15) {
-                    const prev = new Date(dt.getFullYear(), dt.getMonth() - 1, 1);
-                    salaryMonth = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
-                  } else {
-                    salaryMonth = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
-                  }
-                }
+            }
+
+            const alreadyHas = subRecords.some(r => (r.date === expDate || r.salaryMonth === salaryMonth) && r.netPaid === netPaid);
+            if (!alreadyHas) {
+              const rawExpAdv = data.advanceDeducted ?? data.advanceDeduction ?? data.advancesDeducted;
+              let advanceDeducted = rawExpAdv !== undefined && rawExpAdv !== null ? Number(rawExpAdv) || 0 : 0;
+              let grossSalary = Number(data.grossSalary) || (netPaid + advanceDeducted) || (emp?.salary || 0);
+              if (advanceDeducted === 0 && grossSalary > netPaid) {
+                advanceDeducted = grossSalary - netPaid;
               }
 
-              const alreadyHas = subRecords.some(r => (r.date === expDate || r.salaryMonth === salaryMonth) && r.netPaid === netPaid);
-              if (!alreadyHas) {
-                const rawExpAdv = data.advanceDeducted ?? data.advanceDeduction ?? data.advancesDeducted;
-                let advanceDeducted = rawExpAdv !== undefined && rawExpAdv !== null ? Number(rawExpAdv) || 0 : 0;
-                let grossSalary = Number(data.grossSalary) || (netPaid + advanceDeducted) || (emp?.salary || 0);
-                if (advanceDeducted === 0 && grossSalary > netPaid) {
-                  advanceDeducted = grossSalary - netPaid;
-                }
-
-                legacyRecords.push({
-                  id: `exp_${ed.id}`,
-                  grossSalary,
-                  advanceDeducted,
-                  netPaid,
-                  salaryMonth,
-                  date: expDate,
-                  notes: data.description || data.title || 'Salary Payment',
-                  loggedBy: data.loggedBy || 'System',
-                  createdAt: expCreated || (expDate ? new Date(expDate).getTime() : Date.now()),
-                  paymentMethod: data.paymentMethod || 'CASH',
-                });
-              }
-            });
-          } catch (expErr) {
-            console.warn('Could not query expenses for legacy salary history:', expErr);
-          }
+              legacyRecords.push({
+                id: `exp_${ed.id}`,
+                grossSalary,
+                advanceDeducted,
+                netPaid,
+                salaryMonth,
+                date: expDate,
+                notes: data.description || data.title || 'Salary Payment',
+                loggedBy: data.loggedBy || 'System',
+                createdAt: expCreated || (expDate ? new Date(expDate).getTime() : Date.now()),
+                paymentMethod: data.paymentMethod || 'CASH',
+              });
+            }
+          });
+        } catch (expErr) {
+          console.warn('Could not query expenses for legacy salary history:', expErr);
         }
 
         const merged = [...subRecords, ...legacyRecords].sort((a, b) => a.createdAt - b.createdAt);
+        const prevCached = employeeHistoryCache.get(id) || {};
+        employeeHistoryCache.set(id, { ...prevCached, salaryHistory: merged });
 
         set(state => ({
           employees: state.employees.map(e =>
@@ -2122,10 +2288,15 @@ export const useEmployeeStore = create<EmployeeState>()(
         }));
       } catch (err) {
         console.warn('Failed to load salary history:', err);
+        const prevCached = employeeHistoryCache.get(id) || {};
+        const fallback = prevCached.salaryHistory ?? [];
+        if (!prevCached.salaryHistory) {
+          employeeHistoryCache.set(id, { ...prevCached, salaryHistory: fallback });
+        }
         // Set to empty array so spinner doesn't show indefinitely
         set(state => ({
           employees: state.employees.map(e =>
-            e.id === id ? { ...e, salaryHistory: e.salaryHistory ?? [] } : e
+            e.id === id ? { ...e, salaryHistory: e.salaryHistory ?? fallback } : e
           )
         }));
       }
@@ -2163,6 +2334,7 @@ registerTenantResetHandler((nextTenantId) => {
   currentCreditsKey = null;
   currentEmployeesUnsub = null;
   currentEmployeesKey = null;
+  employeeHistoryCache.clear();
 
   useExpenseStore.setState({ expenses: [], isLoading: false });
   useCreditStore.setState({ credits: [], isLoading: false });

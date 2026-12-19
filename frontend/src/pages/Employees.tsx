@@ -422,8 +422,8 @@ export default function Employees() {
   };
 
   // Navigate to dedicated payroll & payment history page
-  const openHistoryModal = (emp: Employee, _tab?: string) => {
-    navigate(`/employees/${emp.id}/history`);
+  const openHistoryModal = (emp: Employee, tab?: 'advances' | 'salaries' | 'statement') => {
+    navigate(tab ? `/employees/${emp.id}/history?tab=${tab}` : `/employees/${emp.id}/history`);
   };
 
   return (
@@ -640,7 +640,7 @@ export default function Employees() {
 
                   <div className="flex items-center gap-3 mt-2 flex-wrap text-xs">
                     <span className="font-mono font-semibold text-gray-800">
-                      Salary: {settings.currency} {emp.salary.toLocaleString()}
+                      Salary: {settings.currency} {(emp.salary || 0).toLocaleString()}
                     </span>
                     {(emp.advancePay || 0) > 0 ? (
                       <button
@@ -1189,7 +1189,7 @@ export default function Employees() {
               <h2 className="text-xl font-bold text-foreground">Record Salary Advance</h2>
             </div>
             <p className="text-xs text-gray-500 mb-4">
-              Recording advance pay for <strong className="text-gray-800">{selectedEmpForAdvance.firstName} {selectedEmpForAdvance.lastName}</strong>. Monthly salary: {settings.currency} {selectedEmpForAdvance.salary.toLocaleString()}.
+              Recording advance pay for <strong className="text-gray-800">{selectedEmpForAdvance.firstName} {selectedEmpForAdvance.lastName}</strong>. Monthly salary: {settings.currency} {(selectedEmpForAdvance.salary || 0).toLocaleString()} &bull; Current advance balance: <strong className="text-amber-800">{settings.currency} {(selectedEmpForAdvance.advancePay || 0).toLocaleString()}</strong>.
             </p>
 
             <form onSubmit={handleRecordAdvance} className="space-y-4">
