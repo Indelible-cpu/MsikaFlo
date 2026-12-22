@@ -99,11 +99,12 @@ function handleBeforeUnload(e: BeforeUnloadEvent) {
     useSyncQueueStore.getState().flushOnPageHide(true);
   }
 
-  // Only prompt Chrome's "Reload site?" dialog if genuine un-uploaded local records
-  // or an active in-flight checkout/unsaved form exist — never for stale Firestore ticks.
-  if (localUnsynced > 0 || activeWork) {
+  // Queued offline sales & ops are already durably persisted in localStorage,
+  // so reloading never loses them. Only prompt Chrome's "Reload site?" dialog
+  // when an active in-flight transaction or unsaved form edits would be interrupted.
+  if (activeWork) {
     e.preventDefault();
-    e.returnValue = 'You have unsaved changes or offline transactions pending upload.';
+    e.returnValue = 'You have unsaved changes or an active transaction in progress.';
     return e.returnValue;
   }
 }

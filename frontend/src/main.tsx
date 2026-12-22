@@ -8,6 +8,7 @@ import { initPWAUpdate } from './utils/pwaUpdate'
 import { isInteractiveWorkBusy, onIdleForUpdate } from './utils/appSessionGuard'
 import { isChunkLoadError } from './utils/lazyWithRetry'
 import { reportClientError } from './utils/telemetry'
+import { handleFirestoreAssertionFailure, isFirestoreAssertionError } from './lib/firebase'
 
 function reloadSafelyOnChunkMismatch() {
   const lastReload = sessionStorage.getItem('last_chunk_reload');
@@ -38,10 +39,21 @@ window.addEventListener('unhandledrejection', (event) => {
   if (isChunkLoadError(event.reason)) {
     event.preventDefault();
     reloadSafelyOnChunkMismatch();
+    return;
+  }
+  if (isFirestoreAssertionError(event.reason)) {
+    event.preventDefault();
+    handleFirestoreAssertionFailure(event.reason);
   }
 });
 
 window.addEventListener('error', (event) => {
+  const errObj = event?.error || event?.message;
+  if (isFirestoreAssertionError(errObj)) {
+    event.preventDefault();
+    handleFirestoreAssertionFailure(errObj);
+    return;
+  }
   if (event?.message) {
     reportClientError('RUNTIME_ERROR', event.message);
   }

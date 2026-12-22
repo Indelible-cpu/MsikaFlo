@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { query, orderBy, onSnapshot, addDoc, limit, where, getDocs, writeBatch } from 'firebase/firestore';
-import { db, tenantCollection } from '../lib/firebase';
+import { query, orderBy, addDoc, limit, where, getDocs, writeBatch } from 'firebase/firestore';
+import { db, safeOnSnapshot, tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, getActiveTenantId, registerTenantResetHandler } from '../lib/tenantContext';
 import { useAuthStore, registerListener } from './authStore';
 
@@ -34,7 +34,7 @@ export const useAuditStore = create<AuditState>()((set) => ({
     }
     currentAuditTenant = tenantKey;
     const q = query(tenantCollection('auditLogs'), orderBy('timestamp', 'desc'), limit(100));
-    const rawUnsub = onSnapshot(q, (snapshot) => {
+    const rawUnsub = safeOnSnapshot(q, (snapshot) => {
       const mapped = snapshot.docs.map((doc) => {
         const data = doc.data();
         return {

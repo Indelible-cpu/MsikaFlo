@@ -15,11 +15,10 @@ import {
   setDoc,
   deleteDoc,
   updateDoc,
-  onSnapshot,
   arrayUnion,
   arrayRemove,
 } from 'firebase/firestore';
-import { auth, db, secondaryAuth, tenantCollection, tenantDoc } from '../lib/firebase';
+import { auth, db, safeOnSnapshot, secondaryAuth, tenantCollection, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
   SAAS_API_URL,
@@ -725,7 +724,7 @@ export const useAuthStore = create<AuthState>()(
 
         try {
           currentProfileUid = profileKey;
-          const rawUnsub = onSnapshot(tenantDoc('users', state.user.id), (userDoc) => {
+          const rawUnsub = safeOnSnapshot(tenantDoc('users', state.user.id), (userDoc) => {
             const isFromCache = userDoc.metadata.fromCache;
             if (!userDoc.exists()) {
               if (!isFromCache) {
@@ -793,7 +792,7 @@ export const useAuthStore = create<AuthState>()(
         }
         try {
           currentTenantStatusId = tenantKey;
-          const rawUnsub = onSnapshot(doc(db, 'tenants', tenantKey), (tenantSnap) => {
+          const rawUnsub = safeOnSnapshot(doc(db, 'tenants', tenantKey), (tenantSnap) => {
             const isFromCache = tenantSnap.metadata.fromCache;
             if (!tenantSnap.exists()) {
               if (!isFromCache) {
@@ -1053,7 +1052,7 @@ export const useAuthStore = create<AuthState>()(
         }
         try {
           currentUsersTenant = tenantKey;
-          const rawUnsub = onSnapshot(tenantCollection('users'), (snapshot) => {
+          const rawUnsub = safeOnSnapshot(tenantCollection('users'), (snapshot) => {
             const loadedUsers: UserAccount[] = [];
             snapshot.forEach((d) => {
               const data = d.data();
@@ -1106,7 +1105,7 @@ export const useAuthStore = create<AuthState>()(
         }
         try {
           currentPasswordReqsTenant = tenantKey;
-          const rawUnsub = onSnapshot(tenantCollection('passwordRequests'), (snapshot) => {
+          const rawUnsub = safeOnSnapshot(tenantCollection('passwordRequests'), (snapshot) => {
             const reqs: PasswordChangeRequest[] = [];
             snapshot.forEach((d) => {
               const data = d.data();

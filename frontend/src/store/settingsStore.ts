@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { setDoc, onSnapshot } from 'firebase/firestore';
-import { auth, tenantDoc } from '../lib/firebase';
+import { setDoc } from 'firebase/firestore';
+import { auth, safeOnSnapshot, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
   createTenantStorage,
@@ -128,7 +128,7 @@ export const useSettingsStore = create<CompanySettings>()(
           currentSettingsUnsub = null;
         }
         currentSettingsTenant = tenantKey;
-        const rawUnsub = onSnapshot(tenantDoc('settings', 'global'), (docSnap) => {
+        const rawUnsub = safeOnSnapshot(tenantDoc('settings', 'global'), (docSnap) => {
           if (!docSnap.metadata.fromCache) {
             useSyncQueueStore.getState().setCloudReadError(null);
           }

@@ -2,12 +2,11 @@ import { create } from 'zustand';
 import {
   addDoc,
   deleteDoc,
-  onSnapshot,
   orderBy,
   query,
   updateDoc,
 } from 'firebase/firestore';
-import { tenantCollection, tenantDoc } from '../lib/firebase';
+import { safeOnSnapshot, tenantCollection, tenantDoc } from '../lib/firebase';
 import { IS_SAAS_ENABLED, getActiveTenantId, registerTenantResetHandler } from '../lib/tenantContext';
 import { registerListener } from './authStore';
 
@@ -83,7 +82,7 @@ export const useMraPaymentStore = create<MraPaymentState>()((set, get) => ({
     set({ isLoading: get().payments.length === 0 });
 
     const q = query(tenantCollection('mraPayments'), orderBy('paymentDate', 'desc'));
-    const rawUnsub = onSnapshot(
+    const rawUnsub = safeOnSnapshot(
       q,
       (snap) => {
         const list: MraPaymentRecord[] = snap.docs.map((d) => {

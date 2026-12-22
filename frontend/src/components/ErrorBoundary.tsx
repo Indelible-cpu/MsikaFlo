@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertTriangle, RefreshCw, Home, RotateCcw } from 'lucide-react';
 import { reportClientError } from '../utils/telemetry';
 import { isChunkLoadError } from '../utils/lazyWithRetry';
+import { clearFirestoreCacheAndReload, isFirestoreAssertionError } from '../lib/firebase';
 
 interface Props {
   children: React.ReactNode;
@@ -12,12 +13,13 @@ interface State {
   hasError: boolean;
   errorMessage: string;
   isChunkError: boolean;
+  isFirestoreError: boolean;
 }
 
 export class ErrorBoundary extends React.Component<Props, State> {
   constructor(props: Props) {
     super(props);
-    this.state = { hasError: false, errorMessage: '', isChunkError: false };
+    this.state = { hasError: false, errorMessage: '', isChunkError: false, isFirestoreError: false };
   }
 
   static getDerivedStateFromError(error: Error): State {
@@ -25,6 +27,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
       hasError: true,
       errorMessage: error?.message || 'An unexpected interface error occurred.',
       isChunkError: isChunkLoadError(error),
+      isFirestoreError: isFirestoreAssertionError(error),
     };
   }
 
@@ -43,11 +46,19 @@ export class ErrorBoundary extends React.Component<Props, State> {
     } catch {
       // ignore
     }
+    if (this.state.isFirestoreError) {
+      void clearFirestoreCacheAndReload();
+      return;
+    }
     window.location.reload();
   };
 
   handleRetry = () => {
-    this.setState({ hasError: false, errorMessage: '', isChunkError: false });
+    if (this.state.isFirestoreError) {
+      void clearFirestoreCacheAndReload();
+      return;
+    }
+    this.setState({ hasError: false, errorMessage: '', isChunkError: false, isFirestoreError: false });
   };
 
   render() {
@@ -66,12 +77,18 @@ export class ErrorBoundary extends React.Component<Props, State> {
             <AlertTriangle size={24} />
           </div>
           <h1 className="text-lg font-black text-slate-900">
-            {this.state.isChunkError ? 'Connection or Update Needed' : 'Something went wrong'}
+            {this.state.isChunkError
+              ? 'Connection or Update Needed'
+              : this.state.isFirestoreError
+                ? 'Local Sync Cache Needs Reset'
+                : 'Something went wrong'}
           </h1>
           <p className="text-xs text-slate-600 leading-relaxed">
             {this.state.isChunkError
               ? 'This screen could not load because your mobile connection dropped or a newer version of MsikaFlo is available. Your saved data and queued offline transactions remain safe.'
-              : 'MsikaFlo encountered an unexpected error on this screen. Your saved data and queued offline transactions remain safe.'}
+              : this.state.isFirestoreError
+                ? 'The local cloud sync cache entered an unexpected state. Reloading will refresh the cache safely—your saved data and queued offline transactions remain safe.'
+                : 'MsikaFlo encountered an unexpected error on this screen. Your saved data and queued offline transactions remain safe.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
             <button

@@ -3,14 +3,13 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import {
   collection,
   doc,
-  onSnapshot,
   addDoc,
   deleteDoc,
   updateDoc,
   increment,
   setDoc,
 } from 'firebase/firestore';
-import { auth, db, tenantCollection, tenantDoc } from '../lib/firebase';
+import { auth, db, safeOnSnapshot, tenantCollection, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
   createTenantStorage,
@@ -84,7 +83,7 @@ export const useProductStore = create<ProductState>()(
         }
         currentProductsTenant = tenantKey;
         set({ isLoading: get().products.length === 0 });
-        const rawUnsub = onSnapshot(tenantCollection('products'), (snapshot) => {
+        const rawUnsub = safeOnSnapshot(tenantCollection('products'), (snapshot) => {
           if (!snapshot.metadata.fromCache) {
             useSyncQueueStore.getState().setCloudReadError(null);
           }
@@ -425,7 +424,7 @@ export const useCartStore = create<CartState>()(
         }
         try {
           currentHeldCartsKey = subKey;
-          const rawUnsub = onSnapshot(collection(db, tenantDocPath('users', userId), 'heldCarts'), (snapshot) => {
+          const rawUnsub = safeOnSnapshot(collection(db, tenantDocPath('users', userId), 'heldCarts'), (snapshot) => {
             const loadedCarts: HeldCart[] = [];
             snapshot.forEach((document) => {
               loadedCarts.push({ id: document.id, ...document.data() } as HeldCart);

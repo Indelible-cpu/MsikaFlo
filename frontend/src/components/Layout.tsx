@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Sparkles, Landmark, Building2, LifeBuoy } from 'lucide-react';
-import { query, where, onSnapshot } from 'firebase/firestore';
-import { auth, nudgeFirestoreNetwork, tenantCollection } from '../lib/firebase';
+import { query, where } from 'firebase/firestore';
+import { auth, nudgeFirestoreNetwork, safeOnSnapshot, tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, useTenantContext } from '../lib/tenantContext';
 import { hasFeature, getSubscriptionBannerState } from '../lib/entitlements';
 import {
@@ -241,17 +241,35 @@ export default function Layout() {
     };
   }, [authReady, isPlatformAdminOnly, user?.id, navigate]);
 
+  const isOfflineCachedSession = IS_SAAS_ENABLED && token === 'offline-cached-token' && !auth.currentUser;
+  const companyNameRef = useRef(companyName);
+  const currencyRef = useRef(currency);
+  const userNameRef = useRef(user?.name);
+  const notificationPrefsRef = useRef((user as any)?.notificationPrefs);
+  const navigateRef = useRef(navigate);
+
+  useEffect(() => {
+    companyNameRef.current = companyName;
+    currencyRef.current = currency;
+    userNameRef.current = user?.name;
+    notificationPrefsRef.current = (user as any)?.notificationPrefs;
+    navigateRef.current = navigate;
+  });
+
+  useEffect(() => {
+    if (authReady && isOfflineCachedSession && isOnline) {
+      useAuthStore.setState({ needsOnlineReauth: true });
+    }
+  }, [authReady, isOfflineCachedSession, isOnline]);
+
   useEffect(() => {
     if (!authReady) return;
     if (IS_SAAS_ENABLED && (!tenantCtx?.tenantId || subBanner.isBlocked)) return;
-    if (IS_SAAS_ENABLED && token === 'offline-cached-token' && !auth.currentUser && isOnline) {
-      useAuthStore.setState({ needsOnlineReauth: true });
-      return;
-    }
+    if (isOfflineCachedSession) return;
     if (!hasFeature('storefrontEnabled')) return;
     try {
       const q = query(tenantCollection('onlineOrders'), where('status', '==', 'PENDING'));
-      const unsub = onSnapshot(q, (snap) => {
+      const unsub = safeOnSnapshot(q, (snap) => {
         setPendingOnlineOrdersCount(snap.docs.length);
       }, (err) => {
         console.warn('Unable to subscribe to pending online orders count', err);
@@ -260,7 +278,7 @@ export default function Layout() {
     } catch (e) {
       console.warn('Error setting up online orders count', e);
     }
-  }, [authReady, tenantCtx?.tenantId, subBanner.isBlocked, token, isOnline]);
+  }, [authReady, tenantCtx?.tenantId, subBanner.isBlocked, isOfflineCachedSession]);
 
   // Real-time in-app notifications for authorized managers & admins (when Staff Portal is open)
   useEffect(() => {
@@ -277,7 +295,7 @@ export default function Layout() {
       where('createdAt', '>=', sessionStart)
     );
 
-    const unsubSales = onSnapshot(salesQ, (snapshot) => {
+    const unsubSales = safeOnSnapshot(salesQ, (snapshot) => {
       snapshot.docChanges().forEach((change) => {
         if (change.type === 'added') {
           const docId = change.doc.id;
@@ -285,18 +303,19 @@ export default function Layout() {
           seenSaleIds.add(docId);
 
           const sale = change.doc.data();
+          const currentUserName = userNameRef.current;
           // Cashier self-exclusion: do not notify cashier about their own sale
-          if (sale.cashier && user.name && sale.cashier.trim().toLowerCase() === user.name.trim().toLowerCase()) {
+          if (sale.cashier && currentUserName && sale.cashier.trim().toLowerCase() === currentUserName.trim().toLowerCase()) {
             return;
           }
 
           // Check user preference
-          const prefs = (user as any).notificationPrefs;
+          const prefs = notificationPrefsRef.current;
           if (prefs && prefs.notifyCashierSales === false) return;
 
           const amountFormatted = Number(sale.total || 0).toLocaleString();
-          const notifTitle = `🔔 New Sale — ${companyName || 'MsikaFlo'}`;
-          const notifBody = `Cashier: ${sale.cashier || 'Staff'}\nSale #: ${sale.invoiceNumber || 'INV'}\nAmount: ${currency || 'MWK'} ${amountFormatted}\nPayment: ${sale.paymentMethod || 'Cash'}`;
+          const notifTitle = `🔔 New Sale — ${companyNameRef.current || 'MsikaFlo'}`;
+          const notifBody = `Cashier: ${sale.cashier || 'Staff'}\nSale #: ${sale.invoiceNumber || 'INV'}\nAmount: ${currencyRef.current || 'MWK'} ${amountFormatted}\nPayment: ${sale.paymentMethod || 'Cash'}`;
 
           // 1. In-app toast for when user is looking at the screen
           toast.success(notifTitle, {
@@ -304,7 +323,7 @@ export default function Layout() {
             duration: 8000,
             action: {
               label: 'View Sale',
-              onClick: () => navigate('/sales'),
+              onClick: () => navigateRef.current('/sales'),
             },
           });
 
@@ -335,7 +354,7 @@ export default function Layout() {
       where('createdAt', '>=', sessionStart)
     );
 
-    const unsubOrders = onSnapshot(ordersQ, (snapshot) => {
+    const unsubOrders = safeOnSnapshot(ordersQ, (snapshot) => {
       snapshot.docChanges().forEach((change) => {
         if (change.type === 'added') {
           const docId = change.doc.id;
@@ -343,12 +362,12 @@ export default function Layout() {
           seenOrderIds.add(docId);
 
           const order = change.doc.data();
-          const prefs = (user as any).notificationPrefs;
+          const prefs = notificationPrefsRef.current;
           if (prefs && prefs.notifyOnlineOrders === false) return;
 
           const amountFormatted = Number(order.total || 0).toLocaleString();
           const orderTitle = '🔔 New Online Purchase';
-          const orderBody = `Purchase #: #${order.orderId || docId.slice(-5)}\nAmount: ${currency || 'MWK'} ${amountFormatted}`;
+          const orderBody = `Purchase #: #${order.orderId || docId.slice(-5)}\nAmount: ${currencyRef.current || 'MWK'} ${amountFormatted}`;
 
           // 1. In-app toast
           toast.info(orderTitle, {
@@ -356,7 +375,7 @@ export default function Layout() {
             duration: 8000,
             action: {
               label: 'View Purchase',
-              onClick: () => navigate('/online-orders'),
+              onClick: () => navigateRef.current('/online-orders'),
             },
           });
 
@@ -392,7 +411,7 @@ export default function Layout() {
           duration: 8000,
           action: {
             label: 'View',
-            onClick: () => navigate(targetUrl),
+            onClick: () => navigateRef.current(targetUrl),
           },
         });
       }
@@ -403,7 +422,7 @@ export default function Layout() {
       unsubOrders();
       unsubFCM();
     };
-  }, [user?.id, user?.role, user?.name, companyName, currency, navigate]);
+  }, [user?.id, user?.role, tenantCtx?.tenantId, subBanner.isBlocked]);
 
   // References for the notifications dropdown to detect outside clicks
   const mobileNotifRef = useRef<HTMLDivElement>(null);
@@ -492,7 +511,7 @@ export default function Layout() {
       await auth.currentUser.getIdToken(true).catch(() => {});
       await useAuthStore.getState().refreshTenantSession().catch(() => {});
     }
-    await nudgeFirestoreNetwork(true);
+    await nudgeFirestoreNetwork(false);
     reattachTenantListeners();
     await syncAll(true);
   };
@@ -500,10 +519,7 @@ export default function Layout() {
   useEffect(() => {
     if (!authReady) return;
     if (IS_SAAS_ENABLED && (!tenantCtx?.tenantId || subBanner.isBlocked)) return;
-    if (IS_SAAS_ENABLED && token === 'offline-cached-token' && !auth.currentUser && isOnline) {
-      useAuthStore.setState({ needsOnlineReauth: true });
-      return;
-    }
+    if (isOfflineCachedSession) return;
 
     // Critical data — loads on mount
     loadSettings();
@@ -530,7 +546,7 @@ export default function Layout() {
         useAuthStore.setState({ needsOnlineReauth: true });
         return;
       }
-      nudgeFirestoreNetwork(false).then(() => reattachTenantListeners()).catch(() => {});
+      nudgeFirestoreNetwork(false).catch(() => {});
     };
     window.addEventListener('online', onBrowserOnline);
 
@@ -538,7 +554,7 @@ export default function Layout() {
       timers.forEach((t) => clearTimeout(t));
       window.removeEventListener('online', onBrowserOnline);
     };
-  }, [authReady, user?.id, user?.role, user?.branchId, tenantCtx?.tenantId, subBanner.isBlocked, token, isOnline]);
+  }, [authReady, user?.id, user?.role, user?.branchId, tenantCtx?.tenantId, subBanner.isBlocked, isOfflineCachedSession]);
 
   // System Lock Logic
   useEffect(() => {

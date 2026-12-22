@@ -1,11 +1,10 @@
 import { create } from 'zustand';
 import {
   setDoc,
-  onSnapshot,
   addDoc,
   deleteDoc,
 } from 'firebase/firestore';
-import { tenantCollection, tenantDoc } from '../lib/firebase';
+import { safeOnSnapshot, tenantCollection, tenantDoc } from '../lib/firebase';
 import { IS_SAAS_ENABLED, getActiveTenantId, registerTenantResetHandler } from '../lib/tenantContext';
 import { getLimit, isWithinLimit } from '../lib/entitlements';
 import { registerListener } from './authStore';
@@ -47,7 +46,7 @@ export const useBranchStore = create<BranchState>()((set, get) => ({
     currentBranchesTenant = tenantKey;
     set({ isLoading: true });
     const q = tenantCollection('branches');
-    const unsub = onSnapshot(q, (snapshot) => {
+    const unsub = safeOnSnapshot(q, (snapshot) => {
       const mapped: Branch[] = snapshot.docs.map((d) => {
         const data = d.data();
         return {

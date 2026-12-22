@@ -1,12 +1,11 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import {
-  onSnapshot,
   addDoc,
   updateDoc,
   deleteDoc,
 } from 'firebase/firestore';
-import { tenantCollection, tenantDoc } from '../lib/firebase';
+import { safeOnSnapshot, tenantCollection, tenantDoc } from '../lib/firebase';
 import { IS_SAAS_ENABLED, createTenantStorage, getActiveTenantId, registerTenantResetHandler } from '../lib/tenantContext';
 import { registerListener } from './authStore';
 
@@ -54,7 +53,7 @@ export const useStationeryStore = create<StationeryState>()(
           currentStationeryUnsub = null;
         }
         currentStationeryTenant = tenantKey;
-        const rawUnsub = onSnapshot(tenantCollection('stationeryServices'), (snapshot) => {
+        const rawUnsub = safeOnSnapshot(tenantCollection('stationeryServices'), (snapshot) => {
           const mapped = snapshot.docs.map((docSnap) => {
             const d = docSnap.data();
             return {

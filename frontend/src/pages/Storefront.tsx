@@ -20,8 +20,8 @@ import {
   AlertTriangle,
   RotateCcw
 } from 'lucide-react';
-import { collection, onSnapshot, addDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { collection, addDoc } from 'firebase/firestore';
+import { db, safeOnSnapshot } from '../lib/firebase';
 import { useSettingsStore } from '../store/settingsStore';
 import { useStorefrontCartStore } from '../store/storefrontCartStore';
 import { useStationeryStore } from '../store/stationeryStore';
@@ -171,7 +171,7 @@ export default function Storefront() {
 
     setIsLoading(true);
     setCatalogError(null);
-    const unsub = onSnapshot(
+    const unsub = safeOnSnapshot(
       collection(db, 'products'),
       (snapshot) => {
         const loaded = snapshot.docs.map((doc) => {

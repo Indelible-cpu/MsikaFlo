@@ -2,7 +2,6 @@ import { create } from 'zustand';
 import { 
   collection, 
   doc, 
-  onSnapshot, 
   addDoc, 
   deleteDoc, 
   updateDoc, 
@@ -19,7 +18,7 @@ import {
   type Query,
   type QuerySnapshot
 } from 'firebase/firestore';
-import { auth, db, tenantCollection, tenantDoc } from '../lib/firebase';
+import { auth, db, safeOnSnapshot, tenantCollection, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
   SAAS_API_URL,
@@ -111,14 +110,14 @@ export const useExpenseStore = create<ExpenseState>()(
       // Limit to last 90 days for performance
       const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
       
-      let q;
+      let q: Query;
       // Admins can see all branches by default for now unless we add an active branch toggle.
       if (user?.role === 'ADMIN') {
         q = query(tenantCollection('expenses'), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'));
       } else {
         q = query(tenantCollection('expenses'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'));
       }
-      const rawUnsub = onSnapshot(q, (snapshot) => {
+      const rawUnsub = safeOnSnapshot(q, (snapshot) => {
         const mapped = snapshot.docs.map(doc => {
           const data = doc.data();
           const rawTitle = data.title || '';
@@ -632,14 +631,14 @@ export const useSaleStore = create<SaleState>()(
 
       try {
         const q = buildSalesQuery(user, cutoff, true);
-        const unsub_sales = onSnapshot(q, { includeMetadataChanges: true }, handleSnapshot, (error) => {
+        const unsub_sales = safeOnSnapshot(q, { includeMetadataChanges: true }, handleSnapshot, (error) => {
           console.warn('Primary sales query failed (likely missing index), falling back to unindexed query:', error);
           try {
             const fallbackQ = buildSalesQuery(user, cutoff, false);
-            const fallbackUnsub = onSnapshot(fallbackQ, { includeMetadataChanges: true }, handleSnapshot, (err2) => {
+            const fallbackUnsub = safeOnSnapshot(fallbackQ, { includeMetadataChanges: true }, handleSnapshot, (err2) => {
               console.warn('Fallback sales query also encountered error, attempting raw collection query:', err2);
               const rawQ = query(tenantCollection('sales'));
-              const rawUnsub = onSnapshot(rawQ, { includeMetadataChanges: true }, handleSnapshot, (rawErr) => {
+              const rawUnsub = safeOnSnapshot(rawQ, { includeMetadataChanges: true }, handleSnapshot, (rawErr) => {
                 console.error('All sales queries failed:', rawErr);
                 currentSalesUnsub = null;
                 currentSalesKey = null;
@@ -1250,7 +1249,7 @@ export const useCreditStore = create<CreditState>()(
       } else {
         q = query(tenantCollection('sales'), where('branchId', '==', branchId), where('isCredit', '==', true));
       }
-      const rawUnsub = onSnapshot(q, { includeMetadataChanges: true }, (snapshot: QuerySnapshot) => {
+      const rawUnsub = safeOnSnapshot(q, { includeMetadataChanges: true }, (snapshot: QuerySnapshot) => {
         const today = getLocalDateString();
         const pendingRepOps = getOfflineOps().filter(op => op.type === 'CREDIT_REPAYMENT');
         const active: CreditRecord[] = [];
@@ -1555,14 +1554,14 @@ export const useEmployeeStore = create<EmployeeState>()(
       currentEmployeesKey = subKey;
       set({ isLoading: get().employees.length === 0 });
       
-      let q;
+      let q: Query;
       if (user?.role === 'ADMIN') {
         q = tenantCollection('employees');
       } else {
         q = query(tenantCollection('employees'), where('branchId', '==', branchId));
       }
       
-      const rawUnsub = onSnapshot(q, (snapshot) => {
+      const rawUnsub = safeOnSnapshot(q, (snapshot) => {
         const prevById = new Map(get().employees.map(emp => [emp.id, emp]));
         const mapped: Employee[] = snapshot.docs.map(doc => {
           const e = doc.data();

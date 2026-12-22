@@ -5,17 +5,28 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager,
   enableNetwork,
-  disableNetwork,
+  onSnapshot,
+  terminate,
+  clearIndexedDbPersistence,
   collection,
   doc,
   CACHE_SIZE_UNLIMITED,
   type CollectionReference,
+  type DocumentData,
   type DocumentReference,
+  type DocumentSnapshot,
+  type FirestoreError,
+  type Query,
+  type QuerySnapshot,
+  type SnapshotListenOptions,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import { getMessaging, isSupported, type Messaging } from 'firebase/messaging';
 import { getAnalytics, isSupported as isAnalyticsSupported, logEvent, type Analytics } from 'firebase/analytics';
 import { tenantCollectionPath, tenantDocPath } from './tenantContext';
+import { isInteractiveWorkBusy, onIdleForUpdate } from '../utils/appSessionGuard';
+import { reportClientError } from '../utils/telemetry';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyDQx0Jq6BglTBel-IqXAA_lo8BWNMA3IjQ',
@@ -57,18 +68,177 @@ function tenantDoc(collectionName: string, docId: string, overrideTenantId?: str
   return doc(db, tenantDocPath(collectionName, docId, overrideTenantId));
 }
 
+const FS_RECOVERY_KEY = 'msikaflo_fs_recovery_at';
+const FS_RECOVERY_COOLDOWN_MS = 45_000;
+let firestorePoisoned = false;
+let recoveryInFlight = false;
+let pendingIdleRecovery = false;
+
+function isFirestoreAssertionError(error: unknown): boolean {
+  const msg = String((error as any)?.message || error || '');
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('internal assertion failed') ||
+    (lower.includes('firestore') && lower.includes('unexpected state')) ||
+    /\(id:\s*(b815|ca9|da08)\)/i.test(msg)
+  );
+}
+
+async function clearFirestoreCacheAndReload(): Promise<void> {
+  if (typeof window === 'undefined' || recoveryInFlight) return;
+  recoveryInFlight = true;
+  try {
+    sessionStorage.setItem(FS_RECOVERY_KEY, String(Date.now()));
+  } catch {
+    // Ignore sessionStorage errors
+  }
+
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    await Promise.race([terminate(db), wait(1500)]);
+  } catch {
+    // Ignore terminate errors on poisoned queue
+  }
+  try {
+    await Promise.race([clearIndexedDbPersistence(db), wait(2000)]);
+  } catch {
+    // Ignore clearIndexedDbPersistence errors
+  }
+  window.location.reload();
+}
+
+function handleFirestoreAssertionFailure(error: unknown, forceReload = false): void {
+  firestorePoisoned = true;
+  const msg = String((error as any)?.message || error || 'Firestore internal assertion failed');
+  console.error('Firestore SDK assertion failure detected:', msg);
+  try {
+    reportClientError('RUNTIME_ERROR', msg);
+  } catch {
+    // Non-blocking telemetry
+  }
+
+  if (typeof window === 'undefined' || recoveryInFlight) return;
+
+  if (!forceReload) {
+    try {
+      const lastRecovery = Number(sessionStorage.getItem(FS_RECOVERY_KEY) || 0);
+      if (lastRecovery > 0 && Date.now() - lastRecovery < FS_RECOVERY_COOLDOWN_MS) {
+        return;
+      }
+    } catch {
+      // Proceed if sessionStorage is unavailable
+    }
+
+    if (isInteractiveWorkBusy()) {
+      if (!pendingIdleRecovery) {
+        pendingIdleRecovery = true;
+        const unsub = onIdleForUpdate(() => {
+          if (!pendingIdleRecovery || isInteractiveWorkBusy()) return;
+          pendingIdleRecovery = false;
+          unsub();
+          void clearFirestoreCacheAndReload();
+        });
+      }
+      return;
+    }
+  }
+
+  void clearFirestoreCacheAndReload();
+}
+
+function safeOnSnapshot<AppModelType = DocumentData, DbModelType extends DocumentData = DocumentData>(
+  queryRef: Query<AppModelType, DbModelType>,
+  onNext: (snapshot: QuerySnapshot<AppModelType, DbModelType>) => void,
+  onError?: (error: FirestoreError) => void,
+): Unsubscribe;
+function safeOnSnapshot<AppModelType = DocumentData, DbModelType extends DocumentData = DocumentData>(
+  queryRef: Query<AppModelType, DbModelType>,
+  options: SnapshotListenOptions,
+  onNext: (snapshot: QuerySnapshot<AppModelType, DbModelType>) => void,
+  onError?: (error: FirestoreError) => void,
+): Unsubscribe;
+function safeOnSnapshot<AppModelType = DocumentData, DbModelType extends DocumentData = DocumentData>(
+  reference: DocumentReference<AppModelType, DbModelType>,
+  onNext: (snapshot: DocumentSnapshot<AppModelType, DbModelType>) => void,
+  onError?: (error: FirestoreError) => void,
+): Unsubscribe;
+function safeOnSnapshot<AppModelType = DocumentData, DbModelType extends DocumentData = DocumentData>(
+  reference: DocumentReference<AppModelType, DbModelType>,
+  options: SnapshotListenOptions,
+  onNext: (snapshot: DocumentSnapshot<AppModelType, DbModelType>) => void,
+  onError?: (error: FirestoreError) => void,
+): Unsubscribe;
+function safeOnSnapshot(
+  target: any,
+  optionsOrNext: any,
+  nextOrError?: any,
+  maybeError?: any,
+): Unsubscribe {
+  if (firestorePoisoned) {
+    return () => {};
+  }
+
+  const hasOptions = typeof optionsOrNext !== 'function';
+  const onNext = hasOptions ? nextOrError : optionsOrNext;
+  const userOnError = hasOptions ? maybeError : nextOrError;
+
+  const wrappedOnNext = (snap: any) => {
+    try {
+      onNext(snap);
+    } catch (err) {
+      console.error('Firestore snapshot handler error:', err);
+    }
+  };
+
+  const wrappedOnError = (err: FirestoreError) => {
+    if (isFirestoreAssertionError(err)) {
+      handleFirestoreAssertionFailure(err);
+    }
+    userOnError?.(err);
+  };
+
+  try {
+    const unsub = hasOptions
+      ? onSnapshot(target, optionsOrNext, wrappedOnNext, wrappedOnError)
+      : onSnapshot(target, wrappedOnNext, wrappedOnError);
+
+    return () => {
+      try {
+        unsub();
+      } catch (err) {
+        if (isFirestoreAssertionError(err)) {
+          handleFirestoreAssertionFailure(err);
+        }
+      }
+    };
+  } catch (err: any) {
+    if (isFirestoreAssertionError(err)) {
+      handleFirestoreAssertionFailure(err);
+    } else {
+      console.warn('Failed to attach Firestore listener:', err);
+    }
+    userOnError?.(err);
+    return () => {};
+  }
+}
+
 let lastReconnectAt = 0;
 async function nudgeFirestoreNetwork(forceCycle = false): Promise<void> {
+  if (firestorePoisoned) return;
   const now = Date.now();
-  if (now - lastReconnectAt < 4000) return;
+  const cooldown = forceCycle ? 4000 : 15000;
+  if (now - lastReconnectAt < cooldown) return;
   lastReconnectAt = now;
   try {
-    if (forceCycle) {
-      await disableNetwork(db);
-    }
+    // Only nudge enableNetwork without cycling disableNetwork, as disable/enable
+    // teardown races with active Watch streams can trigger WatchChangeAggregator ca9 assertions.
     await enableNetwork(db);
   } catch (e) {
-    console.warn('Firestore network nudge notice:', e);
+    if (isFirestoreAssertionError(e)) {
+      handleFirestoreAssertionFailure(e);
+    } else {
+      console.warn('Firestore network nudge notice:', e);
+    }
   }
 }
 
@@ -129,6 +299,10 @@ export {
   secondaryAuth,
   tenantCollection,
   tenantDoc,
+  safeOnSnapshot,
+  isFirestoreAssertionError,
+  handleFirestoreAssertionFailure,
+  clearFirestoreCacheAndReload,
   getFirebaseMessaging,
   getFirebaseAnalytics,
   trackAnalyticsEvent,
