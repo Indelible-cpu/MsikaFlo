@@ -36,7 +36,6 @@ c:\MsikaFlo\
 - `firebase-deploy.yml`: Validates & deploys `saas-worker`, builds SaaS-enabled `frontend/`, and deploys Hosting + `firestore.rules` to `jefinvestment-e1fc1`.
 - `deploy-passkey-worker.yml`: Validates, migrates D1 (when permitted), and deploys `msikaflo-passkeys`.
 - `passkey-feature-check.yml`: Validation checks for biometric passkeys.
-- `deploy-frontend.yml` / `deploy-backend.yml` / `run-migration.yml`: Legacy Cloudflare Pages mirror & pre-SaaS workflow definitions.
 
 ---
 

@@ -36,7 +36,6 @@ Configure these under **GitHub → Settings → Secrets and variables → Action
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API token for Workers deployments |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Account ID |
 | `SAAS_OFFLINE_LEASE_SECRET` | Secret key signing 7-day offline subscription lease JWTs in `saas-worker` |
-| `DATABASE_URL` / `JWT_SECRET` / `VITE_API_BASE_URL` | Legacy backend/Pages workflow secrets (if retained) |
 
 ---
 

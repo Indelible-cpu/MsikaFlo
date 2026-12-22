@@ -46,7 +46,6 @@ Runs automatically on changes inside `passkey-worker/**`: validates TypeScript +
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API token for Workers deployment |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Account ID |
 | `SAAS_OFFLINE_LEASE_SECRET` | Random secret signing 7-day offline lease JWTs in `saas-worker` |
-| `DATABASE_URL` / `JWT_SECRET` / `VITE_API_BASE_URL` | Legacy workflow secrets retained for compatibility |
 
 ---
 

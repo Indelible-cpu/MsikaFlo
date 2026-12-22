@@ -58,7 +58,6 @@ jobs:
           echo "VITE_FIREBASE_APP_ID=1:1088168942774:web:dc5461bed599c344f3da17" >> .env.production.local
           echo "VITE_FIREBASE_MEASUREMENT_ID=G-9J35QQ7V6C" >> .env.production.local
           echo "VITE_RECAPTCHA_SITE_KEY=6Ld1VKctAAAAAKumuGcc_7c7M7kn_EE9evkv7Duo" >> .env.production.local
-          echo "VITE_API_URL=https://jef-erp-backend.dicksonpetroj1.workers.dev" >> .env.production.local
           echo "VITE_PASSKEY_API_URL=https://msikaflo-passkeys.dicksonpetroj1.workers.dev" >> .env.production.local
           echo "VITE_APP_VERSION=3.0.1" >> .env.production.local
           echo "VITE_BUILD_DATE=${BUILD_DATE}" >> .env.production.local
