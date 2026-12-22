@@ -582,11 +582,53 @@ async function runTests() {
       assert.equal(nonAdminPkgEdit.status, 403);
       console.log('✓ Test 15 Passed: Package promotion pricing, expiry fallback, and admin guards enforced');
     }
+
+    // 16. Super Admin billing receiving accounts save & overview/tenant roundtrip persistence
+    {
+      const superToken = await mintFirebaseIdToken({ uid: 'super_1', email: 'indelibletechnologiesmw@gmail.com', isSuperAdmin: true });
+      const putRes = await worker.fetch(new Request('http://worker.internal/v1/admin/billing-accounts', {
+        method: 'PUT',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          airtelNumber: '0993732694',
+          airtelName: 'Indelible Technologies Ltd',
+          mpambaNumber: '0888123456',
+          mpambaName: 'Indelible Technologies Ltd',
+          nbsAccountNumber: '145000999888',
+          nbsAccountName: 'Indelible Technologies Ltd',
+          nbmAccountNumber: '1005111222',
+          nbmAccountName: 'Indelible Technologies Ltd',
+        }),
+      }), realEnv);
+      assert.equal(putRes.status, 200);
+      const putJson = await putRes.json();
+      assert.equal(putJson.ok, true);
+      assert.equal(putJson.billingAccountsConfig.airtelNumber, '0993732694');
+
+      const ovRes = await worker.fetch(new Request('http://worker.internal/v1/admin/overview', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}` },
+      }), realEnv);
+      assert.equal(ovRes.status, 200);
+      const ovJson = await ovRes.json();
+      assert.equal(ovJson.billingAccountsConfig.airtelNumber, '0993732694');
+      assert.equal(ovJson.billingAccountsConfig.mpambaNumber, '0888123456');
+
+      const tenantAccRes = await worker.fetch(new Request('http://worker.internal/v1/billing/accounts', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}` },
+      }), realEnv);
+      assert.equal(tenantAccRes.status, 200);
+      const tenantAccJson = await tenantAccRes.json();
+      const airtelAcc = tenantAccJson.accounts.find((a) => a.channel === 'AIRTEL_MONEY');
+      assert.equal(airtelAcc.accountNumber, '0993732694');
+      console.log('✓ Test 16 Passed: Super Admin billing accounts persist and propagate to overview & tenant billing');
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (15/15) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (16/16) ---');
 }
 
 runTests().catch((err) => {

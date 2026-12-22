@@ -1893,15 +1893,15 @@ export default {
               name: String(profileDoc?.name || caller.email.split('@')[0] || 'Super Admin'),
               profilePic: String(profileDoc?.profilePic || ''),
             },
-            billingAccountsConfig: accountsDoc || {
-              airtelNumber: env.AIRTEL_MONEY_NUMBER || '',
-              airtelName: env.AIRTEL_MONEY_NAME || 'Indelible Technologies',
-              mpambaNumber: env.TNM_MPAMBA_NUMBER || '',
-              mpambaName: env.TNM_MPAMBA_NAME || 'Indelible Technologies',
-              nbsAccountNumber: env.NBS_BANK_ACCOUNT || '',
-              nbsAccountName: env.NBS_BANK_NAME || 'Indelible Technologies',
-              nbmAccountNumber: env.NBM_BANK_ACCOUNT || '',
-              nbmAccountName: env.NBM_BANK_NAME || 'Indelible Technologies',
+            billingAccountsConfig: {
+              airtelNumber: String(accountsDoc?.airtelNumber ?? env.AIRTEL_MONEY_NUMBER ?? ''),
+              airtelName: String(accountsDoc?.airtelName ?? env.AIRTEL_MONEY_NAME ?? 'Indelible Technologies'),
+              mpambaNumber: String(accountsDoc?.mpambaNumber ?? env.TNM_MPAMBA_NUMBER ?? ''),
+              mpambaName: String(accountsDoc?.mpambaName ?? env.TNM_MPAMBA_NAME ?? 'Indelible Technologies'),
+              nbsAccountNumber: String(accountsDoc?.nbsAccountNumber ?? env.NBS_BANK_ACCOUNT ?? ''),
+              nbsAccountName: String(accountsDoc?.nbsAccountName ?? env.NBS_BANK_NAME ?? 'Indelible Technologies'),
+              nbmAccountNumber: String(accountsDoc?.nbmAccountNumber ?? env.NBM_BANK_ACCOUNT ?? ''),
+              nbmAccountName: String(accountsDoc?.nbmAccountName ?? env.NBM_BANK_NAME ?? 'Indelible Technologies'),
             },
           });
         }
@@ -2169,19 +2169,30 @@ export default {
 
         if (url.pathname === '/v1/admin/billing-accounts' && request.method === 'PUT') {
           const input = await readJsonBody<Record<string, string>>(request);
-          await fsSetDoc(env, 'platformConfig/billingAccounts', {
+          const updatedAt = Date.now();
+          const savedConfig = {
             airtelNumber: String(input.airtelNumber || '').trim(),
-            airtelName: String(input.airtelName || 'Indelible Technologies').trim(),
+            airtelName: String(input.airtelName || 'Indelible Technologies').trim() || 'Indelible Technologies',
             mpambaNumber: String(input.mpambaNumber || '').trim(),
-            mpambaName: String(input.mpambaName || 'Indelible Technologies').trim(),
+            mpambaName: String(input.mpambaName || 'Indelible Technologies').trim() || 'Indelible Technologies',
             nbsAccountNumber: String(input.nbsAccountNumber || '').trim(),
-            nbsAccountName: String(input.nbsAccountName || 'Indelible Technologies').trim(),
+            nbsAccountName: String(input.nbsAccountName || 'Indelible Technologies').trim() || 'Indelible Technologies',
             nbmAccountNumber: String(input.nbmAccountNumber || '').trim(),
-            nbmAccountName: String(input.nbmAccountName || 'Indelible Technologies').trim(),
+            nbmAccountName: String(input.nbmAccountName || 'Indelible Technologies').trim() || 'Indelible Technologies',
             updatedBy: caller.email,
-            updatedAt: Date.now(),
+            updatedAt,
+          };
+          await fsSetDoc(env, 'platformConfig/billingAccounts', savedConfig, false);
+          await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: 'ADMIN_BILLING_ACCOUNTS_UPDATE',
+            timestamp: updatedAt,
           }, false);
-          return jsonResponse(request, env, { ok: true });
+          return jsonResponse(request, env, {
+            ok: true,
+            billingAccountsConfig: savedConfig,
+            billingAccounts: buildBillingAccountsList(env, savedConfig),
+          });
         }
 
         if (url.pathname === '/v1/admin/branding' && request.method === 'PUT') {
