@@ -230,7 +230,20 @@ export const useExpenseStore = create<ExpenseState>()(
       const currentUser = useAuthStore.getState().user?.name || 'Admin';
 
       if (permanent) {
+        removeOfflineOps([`exp_${id}`]);
         await deleteDoc(tenantDoc('expenses', id)).catch(e => console.warn('Offline write deferred or failed:', e));
+        if (!skipAdvanceBalanceAdjust && target && target.isSalaryAdvance && target.employeeId) {
+          if (!target.isDeleted && target.amount > 0) {
+            updateDoc(tenantDoc('employees', target.employeeId), {
+              advancePay: increment(-target.amount)
+            }).catch(e => console.warn('Failed to adjust employee advancePay on permanent delete:', e));
+          }
+          try {
+            const advSnap = await getDocs(query(collection(db, tenantDocPath('employees', target.employeeId), 'advanceHistory'), where('expenseId', '==', id)));
+            await Promise.all(advSnap.docs.map(d => deleteDoc(d.ref)));
+            await useEmployeeStore.getState().loadAdvanceHistory(target.employeeId);
+          } catch {}
+        }
         set(state => ({ expenses: state.expenses.filter(e => e.id !== id) }));
         return;
       }
@@ -243,11 +256,18 @@ export const useExpenseStore = create<ExpenseState>()(
         deletedBy: currentUser,
       }).catch(e => console.warn('Offline soft-delete deferred:', e));
 
-      // If this was an employee salary advance deleted directly from Expenses, also decrement the employee's advance balance
-      if (!skipAdvanceBalanceAdjust && target && target.isSalaryAdvance && target.employeeId && target.amount > 0) {
-        updateDoc(tenantDoc('employees', target.employeeId), {
-          advancePay: increment(-target.amount)
-        }).catch(e => console.warn('Failed to adjust employee advancePay on delete:', e));
+      // If this was an employee salary advance deleted directly from Expenses, sync employee advancePay & advanceHistory
+      if (!skipAdvanceBalanceAdjust && target && target.isSalaryAdvance && target.employeeId) {
+        if (target.amount > 0) {
+          updateDoc(tenantDoc('employees', target.employeeId), {
+            advancePay: increment(-target.amount)
+          }).catch(e => console.warn('Failed to adjust employee advancePay on delete:', e));
+        }
+        try {
+          const advSnap = await getDocs(query(collection(db, tenantDocPath('employees', target.employeeId), 'advanceHistory'), where('expenseId', '==', id)));
+          await Promise.all(advSnap.docs.map(d => updateDoc(d.ref, { isDeleted: true, deletedAt: now, deletedBy: currentUser })));
+          await useEmployeeStore.getState().loadAdvanceHistory(target.employeeId);
+        } catch {}
       }
 
       set(state => ({
@@ -264,11 +284,18 @@ export const useExpenseStore = create<ExpenseState>()(
         deletedBy: null,
       }).catch(e => console.warn('Offline restore deferred:', e));
 
-      // If this was an employee salary advance restored directly from Expenses, re-increment the employee's advance balance
-      if (!skipAdvanceBalanceAdjust && target && target.isSalaryAdvance && target.employeeId && target.amount > 0) {
-        updateDoc(tenantDoc('employees', target.employeeId), {
-          advancePay: increment(target.amount)
-        }).catch(e => console.warn('Failed to restore employee advancePay:', e));
+      // If this was an employee salary advance restored directly from Expenses, sync employee advancePay & advanceHistory
+      if (!skipAdvanceBalanceAdjust && target && target.isSalaryAdvance && target.employeeId) {
+        if (target.amount > 0) {
+          updateDoc(tenantDoc('employees', target.employeeId), {
+            advancePay: increment(target.amount)
+          }).catch(e => console.warn('Failed to restore employee advancePay:', e));
+        }
+        try {
+          const advSnap = await getDocs(query(collection(db, tenantDocPath('employees', target.employeeId), 'advanceHistory'), where('expenseId', '==', id)));
+          await Promise.all(advSnap.docs.map(d => updateDoc(d.ref, { isDeleted: false, deletedAt: null, deletedBy: null })));
+          await useEmployeeStore.getState().loadAdvanceHistory(target.employeeId);
+        } catch {}
       }
 
       set(state => ({
@@ -1490,7 +1517,7 @@ interface EmployeeState {
   ) => Promise<void>;
   clearAdvancePay: (id: string) => Promise<void>;
   restoreClearedAdvancePay: (id: string) => Promise<void>;
-  deleteAdvancePay: (employeeId: string, advanceRecordId: string, amount: number, expenseId?: string) => Promise<void>;
+  deleteAdvancePay: (employeeId: string, advanceRecordId: string, amount: number, expenseId?: string, permanent?: boolean) => Promise<void>;
   restoreAdvancePay: (employeeId: string, advanceRecordId: string, amount: number, expenseId?: string) => Promise<void>;
   loadAdvanceHistory: (id: string) => Promise<void>;
   loadSalaryHistory: (id: string) => Promise<void>;
@@ -1741,28 +1768,70 @@ export const useEmployeeStore = create<EmployeeState>()(
         previousAdvancePay: 0,
       }).catch(e => console.warn('Offline write deferred or failed:', e));
     },
-    deleteAdvancePay: async (employeeId: string, advanceRecordId: string, amount: number, expenseId?: string) => {
+    deleteAdvancePay: async (employeeId: string, advanceRecordId: string, amount: number, expenseId?: string, permanent = false) => {
       const currentUser = useAuthStore.getState().user?.name || 'Admin';
       const now = Date.now();
       const emp = get().employees.find(e => e.id === employeeId);
-      const resolvedExpenseId = expenseId || emp?.advanceHistory?.find(r => r.id === advanceRecordId)?.expenseId;
-
-      // Optimistic local update for responsive UI
       const prevCached = employeeHistoryCache.get(employeeId) || {};
       const currentHist = emp?.advanceHistory ?? prevCached.advanceHistory ?? [];
-      const nextHist = currentHist.map((r) =>
-        r.id === advanceRecordId ? { ...r, isDeleted: true, deletedAt: now, deletedBy: currentUser } : r
-      );
+      const existingRec = currentHist.find(r => r.id === advanceRecordId);
+      const resolvedExpenseId = expenseId || existingRec?.expenseId;
+      const shouldAdjustBalance = !(permanent && existingRec?.isDeleted === true);
+
+      // Optimistic local update for responsive UI
+      const nextHist = permanent
+        ? currentHist.filter((r) => r.id !== advanceRecordId)
+        : currentHist.map((r) =>
+            r.id === advanceRecordId ? { ...r, isDeleted: true, deletedAt: now, deletedBy: currentUser } : r
+          );
       employeeHistoryCache.set(employeeId, { ...prevCached, advanceHistory: nextHist });
       set((state) => ({
         employees: state.employees.map((e) =>
           e.id === employeeId
-            ? { ...e, advancePay: Math.max(0, (e.advancePay || 0) - amount), advanceHistory: nextHist }
+            ? {
+                ...e,
+                advancePay: shouldAdjustBalance ? Math.max(0, (e.advancePay || 0) - amount) : e.advancePay,
+                advanceHistory: nextHist,
+              }
             : e
         ),
       }));
 
-      // 1. If it was linked from legacy expenses
+      if (permanent) {
+        if (advanceRecordId.startsWith('exp_')) {
+          const rawExpId = advanceRecordId.replace('exp_', '');
+          removeOfflineOps([`exp_${rawExpId}`]);
+          await useExpenseStore.getState().deleteExpense(rawExpId, true, true);
+        } else {
+          await deleteDoc(doc(db, tenantDocPath('employees', employeeId), 'advanceHistory', advanceRecordId))
+            .catch(e => console.warn('Failed to permanently delete advanceHistory doc:', e));
+
+          const expensesList = useExpenseStore.getState().expenses;
+          const matchingExp = resolvedExpenseId
+            ? expensesList.find(e => e.id === resolvedExpenseId)
+            : expensesList.find(e => e.employeeId === employeeId && e.amount === amount && e.isSalaryAdvance);
+          const targetExpId = matchingExp?.id || resolvedExpenseId;
+          if (targetExpId) {
+            removeOfflineOps([`exp_${targetExpId}`]);
+            if (matchingExp) {
+              await useExpenseStore.getState().deleteExpense(targetExpId, true, true);
+            } else {
+              await deleteDoc(tenantDoc('expenses', targetExpId)).catch(() => {});
+            }
+          }
+        }
+
+        if (shouldAdjustBalance && amount > 0) {
+          await updateDoc(tenantDoc('employees', employeeId), {
+            advancePay: increment(-amount)
+          }).catch(e => console.warn('Failed to reduce employee advancePay balance:', e));
+        }
+
+        await get().loadAdvanceHistory(employeeId);
+        return;
+      }
+
+      // Soft delete
       if (advanceRecordId.startsWith('exp_')) {
         const rawExpId = advanceRecordId.replace('exp_', '');
         await useExpenseStore.getState().deleteExpense(rawExpId, false, true);
@@ -2089,12 +2158,30 @@ export const useEmployeeStore = create<EmployeeState>()(
           console.warn('Could not query expenses for legacy advance history:', expErr);
         }
 
-        // Also check in-memory expenses (covers offline-created advances and manual name-matched entries)
+        // Also check in-memory expenses and offline ops queue (covers offline-created advances and manual name-matched entries)
         for (const exp of useExpenseStore.getState().expenses) {
           processExpenseCandidate(exp.id, exp as any);
         }
+        for (const op of getOfflineOps()) {
+          if (op.type === 'EXPENSE_CREATE' && op.payload) {
+            processExpenseCandidate(op.docId, op.payload);
+          }
+        }
 
-        const merged = [...subRecords, ...legacyRecords].sort((a, b) => a.createdAt - b.createdAt);
+        // Preserve any freshly-created local optimistic records not yet reflected by getDocs
+        const cachedBeforeLoad = employeeHistoryCache.get(id)?.advanceHistory ?? emp?.advanceHistory ?? [];
+        const loadedIds = new Set(subRecords.map(r => r.id));
+        const loadedExpenseIds = new Set([
+          ...subRecords.map(r => r.expenseId).filter(Boolean),
+          ...legacyRecords.map(r => r.expenseId).filter(Boolean),
+        ]);
+        const recentLocalOnly = cachedBeforeLoad.filter((r) => {
+          if (r.id.startsWith('exp_') || loadedIds.has(r.id)) return false;
+          if (r.expenseId && loadedExpenseIds.has(r.expenseId)) return false;
+          return Date.now() - (r.createdAt || 0) < 120000;
+        });
+
+        const merged = [...subRecords, ...legacyRecords, ...recentLocalOnly].sort((a, b) => a.createdAt - b.createdAt);
         const prevCached = employeeHistoryCache.get(id) || {};
         employeeHistoryCache.set(id, { ...prevCached, advanceHistory: merged });
 

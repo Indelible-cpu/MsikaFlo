@@ -26,6 +26,7 @@ export default function EmployeeHistory() {
     restoreAdvancePay,
   } = useEmployeeStore();
   const { loadExpenses } = useExpenseStore();
+  const expensesCount = useExpenseStore((s) => s.expenses.length);
   const settings = useSettingsStore();
 
   const initialTab = searchParams.get('tab');
@@ -34,7 +35,7 @@ export default function EmployeeHistory() {
   );
   const [showDeletedAdv, setShowDeletedAdv] = useState(false);
   const [isSharingPayroll, setIsSharingPayroll] = useState(false);
-  const [historyPreset, setHistoryPreset] = useState<'ALL' | 'THIS_MONTH' | 'LAST_MONTH' | 'MONTH' | 'CUSTOM'>('THIS_MONTH');
+  const [historyPreset, setHistoryPreset] = useState<'ALL' | 'THIS_MONTH' | 'LAST_MONTH' | 'MONTH' | 'CUSTOM'>('ALL');
   const [historySelectedMonth, setHistorySelectedMonth] = useState('');
   const [historyStartDate, setHistoryStartDate] = useState('');
   const [historyEndDate, setHistoryEndDate] = useState('');
@@ -54,7 +55,7 @@ export default function EmployeeHistory() {
       loadAdvanceHistory(id);
       loadSalaryHistory(id);
     }
-  }, [id, emp?.id, loadAdvanceHistory, loadSalaryHistory]);
+  }, [id, emp?.id, expensesCount, loadAdvanceHistory, loadSalaryHistory]);
 
   const pastMonths = useMemo(() => {
     const list: Array<{ value: string; label: string }> = [];
@@ -300,6 +301,45 @@ export default function EmployeeHistory() {
     } catch (e: any) {
       toast.error('Failed to restore advance', { description: e.message });
     }
+  };
+
+  const handlePermanentDeleteAdvance = (rec: AdvancePayRecord) => {
+    toast(`Permanently delete advance payment of ${cur} ${rec.amount.toLocaleString()}?`, {
+      description: 'This cannot be undone. Both the advance history entry and its linked expense record will be removed forever.',
+      action: {
+        label: 'Delete Forever',
+        onClick: async () => {
+          try {
+            await deleteAdvancePay(emp.id, rec.id, rec.amount, rec.expenseId, true);
+            toast.success('Advance payment permanently deleted');
+          } catch (e: any) {
+            toast.error('Failed to permanently delete advance', { description: e.message });
+          }
+        }
+      },
+      cancel: { label: 'Cancel', onClick: () => {} }
+    });
+  };
+
+  const handleEmptyAdvanceTrash = () => {
+    if (deletedAdv.length === 0) return;
+    toast(`Permanently delete all ${deletedAdv.length} trashed advance record${deletedAdv.length === 1 ? '' : 's'}?`, {
+      description: 'This cannot be undone.',
+      action: {
+        label: 'Empty Trash',
+        onClick: async () => {
+          try {
+            for (const rec of deletedAdv) {
+              await deleteAdvancePay(emp.id, rec.id, rec.amount, rec.expenseId, true);
+            }
+            toast.success('Advance trash emptied permanently');
+          } catch (e: any) {
+            toast.error('Failed to empty trash', { description: e.message });
+          }
+        }
+      },
+      cancel: { label: 'Cancel', onClick: () => {} }
+    });
   };
 
   // Print Full Payroll History (optimized for 1-page A4 printing)
@@ -1257,6 +1297,9 @@ export default function EmployeeHistory() {
                     : 'bg-card text-gray-700 border hover:bg-muted'
                 }`}
               >
+                <option value="ALL" className="bg-card text-foreground font-semibold">
+                  All Time (All Months)
+                </option>
                 <option value="THIS_MONTH" className="bg-card text-foreground font-semibold">
                   This Month ({thisMonthName})
                 </option>
@@ -1341,6 +1384,11 @@ export default function EmployeeHistory() {
                 <span>
                   Showing <strong className="text-gray-900">{filteredAdv.length}</strong> of {showDeletedAdv ? deletedAdv.length : activeAdv.length} {showDeletedAdv ? 'deleted' : 'active'} advance records
                   &bull; Filtered Total: <strong className="font-mono text-amber-700">{cur} {filteredAdvTotal.toLocaleString()}</strong>
+                  {!showDeletedAdv && hasActiveFilter && filteredAdv.length > 0 && filteredAdv.length < activeAdv.length && (
+                    <span className="ml-2 text-amber-700 font-semibold">
+                      ({activeAdv.length - filteredAdv.length} more in other periods)
+                    </span>
+                  )}
                 </span>
               )}
               {historyTab === 'salaries' && (
@@ -1414,18 +1462,29 @@ export default function EmployeeHistory() {
 
               {/* Deleted Advances Banner */}
               {showDeletedAdv && (
-                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between text-xs text-amber-900">
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-3 flex-wrap text-xs text-amber-900">
                   <div className="flex items-center gap-1.5">
                     <AlertCircle size={15} className="text-amber-600 shrink-0" />
-                    <span>Showing deleted advances. You can restore any record back to active records at any time.</span>
+                    <span>Showing deleted advances. You can restore any record or permanently delete it.</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowDeletedAdv(false)}
-                    className="text-amber-800 hover:underline font-semibold cursor-pointer shrink-0"
-                  >
-                    Back to Active
-                  </button>
+                  <div className="flex items-center gap-3 shrink-0">
+                    {isAdmin && deletedAdv.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleEmptyAdvanceTrash}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white rounded-lg text-[11px] font-bold transition cursor-pointer"
+                      >
+                        <Trash2 size={12} /> Empty Trash
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowDeletedAdv(false)}
+                      className="text-amber-800 hover:underline font-semibold cursor-pointer"
+                    >
+                      Back to Active
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1477,7 +1536,7 @@ export default function EmployeeHistory() {
                           <th className="py-2.5 px-3 w-32 text-right">Amount</th>
                           <th className="py-2.5 px-3">Reason / Notes</th>
                           <th className="py-2.5 px-3 w-32">Logged By</th>
-                          <th className="py-2.5 px-3 w-24 text-right">Actions</th>
+                          <th className="py-2.5 px-3 w-40 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100">
@@ -1509,14 +1568,24 @@ export default function EmployeeHistory() {
                               {isAdmin && (
                                 <div className="flex items-center justify-end gap-1.5">
                                   {rec.isDeleted ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRestoreAdvance(rec)}
-                                      className="inline-flex items-center gap-1 text-green-700 hover:text-green-800 bg-green-50 hover:bg-green-100 border border-green-200 px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer"
-                                      title="Restore advance"
-                                    >
-                                      <RotateCcw size={12} /> Restore
-                                    </button>
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRestoreAdvance(rec)}
+                                        className="inline-flex items-center gap-1 text-green-700 hover:text-green-800 bg-green-50 hover:bg-green-100 border border-green-200 px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer"
+                                        title="Restore advance"
+                                      >
+                                        <RotateCcw size={12} /> Restore
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePermanentDeleteAdvance(rec)}
+                                        className="inline-flex items-center gap-1 text-red-700 hover:text-red-800 bg-red-50 hover:bg-red-100 border border-red-200 px-2 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer"
+                                        title="Permanently delete advance"
+                                      >
+                                        <Trash2 size={12} /> Delete
+                                      </button>
+                                    </>
                                   ) : (
                                     <button
                                       type="button"
