@@ -10,6 +10,7 @@ import {
   ChevronRight,
   CreditCard,
   DollarSign,
+  Download,
   Edit3,
   Eye,
   Image as ImageIcon,
@@ -17,6 +18,7 @@ import {
   LifeBuoy,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Settings as SettingsIcon,
   Sparkles,
   Tag,
@@ -59,6 +61,7 @@ import { compressDataUrl } from '../../services/mediaService';
 interface OverviewResponse {
   kpis: {
     totalTenants: number;
+    deletedTenants?: number;
     trial: number;
     active: number;
     grace: number;
@@ -83,6 +86,25 @@ interface OverviewResponse {
     billingCycle: 'monthly' | 'annual';
     subscriptionStatus: SubscriptionStatus;
     suspensionReason?: string;
+    currentPeriodEnd: number;
+    userCount?: number;
+    productCount?: number;
+    createdAt: number;
+  }>;
+  deletedTenants?: Array<{
+    id: string;
+    businessName: string;
+    slug: string;
+    city: string;
+    phone: string;
+    ownerEmail: string;
+    packageId: PackageId;
+    billingCycle: 'monthly' | 'annual';
+    subscriptionStatus: SubscriptionStatus;
+    previousSubscriptionStatus?: SubscriptionStatus | null;
+    deletedAt?: number | null;
+    deletedBy?: string;
+    deleteReason?: string;
     currentPeriodEnd: number;
     userCount?: number;
     productCount?: number;
@@ -141,6 +163,16 @@ interface OverviewResponse {
     logoUrl: string;
     updatedAt: number;
   };
+  dailyBackupStatus?: {
+    backupDateCat: string;
+    lastSuccessAt: number;
+    lastAttemptAt: number;
+    tenantCount: number;
+    totalDocs: number;
+    status: string;
+    source: string;
+    error?: string;
+  } | null;
   adminProfile?: {
     uid: string;
     email: string;
@@ -285,6 +317,11 @@ export default function SuperAdminDashboard() {
   const [adminPicDraft, setAdminPicDraft] = useState(user?.profilePic || '');
   const [deleteTarget, setDeleteTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
+  const [tenantViewMode, setTenantViewMode] = useState<'active' | 'trash'>('active');
+  const [permanentDeleteTarget, setPermanentDeleteTarget] = useState<NonNullable<OverviewResponse['deletedTenants']>[number] | null>(null);
+  const [permanentDeleteConfirmText, setPermanentDeleteConfirmText] = useState('');
+  const [permanentDeleteAck, setPermanentDeleteAck] = useState(false);
   const [suspendTarget, setSuspendTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
   const [suspendReason, setSuspendReason] = useState('Your free trial or subscription period has ended. Please pay and upload payment proof to unlock your workspace.');
   const [lockConfirmed, setLockConfirmed] = useState(false);
@@ -501,8 +538,8 @@ export default function SuperAdminDashboard() {
 
   const confirmDeleteTenant = async () => {
     if (!auth.currentUser || !deleteTarget) return;
-    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
-      toast.error('Please type DELETE to confirm permanent tenant removal.');
+    if (deleteConfirmText.trim().toLowerCase() !== deleteTarget.businessName.trim().toLowerCase()) {
+      toast.error(`Please type "${deleteTarget.businessName}" to confirm moving this business to Trash.`);
       return;
     }
     setBusyKey(`del:${deleteTarget.id}`);
@@ -510,18 +547,120 @@ export default function SuperAdminDashboard() {
       const token = await auth.currentUser.getIdToken();
       const res = await fetch(`${SAAS_API_URL}/v1/admin/tenants/${encodeURIComponent(deleteTarget.id)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          permanent: false,
+          confirmBusinessName: deleteConfirmText.trim(),
+          reason: deleteReason.trim(),
+        }),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error || 'Failed to delete tenant.');
-      toast.success(`Deleted "${deleteTarget.businessName}" permanently.`, {
-        description: `${json.deletedDocs ?? 0} records and ${json.deletedAuthUsers ?? 0} account(s) removed.`,
+      if (!res.ok) throw new Error(json.error || 'Failed to move business to Trash.');
+      toast.success(`Moved "${deleteTarget.businessName}" to Trash (restorable).`, {
+        description: `${json.disabledAuthUsers ?? 0} login account(s) paused and all shop data preserved.`,
       });
       setDeleteTarget(null);
       setDeleteConfirmText('');
+      setDeleteReason('');
       await fetchOverview();
     } catch (err: any) {
-      toast.error(err?.message || 'Could not delete tenant.');
+      toast.error(err?.message || 'Could not move business to Trash.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const restoreTenant = async (tenantId: string, businessName: string) => {
+    if (!auth.currentUser) return;
+    setBusyKey(`restore:${tenantId}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/tenants/${encodeURIComponent(tenantId)}/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Failed to restore business.');
+      toast.success(`Restored "${businessName}" from Trash.`, {
+        description: `${json.restoredUsers ?? 0} login account(s) re-enabled and workspace reactivated.`,
+      });
+      await fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not restore business.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const exportTenantBackup = async (tenantId: string, slugOrName: string) => {
+    if (!auth.currentUser) return;
+    setBusyKey(`export:${tenantId}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/tenants/${encodeURIComponent(tenantId)}/export`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(json.error || 'Failed to export backup.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const safeName = slugOrName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || tenantId;
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `msikaflo-backup-${safeName}-${dateTag}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Downloaded JSON backup for "${slugOrName}".`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Backup export failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const confirmPermanentDeleteTenant = async () => {
+    if (!auth.currentUser || !permanentDeleteTarget) return;
+    if (!permanentDeleteAck) {
+      toast.error('Please check the acknowledgment box first.');
+      return;
+    }
+    if (permanentDeleteConfirmText.trim().toLowerCase() !== permanentDeleteTarget.businessName.trim().toLowerCase()) {
+      toast.error(`Please type "${permanentDeleteTarget.businessName}" to confirm permanent deletion.`);
+      return;
+    }
+    setBusyKey(`perm:${permanentDeleteTarget.id}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/tenants/${encodeURIComponent(permanentDeleteTarget.id)}?permanent=true`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          permanent: true,
+          confirmBusinessName: permanentDeleteConfirmText.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Failed to permanently delete business.');
+      toast.success(`Permanently deleted "${permanentDeleteTarget.businessName}".`, {
+        description: `${json.deletedDocs ?? 0} records and ${json.deletedAuthUsers ?? 0} account(s) removed.`,
+      });
+      setPermanentDeleteTarget(null);
+      setPermanentDeleteConfirmText('');
+      setPermanentDeleteAck(false);
+      await fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not permanently delete business.');
     } finally {
       setBusyKey(null);
     }
@@ -783,7 +922,18 @@ export default function SuperAdminDashboard() {
   };
 
   const TENANTS_PAGE_SIZE = 25;
+  const trashedTenantsList = data?.deletedTenants || [];
   const filteredTenants = (data?.tenants || []).filter((t) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      t.businessName.toLowerCase().includes(q) ||
+      t.slug.toLowerCase().includes(q) ||
+      t.ownerEmail.toLowerCase().includes(q) ||
+      t.city.toLowerCase().includes(q)
+    );
+  });
+  const filteredTrashedTenants = trashedTenantsList.filter((t) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -910,6 +1060,49 @@ export default function SuperAdminDashboard() {
           {/* Dashboard Tab (KPI Summary + Lock Alerts + Quick Links) */}
           {activeTab === 'dashboard' && (
             <div className="space-y-6">
+              {/* Pre-Midnight Automatic Cloud Backup Status */}
+              {(() => {
+                const b = data.dailyBackupStatus;
+                const isFresh = Boolean(b?.lastSuccessAt && Date.now() - b.lastSuccessAt < 26 * 60 * 60 * 1000);
+                const isFailed = b?.status === 'FAILED';
+                return (
+                  <div
+                    className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs ${
+                      isFailed || (b && !isFresh)
+                        ? 'bg-rose-50 border-rose-200 text-rose-900'
+                        : isFresh
+                          ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      {isFresh && !isFailed ? (
+                        <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertTriangle size={16} className={isFailed ? 'text-rose-600 shrink-0' : 'text-amber-600 shrink-0'} />
+                      )}
+                      <div>
+                        <span className="font-black">Nightly Pre-Midnight Auto-Backup (23:35 CAT): </span>
+                        {b?.lastSuccessAt ? (
+                          <span>
+                            Last snapshot <strong>{new Date(b.lastSuccessAt).toLocaleString()}</strong> ({b.tenantCount} shops, {b.totalDocs.toLocaleString()} records)
+                            {isFailed && b.error ? ` — Latest attempt failed: ${b.error}` : ''}
+                          </span>
+                        ) : (
+                          <span>Scheduled automatically via GitHub Actions at 23:35 CAT (with 23:52 CAT safety net).</span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSearchParams({ tab: 'tenants' })}
+                      className="px-3 py-1 rounded-lg bg-white/90 hover:bg-white border border-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
+                    >
+                      Manage Backups &amp; Trash
+                    </button>
+                  </div>
+                );
+              })()}
               {(data.notifications || []).some((n) => n.read !== true) && (
                 <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-2 shadow-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1153,8 +1346,35 @@ export default function SuperAdminDashboard() {
           {/* Tenants Tab */}
           {activeTab === 'tenants' && (
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-              <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <span className="font-black text-sm text-slate-800">Registered Customer Businesses</span>
+              <div className="p-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-black text-sm text-slate-800 mr-2">Registered Customer Businesses</span>
+                  <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setTenantViewMode('active')}
+                      className={`px-3 py-1 rounded-lg transition cursor-pointer ${
+                        tenantViewMode === 'active'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Active ({(data.tenants || []).length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTenantViewMode('trash')}
+                      className={`px-3 py-1 rounded-lg transition inline-flex items-center gap-1.5 cursor-pointer ${
+                        tenantViewMode === 'trash'
+                          ? 'bg-white text-rose-700 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Trash2 size={12} />
+                      <span>Trash ({trashedTenantsList.length})</span>
+                    </button>
+                  </div>
+                </div>
                 <input
                   type="text"
                   value={search}
@@ -1163,151 +1383,246 @@ export default function SuperAdminDashboard() {
                   className="px-3 py-1.5 border border-slate-200 rounded-xl text-xs w-full sm:w-72"
                 />
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
-                    <tr>
-                      <th className="p-3">Business</th>
-                      <th className="p-3">Owner / City</th>
-                      <th className="p-3">Plan</th>
-                      <th className="p-3">Status</th>
-                      <th className="p-3">Expiry</th>
-                      <th className="p-3">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {paginatedTenants.map((t) => {
-                      const tenantPayments = (data?.payments || []).filter((p) => p.tenantId === t.id);
-                      const pendingCountForTenant = tenantPayments.filter((p) => p.status === 'PENDING_MANUAL').length;
-                      return (
-                      <tr key={t.id} className="hover:bg-slate-50">
-                        <td className="p-3">
-                          <div className="font-bold text-slate-900">{t.businessName}</div>
-                          <div className="text-[11px] font-mono text-slate-400">/s/{t.slug}</div>
-                        </td>
-                        <td className="p-3">
-                          <div className="text-slate-800">{t.ownerEmail}</div>
-                          <div className="text-[11px] text-slate-500">{t.city} &bull; {t.phone}</div>
-                        </td>
-                        <td className="p-3 capitalize font-semibold">
-                          {t.packageId} ({t.billingCycle})
-                        </td>
-                        <td className="p-3">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                            t.subscriptionStatus === 'active'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : t.subscriptionStatus === 'trial'
-                                ? 'bg-blue-100 text-blue-800'
-                                : 'bg-amber-100 text-amber-800'
-                          }`}>
-                            {t.subscriptionStatus === 'suspended' ? 'locked' : t.subscriptionStatus}
-                          </span>
-                          {t.subscriptionStatus === 'suspended' && t.suspensionReason && (
-                            <div className="text-[10px] text-slate-600 mt-1 max-w-[180px] line-clamp-2" title={t.suspensionReason}>
-                              {t.suspensionReason}
-                            </div>
-                          )}
-                        </td>
-                        <td className="p-3 text-slate-600">
-                          {new Date(t.currentPeriodEnd).toLocaleDateString()}
-                        </td>
-                        <td className="p-3">
-                          <div className="flex flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openBusinessProofs(t.id, t.businessName)}
-                              className={`px-2.5 py-1 rounded-lg font-bold inline-flex items-center gap-1 cursor-pointer ${
-                                pendingCountForTenant > 0
-                                  ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
-                                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700'
-                              }`}
-                            >
-                              <Eye size={12} />
-                              <span>View Payment Proof</span>
-                              {pendingCountForTenant > 0 && (
-                                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-600 text-white text-[9px]">
-                                  {pendingCountForTenant}
-                                </span>
+
+              {tenantViewMode === 'active' ? (
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
+                        <tr>
+                          <th className="p-3">Business</th>
+                          <th className="p-3">Owner / City</th>
+                          <th className="p-3">Plan</th>
+                          <th className="p-3">Status</th>
+                          <th className="p-3">Expiry</th>
+                          <th className="p-3">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {paginatedTenants.map((t) => {
+                          const tenantPayments = (data?.payments || []).filter((p) => p.tenantId === t.id);
+                          const pendingCountForTenant = tenantPayments.filter((p) => p.status === 'PENDING_MANUAL').length;
+                          return (
+                          <tr key={t.id} className="hover:bg-slate-50">
+                            <td className="p-3">
+                              <div className="font-bold text-slate-900">{t.businessName}</div>
+                              <div className="text-[11px] font-mono text-slate-400">/s/{t.slug}</div>
+                            </td>
+                            <td className="p-3">
+                              <div className="text-slate-800">{t.ownerEmail}</div>
+                              <div className="text-[11px] text-slate-500">{t.city} &bull; {t.phone}</div>
+                            </td>
+                            <td className="p-3 capitalize font-semibold">
+                              {t.packageId} ({t.billingCycle})
+                            </td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                                t.subscriptionStatus === 'active'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : t.subscriptionStatus === 'trial'
+                                    ? 'bg-blue-100 text-blue-800'
+                                    : 'bg-amber-100 text-amber-800'
+                              }`}>
+                                {t.subscriptionStatus === 'suspended' ? 'locked' : t.subscriptionStatus}
+                              </span>
+                              {t.subscriptionStatus === 'suspended' && t.suspensionReason && (
+                                <div className="text-[10px] text-slate-600 mt-1 max-w-[180px] line-clamp-2" title={t.suspensionReason}>
+                                  {t.suspensionReason}
+                                </div>
                               )}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyKey === t.id}
-                              onClick={() => mutateTenant(t.id, { subscriptionStatus: 'active', extendDays: 30 })}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold cursor-pointer"
-                            >
-                              +30d Active
-                            </button>
-                            {t.subscriptionStatus !== 'suspended' ? (
-                              <button
-                                type="button"
-                                disabled={busyKey === t.id}
-                                onClick={() => {
-                                  setSuspendTarget(t);
-                                  setLockConfirmed(false);
-                                  setSuspendReason('Your free trial or subscription period has ended. Please pay and upload payment proof to unlock your workspace.');
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold cursor-pointer"
-                              >
-                                Lock
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={busyKey === t.id}
-                                onClick={() => mutateTenant(t.id, { subscriptionStatus: 'active' })}
-                                className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold cursor-pointer"
-                              >
-                                Unlock
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={busyKey === t.id || busyKey === `del:${t.id}`}
-                              onClick={() => {
-                                setDeleteTarget(t);
-                                setDeleteConfirmText('');
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700 font-bold inline-flex items-center gap-1 cursor-pointer transition"
-                              title="Permanently delete tenant workspace and user accounts"
-                            >
-                              <Trash2 size={12} />
-                              <span>Delete</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              {filteredTenants.length > TENANTS_PAGE_SIZE && (
-                <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200 bg-slate-50 text-xs">
-                  <span className="text-slate-600">
-                    Showing {(safeTenantPage - 1) * TENANTS_PAGE_SIZE + 1}–{Math.min(safeTenantPage * TENANTS_PAGE_SIZE, filteredTenants.length)} of {filteredTenants.length} businesses
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={safeTenantPage <= 1}
-                      onClick={() => setTenantPage((p) => Math.max(1, p - 1))}
-                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                    >
-                      <ChevronLeft size={14} />
-                    </button>
-                    <span className="px-2 font-bold text-slate-700">
-                      Page {safeTenantPage} / {totalTenantPages}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={safeTenantPage >= totalTenantPages}
-                      onClick={() => setTenantPage((p) => Math.min(totalTenantPages, p + 1))}
-                      className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                    >
-                      <ChevronRight size={14} />
-                    </button>
+                            </td>
+                            <td className="p-3 text-slate-600">
+                              {new Date(t.currentPeriodEnd).toLocaleDateString()}
+                            </td>
+                            <td className="p-3">
+                              <div className="flex flex-wrap gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openBusinessProofs(t.id, t.businessName)}
+                                  className={`px-2.5 py-1 rounded-lg font-bold inline-flex items-center gap-1 cursor-pointer ${
+                                    pendingCountForTenant > 0
+                                      ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                      : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700'
+                                  }`}
+                                >
+                                  <Eye size={12} />
+                                  <span>View Payment Proof</span>
+                                  {pendingCountForTenant > 0 && (
+                                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-600 text-white text-[9px]">
+                                      {pendingCountForTenant}
+                                    </span>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyKey === t.id}
+                                  onClick={() => mutateTenant(t.id, { subscriptionStatus: 'active', extendDays: 30 })}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold cursor-pointer"
+                                >
+                                  +30d Active
+                                </button>
+                                {t.subscriptionStatus !== 'suspended' ? (
+                                  <button
+                                    type="button"
+                                    disabled={busyKey === t.id}
+                                    onClick={() => {
+                                      setSuspendTarget(t);
+                                      setLockConfirmed(false);
+                                      setSuspendReason('Your free trial or subscription period has ended. Please pay and upload payment proof to unlock your workspace.');
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold cursor-pointer"
+                                  >
+                                    Lock
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busyKey === t.id}
+                                    onClick={() => mutateTenant(t.id, { subscriptionStatus: 'active' })}
+                                    className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold cursor-pointer"
+                                  >
+                                    Unlock
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `export:${t.id}`}
+                                  onClick={() => void exportTenantBackup(t.id, t.slug || t.businessName)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold inline-flex items-center gap-1 cursor-pointer transition disabled:opacity-50"
+                                  title="Download full JSON backup of this business"
+                                >
+                                  {busyKey === `export:${t.id}` ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                                  <span>Backup</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyKey === t.id || busyKey === `del:${t.id}`}
+                                  onClick={() => {
+                                    setDeleteTarget(t);
+                                    setDeleteConfirmText('');
+                                    setDeleteReason('');
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700 font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                                  title="Move business to Trash (restorable)"
+                                >
+                                  <Trash2 size={12} />
+                                  <span>Delete</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
+                  {filteredTenants.length > TENANTS_PAGE_SIZE && (
+                    <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200 bg-slate-50 text-xs">
+                      <span className="text-slate-600">
+                        Showing {(safeTenantPage - 1) * TENANTS_PAGE_SIZE + 1}–{Math.min(safeTenantPage * TENANTS_PAGE_SIZE, filteredTenants.length)} of {filteredTenants.length} businesses
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeTenantPage <= 1}
+                          onClick={() => setTenantPage((p) => Math.max(1, p - 1))}
+                          className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronLeft size={14} />
+                        </button>
+                        <span className="px-2 font-bold text-slate-700">
+                          Page {safeTenantPage} / {totalTenantPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeTenantPage >= totalTenantPages}
+                          onClick={() => setTenantPage((p) => Math.min(totalTenantPages, p + 1))}
+                          className="p-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronRight size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="overflow-x-auto">
+                  {filteredTrashedTenants.length === 0 ? (
+                    <div className="p-10 text-center text-xs text-slate-500 space-y-1">
+                      <Trash2 size={24} className="mx-auto text-slate-300 mb-2" />
+                      <div className="font-bold text-slate-700">Trash is empty</div>
+                      <p>Businesses moved to Trash stay restorable here with all records and login credentials intact until permanently purged.</p>
+                    </div>
+                  ) : (
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-rose-50/70 text-rose-800 uppercase text-[10px]">
+                        <tr>
+                          <th className="p-3">Business</th>
+                          <th className="p-3">Owner</th>
+                          <th className="p-3">Deleted Details</th>
+                          <th className="p-3">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredTrashedTenants.map((t) => (
+                          <tr key={t.id} className="hover:bg-slate-50">
+                            <td className="p-3">
+                              <div className="font-bold text-slate-900">{t.businessName}</div>
+                              <div className="text-[11px] font-mono text-slate-400">
+                                ID: {t.id} &bull; /s/{t.slug}
+                              </div>
+                            </td>
+                            <td className="p-3">
+                              <div className="text-slate-800">{t.ownerEmail}</div>
+                              <div className="text-[11px] text-slate-500">{t.city} &bull; {t.phone}</div>
+                            </td>
+                            <td className="p-3 text-slate-600">
+                              <div className="font-semibold text-rose-700">
+                                Deleted {t.deletedAt ? new Date(t.deletedAt).toLocaleString() : ''}
+                              </div>
+                              {t.deletedBy && <div className="text-[11px] text-slate-500">By: {t.deletedBy}</div>}
+                              {t.deleteReason && <div className="text-[11px] text-slate-600 mt-0.5">{t.deleteReason}</div>}
+                            </td>
+                            <td className="p-3">
+                              <div className="flex flex-wrap gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `restore:${t.id}`}
+                                  onClick={() => void restoreTenant(t.id, t.businessName)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  {busyKey === `restore:${t.id}` ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
+                                  <span>Restore</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `export:${t.id}`}
+                                  onClick={() => void exportTenantBackup(t.id, t.slug || t.businessName)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  {busyKey === `export:${t.id}` ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                                  <span>Backup (.json)</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `perm:${t.id}`}
+                                  onClick={() => {
+                                    setPermanentDeleteTarget(t);
+                                    setPermanentDeleteConfirmText('');
+                                    setPermanentDeleteAck(false);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 size={12} />
+                                  <span>Delete Forever</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
                 </div>
               )}
             </div>
@@ -2440,7 +2755,7 @@ export default function SuperAdminDashboard() {
         </div>
       )}
 
-      {/* Permanent Tenant Deletion Confirmation Modal */}
+      {/* Stage 1: Move Business to Trash (Soft Delete - Restorable) */}
       {deleteTarget && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
@@ -2449,19 +2764,19 @@ export default function SuperAdminDashboard() {
           }}
         >
           <div
-            className="bg-white rounded-2xl shadow-2xl border border-rose-200 w-full max-w-md overflow-hidden"
+            className="bg-white rounded-2xl shadow-2xl border border-amber-200 w-full max-w-md overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="p-4 border-b border-rose-100 bg-rose-50 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-rose-800">
+            <div className="p-4 border-b border-amber-100 bg-amber-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-amber-900">
                 <AlertTriangle size={18} className="shrink-0" />
-                <h3 className="font-black text-sm">Delete Business Permanently</h3>
+                <h3 className="font-black text-sm">Move Business to Trash (Restorable)</h3>
               </div>
               <button
                 type="button"
                 disabled={!!busyKey}
                 onClick={() => setDeleteTarget(null)}
-                className="p-1 rounded-lg text-rose-500 hover:bg-rose-100 cursor-pointer"
+                className="p-1 rounded-lg text-amber-700 hover:bg-amber-100 cursor-pointer"
               >
                 <X size={16} />
               </button>
@@ -2474,20 +2789,30 @@ export default function SuperAdminDashboard() {
                   ID: {deleteTarget.id} &bull; /s/{deleteTarget.slug} &bull; {deleteTarget.subscriptionStatus.toUpperCase()}
                 </div>
               </div>
-              <p className="text-rose-800 leading-relaxed font-medium">
-                This will permanently remove this tenant&apos;s Firestore workspace (products, sales, expenses, staff, settings, storefront slug) and delete their shop user login accounts. This cannot be undone.
+              <p className="text-slate-700 leading-relaxed font-medium">
+                This will suspend the shop, pause its storefront, and disable shop logins while keeping <strong>all Firestore data and login accounts preserved in Trash</strong> so you can restore it anytime.
               </p>
               <div>
+                <label className="block font-bold text-slate-700 mb-1.5">Reason (optional):</label>
+                <input
+                  type="text"
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  placeholder="e.g. Shop closed or inactive account"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 outline-none"
+                />
+              </div>
+              <div>
                 <label className="block font-bold text-slate-700 mb-1.5">
-                  Type <span className="font-mono text-rose-700">DELETE</span> to confirm:
+                  Type exact business name <span className="font-mono text-amber-800">{deleteTarget.businessName}</span> to confirm:
                 </label>
                 <input
                   type="text"
                   value={deleteConfirmText}
                   onChange={(e) => setDeleteConfirmText(e.target.value)}
-                  placeholder="DELETE"
+                  placeholder={deleteTarget.businessName}
                   autoFocus
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono text-xs focus:ring-2 focus:ring-rose-500 outline-none"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 outline-none"
                 />
               </div>
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -2501,19 +2826,129 @@ export default function SuperAdminDashboard() {
                 </button>
                 <button
                   type="button"
-                  disabled={!!busyKey || deleteConfirmText.trim().toUpperCase() !== 'DELETE'}
+                  disabled={
+                    !!busyKey ||
+                    deleteConfirmText.trim().toLowerCase() !== deleteTarget.businessName.trim().toLowerCase()
+                  }
                   onClick={confirmDeleteTenant}
-                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   {busyKey === `del:${deleteTarget.id}` ? (
                     <>
                       <Loader2 size={14} className="animate-spin" />
-                      <span>Deleting...</span>
+                      <span>Moving to Trash...</span>
                     </>
                   ) : (
                     <>
                       <Trash2 size={14} />
-                      <span>Delete Tenant</span>
+                      <span>Move to Trash</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stage 2: Permanent Deletion Confirmation Modal (Trash Only) */}
+      {permanentDeleteTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!busyKey) setPermanentDeleteTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-rose-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-rose-100 bg-rose-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-rose-800">
+                <AlertTriangle size={18} className="shrink-0" />
+                <h3 className="font-black text-sm">Permanently Purge Business</h3>
+              </div>
+              <button
+                type="button"
+                disabled={!!busyKey}
+                onClick={() => setPermanentDeleteTarget(null)}
+                className="p-1 rounded-lg text-rose-500 hover:bg-rose-100 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <div className="font-black text-slate-900 text-sm">{permanentDeleteTarget.businessName}</div>
+                <div className="text-slate-600">{permanentDeleteTarget.ownerEmail}</div>
+                <div className="font-mono text-[11px] text-slate-400">
+                  ID: {permanentDeleteTarget.id} &bull; /s/{permanentDeleteTarget.slug}
+                </div>
+              </div>
+              <p className="text-rose-800 leading-relaxed font-medium">
+                This will <strong>irreversibly erase</strong> all Firestore records (products, sales, expenses, staff, settings, storefront slug) and permanently delete all shop login accounts.
+              </p>
+              <button
+                type="button"
+                disabled={busyKey === `export:${permanentDeleteTarget.id}`}
+                onClick={() => void exportTenantBackup(permanentDeleteTarget.id, permanentDeleteTarget.slug || permanentDeleteTarget.businessName)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {busyKey === `export:${permanentDeleteTarget.id}` ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                <span>Download JSON Backup Before Deleting</span>
+              </button>
+              <label className="flex items-start gap-2 p-2.5 rounded-xl border border-rose-200 bg-rose-50/50 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={permanentDeleteAck}
+                  onChange={(e) => setPermanentDeleteAck(e.target.checked)}
+                  className="mt-0.5 rounded border-rose-300"
+                />
+                <span className="text-rose-900 font-semibold">
+                  I confirm I want to permanently purge this shop and cannot restore it from Trash afterward.
+                </span>
+              </label>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1.5">
+                  Type exact business name <span className="font-mono text-rose-700">{permanentDeleteTarget.businessName}</span> to purge:
+                </label>
+                <input
+                  type="text"
+                  value={permanentDeleteConfirmText}
+                  onChange={(e) => setPermanentDeleteConfirmText(e.target.value)}
+                  placeholder={permanentDeleteTarget.businessName}
+                  autoFocus
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-rose-500 outline-none"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={!!busyKey}
+                  onClick={() => setPermanentDeleteTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    !!busyKey ||
+                    !permanentDeleteAck ||
+                    permanentDeleteConfirmText.trim().toLowerCase() !== permanentDeleteTarget.businessName.trim().toLowerCase()
+                  }
+                  onClick={confirmPermanentDeleteTenant}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {busyKey === `perm:${permanentDeleteTarget.id}` ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      <span>Purging...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 size={14} />
+                      <span>Delete Forever</span>
                     </>
                   )}
                 </button>

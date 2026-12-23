@@ -344,7 +344,15 @@ export default function Settings() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Data Reset State
+  const todayIso = new Date().toISOString().slice(0, 10);
   const [showResetModal, setShowResetModal] = useState(false);
+  const [resetScope, setResetScope] = useState<'range' | 'all'>('range');
+  const [resetStartDate, setResetStartDate] = useState(todayIso);
+  const [resetStartTime, setResetStartTime] = useState('00:00');
+  const [resetEndDate, setResetEndDate] = useState(todayIso);
+  const [resetEndTime, setResetEndTime] = useState('23:59');
+  const [autoBackupBeforeReset, setAutoBackupBeforeReset] = useState(true);
+  const [resetConfirmText, setResetConfirmText] = useState('');
   const [resetOptions, setResetOptions] = useState({ sales: true, expenses: true, inventory: false, auditLogs: false });
   const [isResetting, setIsResetting] = useState(false);
 
@@ -653,46 +661,107 @@ export default function Settings() {
   };
 
   const handleFactoryReset = () => {
+    setResetConfirmText('');
     setShowResetModal(true);
   };
 
   const executeReset = async () => {
+    if (resetConfirmText.trim().toUpperCase() !== 'DELETE') {
+      toast.error('Type DELETE to confirm permanent deletion.');
+      return;
+    }
+
+    let startMs = 0;
+    let endMs = Number.MAX_SAFE_INTEGER;
+    if (resetScope === 'range') {
+      if (!resetStartDate || !resetEndDate) {
+        toast.error('Please select both From and To dates.');
+        return;
+      }
+      startMs = new Date(`${resetStartDate}T${resetStartTime || '00:00'}:00`).getTime();
+      endMs = new Date(`${resetEndDate}T${resetEndTime || '23:59'}:59.999`).getTime();
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) {
+        toast.error('Start date/time must be before end date/time.');
+        return;
+      }
+    }
+
     setIsResetting(true);
     try {
-      const batchDelete = async (colName: string) => {
-        const snap = await getDocs(tenantCollection(colName));
-        const chunks = [];
-        let i = 0;
-        while (i < snap.docs.length) {
-          chunks.push(snap.docs.slice(i, i + 500));
-          i += 500;
+      if (autoBackupBeforeReset) {
+        await handleExportData();
+      }
+
+      const resolveRecordTs = (data: Record<string, any>): number => {
+        if (typeof data.createdAt === 'number' && data.createdAt > 0) return data.createdAt;
+        if (typeof data.timestamp === 'number' && data.timestamp > 0) return data.timestamp;
+        if (typeof data.date === 'string' && data.date) {
+          const parsed = new Date(`${data.date}T${data.time || '12:00'}:00`).getTime();
+          if (Number.isFinite(parsed)) return parsed;
         }
-        for (const chunk of chunks) {
-          const b = writeBatch(db);
-          chunk.forEach(doc => b.delete(doc.ref));
-          await b.commit();
-        }
+        return 0;
       };
 
+      const batchDeleteDocs = async (colName: string, filterByRange: boolean): Promise<number> => {
+        const snap = await getDocs(tenantCollection(colName));
+        const targetDocs = filterByRange
+          ? snap.docs.filter((d) => {
+              const ts = resolveRecordTs(d.data() as Record<string, any>);
+              return ts >= startMs && ts <= endMs;
+            })
+          : snap.docs;
+
+        for (let i = 0; i < targetDocs.length; i += 500) {
+          const b = writeBatch(db);
+          targetDocs.slice(i, i + 500).forEach((d) => b.delete(d.ref));
+          await b.commit();
+        }
+        return targetDocs.length;
+      };
+
+      const isRange = resetScope === 'range';
+      let totalDeleted = 0;
+      const purgedTargets: string[] = [];
+
       if (resetOptions.sales) {
-        await batchDelete('sales');
-        localStorage.removeItem(tenantStorageKey('msikaflo-cached-sales'));
-        localStorage.removeItem(tenantStorageKey('msikaflo_offline_sales_backup'));
-        localStorage.removeItem(tenantStorageKey('msikaflo_offline_ops_queue'));
-        localStorage.removeItem(tenantStorageKey('msikaflo_offline_stock_conflicts'));
+        const count = await batchDeleteDocs('sales', isRange);
+        totalDeleted += count;
+        purgedTargets.push(`sales (${count})`);
+        if (!isRange) {
+          localStorage.removeItem(tenantStorageKey('msikaflo-cached-sales'));
+          localStorage.removeItem(tenantStorageKey('msikaflo_offline_sales_backup'));
+          localStorage.removeItem(tenantStorageKey('msikaflo_offline_ops_queue'));
+          localStorage.removeItem(tenantStorageKey('msikaflo_offline_stock_conflicts'));
+        }
       }
-      if (resetOptions.expenses) await batchDelete('expenses');
-      if (resetOptions.inventory) {
-        await batchDelete('products');
+      if (resetOptions.expenses) {
+        const count = await batchDeleteDocs('expenses', isRange);
+        totalDeleted += count;
+        purgedTargets.push(`expenses (${count})`);
+      }
+      if (resetOptions.inventory && !isRange) {
+        const count = await batchDeleteDocs('products', false);
+        totalDeleted += count;
+        purgedTargets.push(`products (${count})`);
         localStorage.removeItem(tenantStorageKey('msikaflo-products-cache'));
       }
-      if (resetOptions.auditLogs) await batchDelete('auditLogs');
+      if (resetOptions.auditLogs) {
+        const count = await batchDeleteDocs('auditLogs', isRange);
+        totalDeleted += count;
+        purgedTargets.push(`auditLogs (${count})`);
+      }
 
-      toast.success('Selected data has been reset successfully. Reloading...');
+      await updateSettings({ lastDataClearDate: Date.now() }).catch(() => {});
+      await addLog(
+        'DATA_PURGED',
+        `Permanently deleted [${purgedTargets.join(', ')}] (${isRange ? `${resetStartDate} ${resetStartTime} to ${resetEndDate} ${resetEndTime}` : 'ALL TIME'})`,
+      );
+
+      toast.success(`Deleted ${totalDeleted} record(s) successfully. Reloading...`);
       setTimeout(() => window.location.reload(), 1500);
     } catch (err) {
       console.error(err);
-      toast.error('Failed to reset data');
+      toast.error('Failed to delete selected data');
       setIsResetting(false);
     }
   };
@@ -2570,17 +2639,61 @@ export default function Settings() {
         </div>
       )}
 
-      {/* Data Reset Modal */}
+      {/* Data Reset / Time-Range Purge Modal */}
       {showResetModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={() => !isResetting && setShowResetModal(false)}>
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm p-6" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center gap-3 mb-5">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-3 mb-4">
               <div className="bg-red-100 p-2 rounded-full"><AlertTriangle size={20} className="text-red-600" /></div>
-              <h2 className="font-bold text-gray-800 text-lg">Reset Data</h2>
+              <div>
+                <h2 className="font-bold text-gray-800 text-lg">Delete Business Data</h2>
+                <p className="text-xs text-gray-500">Choose a specific time range or full reset</p>
+              </div>
             </div>
-            <p className="text-sm text-gray-600 mb-4">Select the data you want to permanently delete from the system:</p>
-            
-            <div className="space-y-3 mb-6">
+
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-gray-100 mb-4 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => {
+                  setResetScope('range');
+                  setResetOptions((o) => ({ ...o, inventory: false }));
+                }}
+                className={`py-2 rounded-lg transition cursor-pointer ${resetScope === 'range' ? 'bg-white text-gray-900 shadow-2xs' : 'text-gray-600'}`}
+              >
+                Specific Time Range
+              </button>
+              <button
+                type="button"
+                onClick={() => setResetScope('all')}
+                className={`py-2 rounded-lg transition cursor-pointer ${resetScope === 'all' ? 'bg-white text-red-700 shadow-2xs' : 'text-gray-600'}`}
+              >
+                All Time (Full Reset)
+              </button>
+            </div>
+
+            {resetScope === 'range' && (
+              <div className="grid grid-cols-2 gap-3 mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">From Date</label>
+                  <input type="date" value={resetStartDate} onChange={(e) => setResetStartDate(e.target.value)} className="w-full p-2 border rounded-lg bg-white" />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">From Time</label>
+                  <input type="time" value={resetStartTime} onChange={(e) => setResetStartTime(e.target.value)} className="w-full p-2 border rounded-lg bg-white" />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">To Date</label>
+                  <input type="date" value={resetEndDate} onChange={(e) => setResetEndDate(e.target.value)} className="w-full p-2 border rounded-lg bg-white" />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">To Time</label>
+                  <input type="time" value={resetEndTime} onChange={(e) => setResetEndTime(e.target.value)} className="w-full p-2 border rounded-lg bg-white" />
+                </div>
+              </div>
+            )}
+
+            <p className="text-xs font-semibold text-gray-600 mb-2">Select collections to permanently delete:</p>
+            <div className="space-y-2 mb-4">
               <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-gray-50 border">
                 <input type="checkbox" checked={resetOptions.sales} onChange={e => setResetOptions(o => ({...o, sales: e.target.checked}))} className="w-4 h-4 text-primary" />
                 <span className="font-medium text-sm text-gray-700">Sales Records</span>
@@ -2593,17 +2706,51 @@ export default function Settings() {
                 <input type="checkbox" checked={resetOptions.auditLogs} onChange={e => setResetOptions(o => ({...o, auditLogs: e.target.checked}))} className="w-4 h-4 text-primary" />
                 <span className="font-medium text-sm text-gray-700">Audit Logs</span>
               </label>
-              <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-red-50 border border-red-100 bg-red-50/30">
-                <input type="checkbox" checked={resetOptions.inventory} onChange={e => setResetOptions(o => ({...o, inventory: e.target.checked}))} className="w-4 h-4 text-red-600" />
-                <span className="font-medium text-sm text-red-700">Inventory & Products</span>
+              {resetScope === 'all' && (
+                <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-red-50 border border-red-100 bg-red-50/30">
+                  <input type="checkbox" checked={resetOptions.inventory} onChange={e => setResetOptions(o => ({...o, inventory: e.target.checked}))} className="w-4 h-4 text-red-600" />
+                  <span className="font-medium text-sm text-red-700">Inventory &amp; Products (Full Catalog)</span>
+                </label>
+              )}
+            </div>
+
+            <label className="flex items-center gap-2.5 p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900 font-semibold mb-4 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoBackupBeforeReset}
+                onChange={(e) => setAutoBackupBeforeReset(e.target.checked)}
+                className="w-4 h-4 text-blue-600"
+              />
+              <span>Auto-download JSON backup before deleting (Recommended)</span>
+            </label>
+
+            <div className="mb-4">
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Type <span className="font-mono text-red-600">DELETE</span> to permanently erase selected records:
               </label>
+              <input
+                type="text"
+                value={resetConfirmText}
+                onChange={(e) => setResetConfirmText(e.target.value)}
+                placeholder="DELETE"
+                className="w-full p-2.5 border rounded-lg font-mono text-xs focus:ring-2 focus:ring-red-500 outline-none"
+              />
             </div>
 
             <div className="flex gap-3">
               <button type="button" disabled={isResetting} onClick={() => setShowResetModal(false)} className="flex-1 border py-2.5 rounded-lg text-gray-700 hover:bg-gray-50 font-medium disabled:opacity-50">Cancel</button>
-              <button type="button" disabled={isResetting || !Object.values(resetOptions).some(Boolean)} onClick={executeReset} className="flex-1 bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-lg font-bold transition flex items-center justify-center gap-2 disabled:opacity-50 active:scale-95">
+              <button
+                type="button"
+                disabled={
+                  isResetting ||
+                  resetConfirmText.trim().toUpperCase() !== 'DELETE' ||
+                  !Object.entries(resetOptions).some(([k, v]) => v && (resetScope === 'all' || k !== 'inventory'))
+                }
+                onClick={executeReset}
+                className="flex-1 bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-lg font-bold transition flex items-center justify-center gap-2 disabled:opacity-50 active:scale-95"
+              >
                 {isResetting ? <Loader2 size={18} className="animate-spin" /> : <Trash2 size={18} />}
-                Reset Selected
+                <span>{resetScope === 'range' ? 'Delete Range' : 'Reset Selected'}</span>
               </button>
             </div>
           </div>

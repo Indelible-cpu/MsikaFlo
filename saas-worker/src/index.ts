@@ -42,6 +42,24 @@ import type {
 
 type Json = Record<string, unknown>;
 
+const TENANT_SUBCOLLECTIONS = [
+  'settings',
+  'users',
+  'products',
+  'media',
+  'sales',
+  'expenses',
+  'stationeryServices',
+  'employees',
+  'branches',
+  'auditLogs',
+  'passwordRequests',
+  'onlineOrders',
+  'storefrontAnalytics',
+  'mraPayments',
+  'inventoryMovements',
+] as const;
+
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(key: string, maxRequests: number, windowSec = 60): boolean {
@@ -458,7 +476,7 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
   let remindersSent = 0;
 
   for (const tenant of tenants) {
-    if (tenant.subscriptionStatus === 'suspended') continue;
+    if (tenant.subscriptionStatus === 'suspended' || tenant.deletedAt) continue;
 
     // 14-day free trial: auto-lock / auto-suspend immediately on Day 14 (nowMs >= trialEndsAt)
     if (tenant.subscriptionStatus === 'trial') {
@@ -549,6 +567,49 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
     }
   }
 
+  // Monitor nightly pre-midnight backup heartbeat (alert Super Admin if overdue > 26 hours)
+  try {
+    const lastBackup = await fsGetDoc<{
+      lastSuccessAt?: number;
+      lastMissedAlertAt?: number;
+      backupDateCat?: string;
+      status?: string;
+    }>(env, 'platformConfig/lastDailyBackup').catch(() => null);
+    const activeCount = tenants.filter((t) => !t.deletedAt).length;
+    if (
+      activeCount > 0 &&
+      lastBackup?.lastSuccessAt &&
+      nowMs - Number(lastBackup.lastSuccessAt) > 26 * 60 * 60 * 1000 &&
+      (!lastBackup.lastMissedAlertAt || nowMs - Number(lastBackup.lastMissedAlertAt) > 12 * 60 * 60 * 1000)
+    ) {
+      const notifId = crypto.randomUUID();
+      const reason = `Automatic pre-midnight backup has not completed since ${new Date(lastBackup.lastSuccessAt).toLocaleString()}.`;
+      await fsSetDoc(env, `platformNotifications/${notifId}`, {
+        id: notifId,
+        type: 'BACKUP_MISSED',
+        tenantId: 'platform',
+        businessName: 'MsikaFlo Daily Backup',
+        ownerEmail: 'indelibletechnologiesmw@gmail.com',
+        triggerSource: 'BACKUP_HEARTBEAT_CHECK',
+        reason,
+        read: false,
+        createdAt: nowMs,
+      }, false).catch(() => {});
+      await fsSetDoc(env, 'platformConfig/lastDailyBackup', { lastMissedAlertAt: nowMs }, true).catch(() => {});
+      const adminEmails = String(env.SUPER_ADMIN_EMAILS || '').split(',').map((e) => e.trim()).filter(Boolean);
+      for (const adminEmail of adminEmails) {
+        await sendEmailIfConfigured(
+          env,
+          adminEmail,
+          '[MsikaFlo Urgent] Nightly Pre-Midnight Backup Overdue',
+          `<p>Hello Super Admin,</p><p>${reason}</p><p>Please check GitHub Actions (Daily Pre-Midnight Tenant Backup).</p>`,
+        );
+      }
+    }
+  } catch {
+    // Non-blocking heartbeat monitor
+  }
+
   return { checked: tenants.length, movedToGrace, suspended, remindersSent };
 }
 
@@ -612,7 +673,7 @@ export default {
         const slugDoc = await fsGetDoc<{ tenantId: string }>(env, `storeSlugs/${slug}`);
         if (!slugDoc?.tenantId) return new Response('Not found', { status: 404 });
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${slugDoc.tenantId}`);
-        if (!tenant || tenant.subscriptionStatus === 'suspended' || !tenant.entitlements?.storefrontEnabled) {
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended' || !tenant.entitlements?.storefrontEnabled) {
           return new Response('Unavailable', { status: 403 });
         }
 
@@ -664,7 +725,7 @@ export default {
         if (!slugDoc?.tenantId) return jsonResponse(request, env, { error: 'Storefront not found.' }, 404);
 
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${slugDoc.tenantId}`);
-        if (!tenant || tenant.subscriptionStatus === 'suspended' || !tenant.entitlements?.storefrontEnabled) {
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended' || !tenant.entitlements?.storefrontEnabled) {
           return jsonResponse(request, env, { error: 'This storefront is currently unavailable.' }, 403);
         }
 
@@ -742,7 +803,7 @@ export default {
         const slugDoc = await fsGetDoc<{ tenantId: string }>(env, `storeSlugs/${slug}`);
         if (!slugDoc?.tenantId) return jsonResponse(request, env, { error: 'Storefront not found.' }, 404);
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${slugDoc.tenantId}`);
-        if (!tenant || tenant.subscriptionStatus === 'suspended') {
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
           return jsonResponse(request, env, { error: 'Storefront unavailable.' }, 403);
         }
 
@@ -1117,6 +1178,9 @@ export default {
         if (!user.tenantId) return jsonResponse(request, env, { error: 'No tenant associated with account.' }, 403);
         let tenant = await fsGetDoc<TenantRecord>(env, `tenants/${user.tenantId}`);
         if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
+        if (tenant.deletedAt) {
+          return jsonResponse(request, env, { error: 'This business workspace is currently in Trash. Contact Indelible Support to restore it.' }, 403);
+        }
 
         const nowMs = Date.now();
         if (tenant.subscriptionStatus === 'trial' && tenant.trialEndsAt > 0 && nowMs >= tenant.trialEndsAt) {
@@ -1824,7 +1888,7 @@ export default {
         }
 
         if (url.pathname === '/v1/admin/overview' && request.method === 'GET') {
-          const [tenants, payments, provLogs, tickets, packages, accountsDoc, brandingDoc, profileDoc, rawNotifications] = await Promise.all([
+          const [allTenants, payments, provLogs, tickets, packages, accountsDoc, brandingDoc, profileDoc, rawNotifications, dailyBackupDoc] = await Promise.all([
             fsListAllDocs<TenantRecord>(env, 'tenants'),
             fsListAllDocs<any>(env, 'payments'),
             fsListAllDocs<any>(env, 'provisioningLogs', 500),
@@ -1834,7 +1898,11 @@ export default {
             fsGetDoc<{ logoUrl?: string; updatedAt?: number }>(env, 'platformConfig/branding').catch(() => null),
             fsGetDoc<{ name?: string; profilePic?: string; updatedAt?: number }>(env, `platformConfig/adminProfile_${caller.uid}`).catch(() => null),
             fsListAllDocs<any>(env, 'platformNotifications', 200).catch(() => []),
+            fsGetDoc<Record<string, any>>(env, 'platformConfig/lastDailyBackup').catch(() => null),
           ]);
+
+          const tenants = allTenants.filter((t) => !t.deletedAt);
+          const deletedTenants = allTenants.filter((t) => Boolean(t.deletedAt));
 
           const pkgMap = new Map(packages.map((p) => [p.id, p]));
           let mrrMwk = 0;
@@ -1861,6 +1929,7 @@ export default {
           return jsonResponse(request, env, {
             kpis: {
               totalTenants: tenants.length,
+              deletedTenants: deletedTenants.length,
               ...statusCounts,
               mrrMwk,
               arrMwk: mrrMwk * 12,
@@ -1872,6 +1941,7 @@ export default {
             },
             notifications: sortedNotifications,
             tenants: tenants.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)),
+            deletedTenants: deletedTenants.sort((a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0)),
             payments: payments
               .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
               .slice(0, 100)
@@ -1887,6 +1957,18 @@ export default {
               logoUrl: String(brandingDoc?.logoUrl || ''),
               updatedAt: Number(brandingDoc?.updatedAt || 0),
             },
+            dailyBackupStatus: dailyBackupDoc
+              ? {
+                  backupDateCat: String(dailyBackupDoc.backupDateCat || ''),
+                  lastSuccessAt: Number(dailyBackupDoc.lastSuccessAt || 0),
+                  lastAttemptAt: Number(dailyBackupDoc.lastAttemptAt || 0),
+                  tenantCount: Number(dailyBackupDoc.tenantCount || 0),
+                  totalDocs: Number(dailyBackupDoc.totalDocs || 0),
+                  status: String(dailyBackupDoc.status || ''),
+                  source: String(dailyBackupDoc.source || ''),
+                  error: String(dailyBackupDoc.error || ''),
+                }
+              : null,
             adminProfile: {
               uid: caller.uid,
               email: caller.email,
@@ -1908,11 +1990,12 @@ export default {
 
         if (url.pathname === '/v1/admin/analytics' && request.method === 'GET') {
           const nowMs = Date.now();
-          const [tenants, payments, provLogs] = await Promise.all([
+          const [allTenants, payments, provLogs] = await Promise.all([
             fsListAllDocs<TenantRecord>(env, 'tenants'),
             fsListAllDocs<any>(env, 'payments'),
             fsListAllDocs<any>(env, 'provisioningLogs', 500),
           ]);
+          const tenants = allTenants.filter((t) => !t.deletedAt);
 
           const dailyMap = new Map<string, { date: string; label: string; signups: number; verifiedPaymentsMwk: number }>();
           for (let i = 6; i >= 0; i--) {
@@ -1971,6 +2054,9 @@ export default {
           const tenantId = decodeURIComponent(url.pathname.split('/')[4] || '');
           const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${tenantId}`);
           if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
+          if (tenant.deletedAt) {
+            return jsonResponse(request, env, { error: 'Restore this business from Trash before editing it.' }, 400);
+          }
 
           const input = await readJsonBody<any>(request);
           const updates: Record<string, unknown> = { updatedAt: Date.now() };
@@ -2027,6 +2113,146 @@ export default {
           return jsonResponse(request, env, { ok: true });
         }
 
+        if (url.pathname.match(/^\/v1\/admin\/tenants\/[^/]+\/export$/) && request.method === 'GET') {
+          const tenantId = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+          if (!tenantId) return jsonResponse(request, env, { error: 'Tenant ID is required.' }, 400);
+
+          const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${tenantId}`);
+          if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
+
+          const storeSlug = tenant.slug
+            ? await fsGetDoc<Record<string, unknown>>(env, `storeSlugs/${tenant.slug}`).catch(() => null)
+            : null;
+
+          const collections: Record<string, Array<Record<string, any>>> = {};
+          await Promise.all(
+            TENANT_SUBCOLLECTIONS.map(async (col) => {
+              collections[col] = await fsListAllDocs(env, `tenants/${tenantId}/${col}`, 5000);
+            }),
+          );
+
+          const subcollections: {
+            heldCarts: Record<string, Array<Record<string, any>>>;
+            advanceHistory: Record<string, Array<Record<string, any>>>;
+            salaryHistory: Record<string, Array<Record<string, any>>>;
+          } = {
+            heldCarts: {},
+            advanceHistory: {},
+            salaryHistory: {},
+          };
+
+          for (const u of collections.users || []) {
+            const held = await fsListAllDocs(env, `tenants/${tenantId}/users/${u.id}/heldCarts`, 500);
+            if (held.length > 0) subcollections.heldCarts[u.id] = held;
+          }
+          for (const emp of collections.employees || []) {
+            const [adv, sal] = await Promise.all([
+              fsListAllDocs(env, `tenants/${tenantId}/employees/${emp.id}/advanceHistory`, 1000),
+              fsListAllDocs(env, `tenants/${tenantId}/employees/${emp.id}/salaryHistory`, 1000),
+            ]);
+            if (adv.length > 0) subcollections.advanceHistory[emp.id] = adv;
+            if (sal.length > 0) subcollections.salaryHistory[emp.id] = sal;
+          }
+
+          const exportedAt = Date.now();
+          await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: 'ADMIN_TENANT_EXPORTED',
+            tenantId,
+            businessName: tenant.businessName,
+            timestamp: exportedAt,
+          }, false).catch(() => {});
+
+          const backupPayload = {
+            version: 1,
+            exportedAt,
+            exportedBy: caller.email,
+            projectId: env.FIREBASE_PROJECT_ID,
+            tenantId,
+            tenant,
+            storeSlug,
+            collections,
+            subcollections,
+          };
+
+          const headers = corsHeaders(request, env);
+          headers.set('content-type', 'application/json; charset=utf-8');
+          headers.set('cache-control', 'no-store');
+          const dateTag = new Date(exportedAt).toISOString().slice(0, 10);
+          const safeSlug = slugify(tenant.slug || tenant.businessName || tenantId);
+          headers.set('content-disposition', `attachment; filename="msikaflo-backup-${safeSlug}-${dateTag}.json"`);
+          return new Response(JSON.stringify(backupPayload, null, 2), { status: 200, headers });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/tenants\/[^/]+\/restore$/) && request.method === 'POST') {
+          const tenantId = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+          if (!tenantId) return jsonResponse(request, env, { error: 'Tenant ID is required.' }, 400);
+
+          const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${tenantId}`);
+          if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
+          if (!tenant.deletedAt) {
+            return jsonResponse(request, env, { error: 'This business is not in Trash.' }, 400);
+          }
+
+          const nowMs = Date.now();
+          const prevStatus = tenant.previousSubscriptionStatus;
+          const restoredStatus: SubscriptionStatus =
+            prevStatus && ['trial', 'active', 'grace'].includes(prevStatus) ? prevStatus : 'active';
+
+          const tenantUsers = await fsListCollection<{ email?: string; role?: UserRole }>(env, `tenants/${tenantId}/users`, 300);
+          const superEmails = new Set(
+            String(env.SUPER_ADMIN_EMAILS || '')
+              .split(',')
+              .map((s) => s.trim().toLowerCase())
+              .filter(Boolean),
+          );
+
+          let restoredUsers = 0;
+          for (const u of tenantUsers) {
+            const emailLower = String(u.email || '').trim().toLowerCase();
+            if (!u.id || u.id === caller.uid || (emailLower && superEmails.has(emailLower))) continue;
+            await adminUpdateUserPasswordAndState(env, u.id, { disableUser: false }).catch(() => {});
+            await adminSetCustomClaims(env, u.id, {
+              tenantId,
+              role: u.role || 'CASHIER',
+              isSuperAdmin: false,
+            }).catch(() => {});
+            restoredUsers += 1;
+          }
+
+          if (tenant.slug) {
+            await fsSetDoc(env, `storeSlugs/${tenant.slug}`, {
+              tenantId,
+              businessName: tenant.businessName,
+              createdAt: tenant.createdAt || nowMs,
+            }, false).catch(() => {});
+          }
+
+          await fsSetDoc(env, `tenants/${tenantId}`, {
+            subscriptionStatus: restoredStatus,
+            deletedAt: null,
+            deletedBy: '',
+            deleteReason: '',
+            previousSubscriptionStatus: null,
+            suspensionReason: '',
+            suspendedAt: null,
+            updatedAt: nowMs,
+          });
+
+          await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: 'ADMIN_TENANT_RESTORED',
+            tenantId,
+            businessName: tenant.businessName,
+            ownerEmail: tenant.ownerEmail,
+            restoredStatus,
+            restoredUsers,
+            timestamp: nowMs,
+          }, false);
+
+          return jsonResponse(request, env, { ok: true, restoredStatus, restoredUsers });
+        }
+
         if (url.pathname.match(/^\/v1\/admin\/tenants\/[^/]+$/) && request.method === 'DELETE') {
           const tenantId = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
           if (!tenantId) return jsonResponse(request, env, { error: 'Tenant ID is required.' }, 400);
@@ -2034,7 +2260,77 @@ export default {
           const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${tenantId}`);
           if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
 
+          const input = await readJsonBody<{ permanent?: boolean; confirmBusinessName?: string; reason?: string }>(request)
+            .catch(() => ({} as { permanent?: boolean; confirmBusinessName?: string; reason?: string }));
+          const isPermanent = Boolean(input.permanent) || url.searchParams.get('permanent') === 'true';
+
+          const expectedName = String(tenant.businessName || '').trim().toLowerCase();
+          const providedName = String(input.confirmBusinessName || '').trim().toLowerCase();
+          if (!providedName || providedName !== expectedName) {
+            return jsonResponse(
+              request,
+              env,
+              { error: `Confirmation failed: type the exact business name "${tenant.businessName}" to confirm.` },
+              400,
+            );
+          }
+
           const tenantUsers = await fsListCollection<{ email?: string }>(env, `tenants/${tenantId}/users`, 300);
+          const superEmails = new Set(
+            String(env.SUPER_ADMIN_EMAILS || '')
+              .split(',')
+              .map((s) => s.trim().toLowerCase())
+              .filter(Boolean),
+          );
+
+          if (!isPermanent) {
+            if (tenant.deletedAt) {
+              return jsonResponse(request, env, { error: 'This business is already in Trash.' }, 400);
+            }
+            const nowMs = Date.now();
+            const deleteReason = String(input.reason || '').trim().slice(0, 300) || 'Moved to Trash by Super Admin';
+            let disabledAuthUsers = 0;
+            for (const u of tenantUsers) {
+              const emailLower = String(u.email || '').trim().toLowerCase();
+              if (!u.id || u.id === caller.uid || (emailLower && superEmails.has(emailLower))) continue;
+              await adminUpdateUserPasswordAndState(env, u.id, { disableUser: true, revokeTokens: true }).catch(() => {});
+              disabledAuthUsers += 1;
+            }
+
+            await fsSetDoc(env, `tenants/${tenantId}`, {
+              deletedAt: nowMs,
+              deletedBy: caller.email,
+              deleteReason,
+              previousSubscriptionStatus: tenant.subscriptionStatus,
+              subscriptionStatus: 'suspended',
+              suspensionReason: deleteReason,
+              suspendedAt: nowMs,
+              updatedAt: nowMs,
+            });
+
+            await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+              actor: caller.email,
+              action: 'ADMIN_TENANT_TRASHED',
+              tenantId,
+              businessName: tenant.businessName,
+              ownerEmail: tenant.ownerEmail,
+              reason: deleteReason,
+              disabledAuthUsers,
+              timestamp: nowMs,
+            }, false);
+
+            return jsonResponse(request, env, { ok: true, mode: 'trashed', disabledAuthUsers });
+          }
+
+          if (!tenant.deletedAt) {
+            return jsonResponse(
+              request,
+              env,
+              { error: 'Move this business to Trash first before permanently deleting it.' },
+              400,
+            );
+          }
+
           const tenantEmployees = await fsListCollection(env, `tenants/${tenantId}/employees`, 300);
 
           const subcollectionPaths: string[] = [];
@@ -2050,26 +2346,8 @@ export default {
             subcollectionPaths.push(...adv, ...sal);
           }
 
-          const collectionsToDelete = [
-            'settings',
-            'users',
-            'products',
-            'media',
-            'sales',
-            'expenses',
-            'stationeryServices',
-            'employees',
-            'branches',
-            'auditLogs',
-            'passwordRequests',
-            'onlineOrders',
-            'storefrontAnalytics',
-            'mraPayments',
-            'inventoryMovements',
-          ];
-
           const tenantDocPaths: string[] = [...subcollectionPaths];
-          for (const col of collectionsToDelete) {
+          for (const col of TENANT_SUBCOLLECTIONS) {
             const paths = await fsListAllDocPaths(env, `tenants/${tenantId}/${col}`);
             tenantDocPaths.push(...paths);
           }
@@ -2077,12 +2355,6 @@ export default {
           const deletedDocs = await fsBatchDelete(env, tenantDocPaths);
 
           // Delete Firebase Auth users belonging strictly to this tenant (never Super Admins)
-          const superEmails = new Set(
-            String(env.SUPER_ADMIN_EMAILS || '')
-              .split(',')
-              .map((s) => s.trim().toLowerCase())
-              .filter(Boolean),
-          );
           let deletedAuthUsers = 0;
           for (const u of tenantUsers) {
             const emailLower = String(u.email || '').trim().toLowerCase();
@@ -2129,7 +2401,7 @@ export default {
             timestamp: Date.now(),
           }, false);
 
-          return jsonResponse(request, env, { ok: true, deletedDocs, deletedAuthUsers });
+          return jsonResponse(request, env, { ok: true, mode: 'permanent', deletedDocs, deletedAuthUsers });
         }
 
         if (url.pathname.match(/^\/v1\/admin\/payments\/[^/]+\/review$/) && request.method === 'POST') {

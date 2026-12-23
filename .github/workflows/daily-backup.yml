@@ -1,0 +1,64 @@
+name: Daily Pre-Midnight Tenant Backup (23:35 CAT)
+
+on:
+  schedule:
+    # Primary run: 21:35 UTC = 23:35 Africa/Blantyre (25 minutes before 00:00 rollover)
+    - cron: '35 21 * * *'
+    # Safety-net catch-up: 21:52 UTC = 23:52 Africa/Blantyre (runs only if primary missed/failed)
+    - cron: '52 21 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: msikaflo-daily-backup
+  cancel-in-progress: false
+
+jobs:
+  daily_backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install SaaS Worker Dependencies
+        working-directory: saas-worker
+        run: npm ci --no-audit --no-fund
+
+      - name: Run Priority Pre-Midnight Firestore Backup
+        working-directory: saas-worker
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JEFINVESTMENT }}
+          BACKUP_OUT_DIR: ./daily-backup-out
+          BACKUP_SOURCE: github-actions-2340-cat
+        run: |
+          if [ "${{ github.event.schedule }}" = "52 21 * * *" ]; then
+            npm run backup-tenants -- --if-needed-today
+          else
+            npm run backup-tenants
+          fi
+
+      - name: Compress & Upload 90-Day Backup Artifact
+        if: success()
+        run: |
+          if [ -d "saas-worker/daily-backup-out" ]; then
+            DATE_CAT=$(TZ="Africa/Blantyre" date +"%Y-%m-%d")
+            tar -czf "msikaflo-backup-${DATE_CAT}-${{ github.run_id }}.tar.gz" -C saas-worker/daily-backup-out .
+            echo "HAS_BACKUP=true" >> $GITHUB_ENV
+          else
+            echo "HAS_BACKUP=false" >> $GITHUB_ENV
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: success() && env.HAS_BACKUP == 'true'
+        with:
+          name: msikaflo-daily-backup-${{ github.run_number }}
+          path: msikaflo-backup-*.tar.gz
+          retention-days: 90
+
+      - name: Cleanup Backup Workspace
+        if: always()
+        run: rm -rf saas-worker/daily-backup-out msikaflo-backup-*.tar.gz

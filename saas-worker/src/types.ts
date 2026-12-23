@@ -75,6 +75,10 @@ export interface TenantRecord {
   createdAt: number;
   updatedAt: number;
   lastReminderDays?: number | null;
+  deletedAt?: number | null;
+  deletedBy?: string;
+  deleteReason?: string;
+  previousSubscriptionStatus?: SubscriptionStatus | null;
 }
 
 export interface Env {

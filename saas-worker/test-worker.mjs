@@ -342,6 +342,7 @@ async function runTests() {
     if (urlStr === `${docPrefix}:commit`) {
       const reqBody = JSON.parse(String(init.body || '{}'));
       for (const w of reqBody.writes || []) {
+        if (!w.update) continue;
         const path = w.update.name.split('/documents/')[1];
         const existing = fsDocs.get(path);
         if (w.currentDocument?.exists === false && existing) {
@@ -352,6 +353,10 @@ async function runTests() {
         }
       }
       for (const w of reqBody.writes || []) {
+        if (w.delete) {
+          fsDocs.delete(w.delete.split('/documents/')[1]);
+          continue;
+        }
         const path = w.update.name.split('/documents/')[1];
         const decoded = decodeFsDoc(w.update.fields || {});
         const existing = fsDocs.get(path);
@@ -392,7 +397,14 @@ async function runTests() {
       }
       if (method === 'PATCH') {
         const reqBody = JSON.parse(String(init.body || '{}'));
-        setMockDoc(pathPart, decodeFsDoc(reqBody.fields || {}));
+        const decoded = decodeFsDoc(reqBody.fields || {});
+        const parsedUrl = new URL(urlStr);
+        const maskPaths = parsedUrl.searchParams.getAll('updateMask.fieldPaths');
+        const existing = fsDocs.get(pathPart);
+        const nextData = maskPaths.length > 0 && existing
+          ? { ...existing.data, ...Object.fromEntries(maskPaths.map((k) => [k, decoded[k]])) }
+          : decoded;
+        setMockDoc(pathPart, nextData);
         return new Response('{}', { status: 200 });
       }
       if (method === 'DELETE') {
@@ -624,11 +636,103 @@ async function runTests() {
       assert.equal(airtelAcc.accountNumber, '0993732694');
       console.log('✓ Test 16 Passed: Super Admin billing accounts persist and propagate to overview & tenant billing');
     }
+
+    // 17. Two-stage tenant Trash, Export, Restore, and Permanent Purge safeguards
+    {
+      const superToken = await mintFirebaseIdToken({ uid: 'super_1', email: 'indelibletechnologiesmw@gmail.com', isSuperAdmin: true });
+
+      // Wrong confirmation name rejected
+      const badConfirm = await worker.fetch(new Request('http://worker.internal/v1/admin/tenants/t_A', {
+        method: 'DELETE',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permanent: false, confirmBusinessName: 'Wrong Name' }),
+      }), realEnv);
+      assert.equal(badConfirm.status, 400);
+
+      // Permanent delete rejected before moving to Trash
+      const permBeforeTrash = await worker.fetch(new Request('http://worker.internal/v1/admin/tenants/t_A?permanent=true', {
+        method: 'DELETE',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permanent: true, confirmBusinessName: 'Tenant A Shop' }),
+      }), realEnv);
+      assert.equal(permBeforeTrash.status, 400);
+
+      // Soft delete -> Trash
+      const trashRes = await worker.fetch(new Request('http://worker.internal/v1/admin/tenants/t_A', {
+        method: 'DELETE',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permanent: false, confirmBusinessName: 'Tenant A Shop', reason: 'Closing branch' }),
+      }), realEnv);
+      assert.equal(trashRes.status, 200);
+      const trashJson = await trashRes.json();
+      assert.equal(trashJson.mode, 'trashed');
+
+      // Overview lists it under deletedTenants, not tenants
+      const ovTrashRes = await worker.fetch(new Request('http://worker.internal/v1/admin/overview', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}` },
+      }), realEnv);
+      const ovTrash = await ovTrashRes.json();
+      assert.equal(ovTrash.tenants.some((t) => t.id === 't_A'), false);
+      assert.equal(ovTrash.deletedTenants.some((t) => t.id === 't_A'), true);
+
+      // Trashed tenant lease blocked
+      const leaseBlocked = await worker.fetch(new Request('http://worker.internal/v1/tenant/lease', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}` },
+      }), realEnv);
+      assert.equal(leaseBlocked.status, 403);
+
+      // Export JSON backup works while in Trash
+      const exportRes = await worker.fetch(new Request('http://worker.internal/v1/admin/tenants/t_A/export', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}` },
+      }), realEnv);
+      assert.equal(exportRes.status, 200);
+      const exportJson = await exportRes.json();
+      assert.equal(exportJson.version, 1);
+      assert.equal(exportJson.tenantId, 't_A');
+      assert.ok(exportJson.collections.products.length >= 2);
+
+      // Restore brings tenant back to active list
+      const restoreRes = await worker.fetch(new Request('http://worker.internal/v1/admin/tenants/t_A/restore', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}` },
+      }), realEnv);
+      assert.equal(restoreRes.status, 200);
+      const restoreJson = await restoreRes.json();
+      assert.equal(restoreJson.restoredStatus, 'active');
+
+      const ovRestoredRes = await worker.fetch(new Request('http://worker.internal/v1/admin/overview', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}` },
+      }), realEnv);
+      const ovRestored = await ovRestoredRes.json();
+      assert.equal(ovRestored.tenants.some((t) => t.id === 't_A'), true);
+      assert.equal(ovRestored.deletedTenants.some((t) => t.id === 't_A'), false);
+
+      // Move to Trash again, then permanently purge
+      await worker.fetch(new Request('http://worker.internal/v1/admin/tenants/t_A', {
+        method: 'DELETE',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permanent: false, confirmBusinessName: 'Tenant A Shop' }),
+      }), realEnv);
+      const permRes = await worker.fetch(new Request('http://worker.internal/v1/admin/tenants/t_A?permanent=true', {
+        method: 'DELETE',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permanent: true, confirmBusinessName: 'Tenant A Shop' }),
+      }), realEnv);
+      assert.equal(permRes.status, 200);
+      const permJson = await permRes.json();
+      assert.equal(permJson.mode, 'permanent');
+      assert.equal(fsDocs.has('tenants/t_A'), false);
+      console.log('✓ Test 17 Passed: Two-stage Trash, Export, Restore, and Permanent Purge safeguards verified');
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (16/16) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (17/17) ---');
 }
 
 runTests().catch((err) => {
