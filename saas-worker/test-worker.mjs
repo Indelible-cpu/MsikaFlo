@@ -329,6 +329,9 @@ async function runTests() {
     }
     if (urlStr.includes('identitytoolkit.googleapis.com')) {
       identityCalls.push({ url: urlStr, body: init.body });
+      if (urlStr.endsWith('/accounts')) {
+        return new Response(JSON.stringify({ localId: `restored_uid_${identityCalls.length}` }), { status: 200 });
+      }
       return new Response(JSON.stringify({ kind: 'ok' }), { status: 200 });
     }
 
@@ -727,12 +730,61 @@ async function runTests() {
       assert.equal(permJson.mode, 'permanent');
       assert.equal(fsDocs.has('tenants/t_A'), false);
       console.log('✓ Test 17 Passed: Two-stage Trash, Export, Restore, and Permanent Purge safeguards verified');
+
+      // 18. Super Admin & Tenant Admin UI JSON Backup Upload & Restore (no CLI needed)
+      const adminRestoreRes = await worker.fetch(new Request('http://worker.internal/v1/admin/tenants/restore-backup', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backup: exportJson }),
+      }), realEnv);
+      assert.equal(adminRestoreRes.status, 200);
+      const adminRestoreJson = await adminRestoreRes.json();
+      assert.equal(adminRestoreJson.ok, true);
+      assert.equal(adminRestoreJson.tenantId, 't_A');
+      assert.equal(fsDocs.has('tenants/t_A'), true);
+      assert.equal(fsDocs.has('tenants/t_A/products/prod_5'), true);
+
+      // Tenant Admin export + restore own backup (and cross-tenant / cashier rejection)
+      const cashierExport = await worker.fetch(new Request('http://worker.internal/v1/tenant/export', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}` },
+      }), realEnv);
+      assert.equal(cashierExport.status, 403);
+
+      const tenantExportRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/export', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}` },
+      }), realEnv);
+      assert.equal(tenantExportRes.status, 200);
+      const tenantBackup = await tenantExportRes.json();
+      assert.equal(tenantBackup.tenantId, 't_A');
+
+      // Cross-tenant backup rejected with 403
+      const wrongTenantRestore = await worker.fetch(new Request('http://worker.internal/v1/tenant/restore-backup', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backup: { ...tenantBackup, tenantId: 't_B' } }),
+      }), realEnv);
+      assert.equal(wrongTenantRestore.status, 403);
+
+      // Same-tenant restore succeeds and restores deleted product
+      fsDocs.delete('tenants/t_A/products/prod_5');
+      const tenantRestoreRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/restore-backup', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backup: tenantBackup }),
+      }), realEnv);
+      assert.equal(tenantRestoreRes.status, 200);
+      const tenantRestoreJson = await tenantRestoreRes.json();
+      assert.equal(tenantRestoreJson.ok, true);
+      assert.equal(fsDocs.has('tenants/t_A/products/prod_5'), true);
+      console.log('✓ Test 18 Passed: Super Admin & Tenant Admin JSON upload restore verified (with cross-tenant & role guards)');
     }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (17/17) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (18/18) ---');
 }
 
 runTests().catch((err) => {

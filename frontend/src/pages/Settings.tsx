@@ -5,9 +5,9 @@ import { useSettingsStore } from '../store/settingsStore';
 import { useBranchStore } from '../store/branchStore';
 import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, Sun, Moon, Laptop, Palette, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer, CreditCard, Landmark } from 'lucide-react';
 import { toast } from 'sonner';
-import { db, tenantCollection } from '../lib/firebase';
+import { db, tenantCollection, auth } from '../lib/firebase';
 import { getDocs, writeBatch } from 'firebase/firestore';
-import { IS_SAAS_ENABLED, getTenantContext, tenantStorageKey } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, tenantStorageKey } from '../lib/tenantContext';
 import { getSubscriptionBannerState, hasFeature } from '../lib/entitlements';
 import { uploadTenantMedia } from '../services/mediaService';
 import MediaImage from '../components/MediaImage';
@@ -356,6 +356,18 @@ export default function Settings() {
   const [resetOptions, setResetOptions] = useState({ sales: true, expenses: true, inventory: false, auditLogs: false });
   const [isResetting, setIsResetting] = useState(false);
 
+  // Backup Export / Import State
+  const [isExportingBackup, setIsExportingBackup] = useState(false);
+  const [isImportingBackup, setIsImportingBackup] = useState(false);
+  const [backupRestorePreview, setBackupRestorePreview] = useState<{
+    fileName: string;
+    parsed: Record<string, any>;
+    businessName: string;
+    exportedAt: string;
+    counts: { products: number; sales: number; expenses: number; employees: number; branches: number };
+    hasCaches: boolean;
+  } | null>(null);
+
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -578,7 +590,33 @@ export default function Settings() {
   };
 
   const handleExportData = async () => {
+    setIsExportingBackup(true);
     try {
+      if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser && typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          const idToken = await auth.currentUser.getIdToken();
+          const res = await fetch(`${SAAS_API_URL}/v1/tenant/export`, {
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+          if (res.ok) {
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            const slugPart = tenantCtx?.slug || 'shop';
+            a.download = `MsikaFlo_Backup_${slugPart}_${new Date().toISOString().split('T')[0]}.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showSuccess('Full cloud backup exported successfully!');
+            return;
+          }
+        } catch {
+          // Fall back to local snapshot if API unreachable
+        }
+      }
+
       const [{ useProductStore }, { useSaleStore, useExpenseStore, useEmployeeStore }] = await Promise.all([
         import('../store/cartStore'),
         import('../store/dataStore'),
@@ -624,40 +662,115 @@ export default function Settings() {
     } catch (e) {
       console.error('Export failed:', e);
       toast.error('Failed to export data');
+    } finally {
+      setIsExportingBackup(false);
     }
   };
 
   const handleImportData = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
 
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
         const parsed = JSON.parse(event.target?.result as string);
+        const cols = parsed?.collections || {};
+        const recs = parsed?.records || {};
+        const counts = {
+          products: Array.isArray(cols.products) ? cols.products.length : Array.isArray(recs.products) ? recs.products.length : 0,
+          sales: Array.isArray(cols.sales) ? cols.sales.length : Array.isArray(recs.sales) ? recs.sales.length : 0,
+          expenses: Array.isArray(cols.expenses) ? cols.expenses.length : Array.isArray(recs.expenses) ? recs.expenses.length : 0,
+          employees: Array.isArray(cols.employees) ? cols.employees.length : Array.isArray(recs.employees) ? recs.employees.length : 0,
+          branches: Array.isArray(cols.branches) ? cols.branches.length : Array.isArray(recs.branches) ? recs.branches.length : 0,
+        };
+        const hasCaches = Boolean(parsed?.caches || parsed?.['jef-data-storage']);
+        const hasCloudRecords = counts.products + counts.sales + counts.expenses + counts.employees + counts.branches > 0 || Boolean(cols.settings || recs.settings);
+        if (!hasCaches && !hasCloudRecords) {
+          toast.error('No valid backup records found in this JSON file.');
+          return;
+        }
+        const businessName = String(
+          parsed?.tenant?.businessName ||
+          parsed?.businessName ||
+          cols.settings?.[0]?.companyName ||
+          recs.settings?.companyName ||
+          settings.companyName ||
+          'Business Backup',
+        );
+        const exportedAt = parsed?.exportedAt ? new Date(parsed.exportedAt).toLocaleString() : 'Unknown';
+        setBackupRestorePreview({
+          fileName: file.name,
+          parsed,
+          businessName,
+          exportedAt,
+          counts,
+          hasCaches,
+        });
+      } catch {
+        toast.error('Invalid backup JSON file.');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const confirmRestoreUploadedBackup = async () => {
+    if (!backupRestorePreview) return;
+    setIsImportingBackup(true);
+    try {
+      const { parsed } = backupRestorePreview;
+
+      if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken();
+        const res = await fetch(`${SAAS_API_URL}/v1/tenant/restore-backup`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ backup: parsed }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json.error || 'Failed to restore backup to cloud.');
+        }
+
         if (parsed?.caches && typeof parsed.caches === 'object') {
           for (const [baseKey, rawVal] of Object.entries(parsed.caches)) {
             if (typeof rawVal === 'string') {
               localStorage.setItem(tenantStorageKey(baseKey), rawVal);
             }
           }
-        } else {
-          // Legacy v1 backup format compatibility
-          const legacyKeys = ['jef-auth-storage', 'jef-data-storage', 'jef-settings-storage'];
-          for (const k of legacyKeys) {
-            if (typeof parsed?.[k] === 'string') {
-              localStorage.setItem(tenantStorageKey(k), parsed[k]);
-            }
+        }
+        toast.success(`Restored ${json.restoredDocs ?? 0} record(s) to cloud! Reloading...`);
+        setBackupRestorePreview(null);
+        setTimeout(() => window.location.reload(), 1200);
+        return;
+      }
+
+      if (parsed?.caches && typeof parsed.caches === 'object') {
+        for (const [baseKey, rawVal] of Object.entries(parsed.caches)) {
+          if (typeof rawVal === 'string') {
+            localStorage.setItem(tenantStorageKey(baseKey), rawVal);
           }
         }
-
-        toast.success('Backup restored locally! Reloading...');
-        setTimeout(() => window.location.reload(), 1200);
-      } catch (err) {
-        toast.error('Invalid backup file');
+      } else {
+        const legacyKeys = ['jef-auth-storage', 'jef-data-storage', 'jef-settings-storage'];
+        for (const k of legacyKeys) {
+          if (typeof parsed?.[k] === 'string') {
+            localStorage.setItem(tenantStorageKey(k), parsed[k]);
+          }
+        }
       }
-    };
-    reader.readAsText(file);
+
+      toast.success('Backup restored locally! Reloading...');
+      setBackupRestorePreview(null);
+      setTimeout(() => window.location.reload(), 1200);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to restore backup.');
+      setIsImportingBackup(false);
+    }
   };
 
   const handleFactoryReset = () => {
@@ -2225,7 +2338,14 @@ export default function Settings() {
                   </div>
                   <h4 className="font-bold text-gray-700 mb-1">Export Backup</h4>
                   <p className="text-xs text-gray-500 mb-4">Download a full JSON backup of all sales, inventory, and settings.</p>
-                  <button onClick={handleExportData} className="w-full py-2 bg-blue-600 text-white rounded-lg text-sm font-bold hover:bg-blue-700 transition mt-auto active:scale-95">Download JSON</button>
+                  <button
+                    onClick={handleExportData}
+                    disabled={isExportingBackup}
+                    className="w-full py-2 bg-blue-600 text-white rounded-lg text-sm font-bold hover:bg-blue-700 transition mt-auto active:scale-95 disabled:opacity-60 flex items-center justify-center gap-1.5"
+                  >
+                    {isExportingBackup ? <Loader2 size={15} className="animate-spin" /> : null}
+                    <span>{isExportingBackup ? 'Exporting...' : 'Download JSON'}</span>
+                  </button>
                 </div>
 
                 <div className="border rounded-xl p-4 flex flex-col items-center justify-center text-center">
@@ -2233,10 +2353,10 @@ export default function Settings() {
                     <Upload className="text-green-600" size={24} />
                   </div>
                   <h4 className="font-bold text-gray-700 mb-1">Import Backup</h4>
-                  <p className="text-xs text-gray-500 mb-4">Restore a previously downloaded JSON backup file.</p>
+                  <p className="text-xs text-gray-500 mb-4">Upload a previously saved JSON backup to restore your data.</p>
                   <label className="w-full py-2 bg-green-600 text-white rounded-lg text-sm font-bold hover:bg-green-700 transition cursor-pointer text-center mt-auto block">
-                    Select File
-                    <input type="file" accept=".json" className="hidden" onChange={handleImportData} />
+                    Upload Backup (.json)
+                    <input type="file" accept=".json,application/json" className="hidden" onChange={handleImportData} />
                   </label>
                 </div>
 
@@ -2751,6 +2871,57 @@ export default function Settings() {
               >
                 {isResetting ? <Loader2 size={18} className="animate-spin" /> : <Trash2 size={18} />}
                 <span>{resetScope === 'range' ? 'Delete Range' : 'Reset Selected'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Restore Uploaded JSON Backup Confirmation Modal */}
+      {backupRestorePreview && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={() => !isImportingBackup && setBackupRestorePreview(null)}>
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-3 mb-4">
+              <div className="bg-green-100 p-2 rounded-full"><Upload size={20} className="text-green-700" /></div>
+              <div>
+                <h2 className="font-bold text-gray-800 text-lg">Restore From Backup</h2>
+                <p className="text-xs text-gray-500">{backupRestorePreview.fileName}</p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1.5 mb-4">
+              <div className="font-bold text-gray-900 text-sm">{backupRestorePreview.businessName}</div>
+              <div className="text-gray-500">Exported: {backupRestorePreview.exportedAt}</div>
+              <div className="grid grid-cols-2 gap-1.5 pt-1 text-gray-700 font-medium">
+                <span>Products: <strong>{backupRestorePreview.counts.products}</strong></span>
+                <span>Sales: <strong>{backupRestorePreview.counts.sales}</strong></span>
+                <span>Expenses: <strong>{backupRestorePreview.counts.expenses}</strong></span>
+                <span>Employees: <strong>{backupRestorePreview.counts.employees}</strong></span>
+                <span>Branches: <strong>{backupRestorePreview.counts.branches}</strong></span>
+              </div>
+            </div>
+
+            <p className="text-xs text-gray-600 mb-5 leading-relaxed">
+              This will restore and merge all records from the uploaded JSON backup directly into your cloud shop database so every terminal stays in sync.
+            </p>
+
+            <div className="flex gap-3">
+              <button
+                type="button"
+                disabled={isImportingBackup}
+                onClick={() => setBackupRestorePreview(null)}
+                className="flex-1 border py-2.5 rounded-lg text-gray-700 hover:bg-gray-50 font-medium disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isImportingBackup}
+                onClick={confirmRestoreUploadedBackup}
+                className="flex-1 bg-green-600 hover:bg-green-700 text-white py-2.5 rounded-lg font-bold transition flex items-center justify-center gap-2 disabled:opacity-50 active:scale-95"
+              >
+                {isImportingBackup ? <Loader2 size={18} className="animate-spin" /> : <Upload size={18} />}
+                <span>{isImportingBackup ? 'Restoring...' : 'Restore Now'}</span>
               </button>
             </div>
           </div>

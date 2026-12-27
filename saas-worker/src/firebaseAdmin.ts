@@ -481,6 +481,7 @@ export async function fsBatchWrite(
   env: Env,
   writes: Array<{ docPath: string; data: Record<string, unknown>; createOnly?: boolean }>,
 ): Promise<void> {
+  if (!writes.length) return;
   const { accessToken } = await getAdminAccessToken(env);
   const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents:commit`;
   const formattedWrites = writes.map((w) => ({
@@ -499,6 +500,33 @@ export async function fsBatchWrite(
     body: JSON.stringify({ writes: formattedWrites }),
   });
   if (!res.ok) throw new Error(`Firestore batch commit failed (${res.status}): ${await res.text()}`);
+}
+
+export async function fsBatchWriteChunked(
+  env: Env,
+  writes: Array<{ docPath: string; data: Record<string, unknown>; createOnly?: boolean }>,
+): Promise<number> {
+  if (!writes.length) return 0;
+  let batch: Array<{ docPath: string; data: Record<string, unknown>; createOnly?: boolean }> = [];
+  let batchBytes = 0;
+  let committed = 0;
+
+  for (const w of writes) {
+    const estBytes = w.docPath.length + JSON.stringify(w.data).length * 2;
+    if (batch.length >= 25 || (batch.length > 0 && batchBytes + estBytes > 1_500_000)) {
+      await fsBatchWrite(env, batch);
+      committed += batch.length;
+      batch = [];
+      batchBytes = 0;
+    }
+    batch.push(w);
+    batchBytes += estBytes;
+  }
+  if (batch.length > 0) {
+    await fsBatchWrite(env, batch);
+    committed += batch.length;
+  }
+  return committed;
 }
 
 export class FsTxConflictError extends Error {
@@ -680,6 +708,25 @@ export async function adminUpdateUserPasswordAndState(
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(`Failed to update auth account: ${await res.text()}`);
+}
+
+export async function adminLookupAuthByEmail(
+  env: Env,
+  email: string,
+): Promise<{ localId: string; email?: string; disabled?: boolean } | null> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:lookup`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ email: [email.trim().toLowerCase()] }),
+  });
+  if (!res.ok) return null;
+  const body = (await res.json()) as { users?: Array<{ localId: string; email?: string; disabled?: boolean }> };
+  return body?.users?.[0] || null;
 }
 
 export async function adminDeleteAuthUser(env: Env, uid: string): Promise<void> {

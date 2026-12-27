@@ -1,11 +1,13 @@
 import {
   adminCreateAuthUser,
   adminDeleteAuthUser,
+  adminLookupAuthByEmail,
   adminSetCustomClaims,
   adminUpdateUserPasswordAndState,
   createFirebaseCustomToken,
   fsBatchDelete,
   fsBatchWrite,
+  fsBatchWriteChunked,
   fsBeginTransaction,
   fsCommitTx,
   fsDeleteDoc,
@@ -177,6 +179,112 @@ async function sha256Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+async function buildTenantBackupSnapshot(
+  env: Env,
+  tenant: TenantRecord,
+  exportedBy: string,
+  includeInternalCollections = true,
+) {
+  const tenantId = tenant.id;
+  const storeSlug = tenant.slug
+    ? await fsGetDoc<Record<string, unknown>>(env, `storeSlugs/${tenant.slug}`).catch(() => null)
+    : null;
+
+  const targetCollections = includeInternalCollections
+    ? [...TENANT_SUBCOLLECTIONS]
+    : TENANT_SUBCOLLECTIONS.filter((c) => c !== 'passwordRequests');
+
+  const collections: Record<string, Array<Record<string, any>>> = {};
+  await Promise.all(
+    targetCollections.map(async (col) => {
+      collections[col] = await fsListAllDocs(env, `tenants/${tenantId}/${col}`, 5000);
+    }),
+  );
+
+  const subcollections: {
+    heldCarts: Record<string, Array<Record<string, any>>>;
+    advanceHistory: Record<string, Array<Record<string, any>>>;
+    salaryHistory: Record<string, Array<Record<string, any>>>;
+  } = {
+    heldCarts: {},
+    advanceHistory: {},
+    salaryHistory: {},
+  };
+
+  for (const u of collections.users || []) {
+    const held = await fsListAllDocs(env, `tenants/${tenantId}/users/${u.id}/heldCarts`, 500);
+    if (held.length > 0) subcollections.heldCarts[u.id] = held;
+  }
+  for (const emp of collections.employees || []) {
+    const [adv, sal] = await Promise.all([
+      fsListAllDocs(env, `tenants/${tenantId}/employees/${emp.id}/advanceHistory`, 1000),
+      fsListAllDocs(env, `tenants/${tenantId}/employees/${emp.id}/salaryHistory`, 1000),
+    ]);
+    if (adv.length > 0) subcollections.advanceHistory[emp.id] = adv;
+    if (sal.length > 0) subcollections.salaryHistory[emp.id] = sal;
+  }
+
+  const exportedAt = Date.now();
+  return {
+    version: 1,
+    exportedAt,
+    exportedBy,
+    projectId: env.FIREBASE_PROJECT_ID,
+    tenantId,
+    tenant,
+    storeSlug,
+    collections,
+    subcollections,
+  };
+}
+
+function normalizeBackupCollections(rawBackup: Record<string, any>): {
+  backupTenantId: string;
+  collections: Record<string, Array<Record<string, any>>>;
+  subcollections: {
+    heldCarts: Record<string, Array<Record<string, any>>>;
+    advanceHistory: Record<string, Array<Record<string, any>>>;
+    salaryHistory: Record<string, Array<Record<string, any>>>;
+  };
+} {
+  const backupTenantId = String(rawBackup.tenantId || rawBackup.tenant?.id || '').trim();
+  if (rawBackup.collections && typeof rawBackup.collections === 'object' && !Array.isArray(rawBackup.collections)) {
+    return {
+      backupTenantId,
+      collections: rawBackup.collections as Record<string, Array<Record<string, any>>>,
+      subcollections: {
+        heldCarts: (rawBackup.subcollections?.heldCarts || {}) as Record<string, Array<Record<string, any>>>,
+        advanceHistory: (rawBackup.subcollections?.advanceHistory || {}) as Record<string, Array<Record<string, any>>>,
+        salaryHistory: (rawBackup.subcollections?.salaryHistory || {}) as Record<string, Array<Record<string, any>>>,
+      },
+    };
+  }
+
+  if (rawBackup.records && typeof rawBackup.records === 'object') {
+    const rec = rawBackup.records as Record<string, any>;
+    const collections: Record<string, Array<Record<string, any>>> = {};
+    if (rec.settings && typeof rec.settings === 'object') {
+      const cleanSettings: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(rec.settings)) {
+        if (typeof v !== 'function' && v !== undefined) cleanSettings[k] = v;
+      }
+      collections.settings = [{ id: 'global', ...cleanSettings }];
+    }
+    for (const col of ['branches', 'products', 'sales', 'expenses', 'employees'] as const) {
+      if (Array.isArray(rec[col])) {
+        collections[col] = rec[col].filter((d: any) => d && typeof d === 'object' && d.id);
+      }
+    }
+    return {
+      backupTenantId,
+      collections,
+      subcollections: { heldCarts: {}, advanceHistory: {}, salaryHistory: {} },
+    };
+  }
+
+  throw new Error('Unrecognized backup JSON format. Export a backup from MsikaFlo first.');
 }
 
 function mergePackageWithDefault(packageId: PackageId, doc?: Partial<SubscriptionPackage> | null): SubscriptionPackage {
@@ -965,6 +1073,120 @@ export default {
         return jsonResponse(request, env, { ok: true });
       }
 
+      if (url.pathname === '/v1/tenant/export' && request.method === 'GET') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId || caller.role !== 'ADMIN') {
+          return jsonResponse(request, env, { error: 'Only tenant administrators can export business backups.' }, 403);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt) {
+          return jsonResponse(request, env, { error: 'Business workspace not found.' }, 404);
+        }
+
+        const backupPayload = await buildTenantBackupSnapshot(env, tenant, caller.email, false);
+        const headers = corsHeaders(request, env);
+        headers.set('content-type', 'application/json; charset=utf-8');
+        headers.set('cache-control', 'no-store');
+        const dateTag = new Date(backupPayload.exportedAt).toISOString().slice(0, 10);
+        const safeSlug = slugify(tenant.slug || tenant.businessName || tenant.id);
+        headers.set('content-disposition', `attachment; filename="MsikaFlo_Backup_${safeSlug}_${dateTag}.json"`);
+        return new Response(JSON.stringify(backupPayload, null, 2), { status: 200, headers });
+      }
+
+      if (url.pathname === '/v1/tenant/restore-backup' && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId || caller.role !== 'ADMIN') {
+          return jsonResponse(request, env, { error: 'Only tenant administrators can restore business backups.' }, 403);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
+          return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
+        }
+
+        const input = await readJsonBody<{ backup?: Record<string, any> }>(request);
+        const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
+        const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
+
+        if (backupTenantId && backupTenantId !== 'legacy' && backupTenantId !== caller.tenantId) {
+          return jsonResponse(
+            request,
+            env,
+            { error: 'This backup belongs to a different business and cannot be imported here.' },
+            403,
+          );
+        }
+
+        const allowedTenantCols = new Set([
+          'settings',
+          'branches',
+          'products',
+          'media',
+          'sales',
+          'expenses',
+          'stationeryServices',
+          'employees',
+          'auditLogs',
+          'onlineOrders',
+          'storefrontAnalytics',
+          'mraPayments',
+        ]);
+
+        const writes: Array<{ docPath: string; data: Record<string, unknown> }> = [];
+        const collectionCounts: Record<string, number> = {};
+
+        for (const [col, docs] of Object.entries(collections)) {
+          if (!allowedTenantCols.has(col) || !Array.isArray(docs)) continue;
+          let count = 0;
+          for (const item of docs) {
+            if (!item || typeof item !== 'object') continue;
+            const docId = String(item.id || '').trim();
+            if (!docId || docId.includes('/')) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/${col}/${docId}`, data: rest });
+            count += 1;
+          }
+          if (count > 0) collectionCounts[col] = count;
+        }
+
+        for (const [empId, advList] of Object.entries(subcollections.advanceHistory || {})) {
+          if (!empId || !Array.isArray(advList)) continue;
+          for (const item of advList) {
+            const docId = String(item?.id || '').trim();
+            if (!docId) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/advanceHistory/${docId}`, data: rest });
+          }
+        }
+        for (const [empId, salList] of Object.entries(subcollections.salaryHistory || {})) {
+          if (!empId || !Array.isArray(salList)) continue;
+          for (const item of salList) {
+            const docId = String(item?.id || '').trim();
+            if (!docId) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/salaryHistory/${docId}`, data: rest });
+          }
+        }
+
+        if (writes.length === 0) {
+          return jsonResponse(request, env, { error: 'Backup file contained no restorable records.' }, 400);
+        }
+
+        const restoredDocs = await fsBatchWriteChunked(env, writes);
+        await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
+          action: 'BACKUP_RESTORED',
+          details: `Admin (${caller.email}) restored ${restoredDocs} record(s) from JSON backup.`,
+          user: caller.email,
+          userId: caller.uid,
+          timestamp: Date.now(),
+        }, false).catch(() => {});
+
+        return jsonResponse(request, env, {
+          ok: true,
+          restoredDocs,
+          collectionCounts,
+        });
+      }
+
       // ── 4. Self-Serve Tenant Registration & Provisioning ────────────────────
       if (url.pathname === '/v1/auth/register-tenant' && request.method === 'POST') {
         if (!checkRateLimit(`ip:reg_tenant:${clientIp}`, 5, 300)) {
@@ -1318,6 +1540,120 @@ export default {
         return jsonResponse(request, env, { ok: true });
       }
 
+      if (url.pathname === '/v1/tenant/export' && request.method === 'GET') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId || caller.role !== 'ADMIN') {
+          return jsonResponse(request, env, { error: 'Only tenant administrators can export business backups.' }, 403);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt) {
+          return jsonResponse(request, env, { error: 'Business workspace not found.' }, 404);
+        }
+
+        const backupPayload = await buildTenantBackupSnapshot(env, tenant, caller.email, false);
+        const headers = corsHeaders(request, env);
+        headers.set('content-type', 'application/json; charset=utf-8');
+        headers.set('cache-control', 'no-store');
+        const dateTag = new Date(backupPayload.exportedAt).toISOString().slice(0, 10);
+        const safeSlug = slugify(tenant.slug || tenant.businessName || tenant.id);
+        headers.set('content-disposition', `attachment; filename="MsikaFlo_Backup_${safeSlug}_${dateTag}.json"`);
+        return new Response(JSON.stringify(backupPayload, null, 2), { status: 200, headers });
+      }
+
+      if (url.pathname === '/v1/tenant/restore-backup' && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId || caller.role !== 'ADMIN') {
+          return jsonResponse(request, env, { error: 'Only tenant administrators can restore business backups.' }, 403);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
+          return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
+        }
+
+        const input = await readJsonBody<{ backup?: Record<string, any> }>(request);
+        const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
+        const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
+
+        if (backupTenantId && backupTenantId !== 'legacy' && backupTenantId !== caller.tenantId) {
+          return jsonResponse(
+            request,
+            env,
+            { error: 'This backup belongs to a different business and cannot be imported here.' },
+            403,
+          );
+        }
+
+        const allowedTenantCols = new Set([
+          'settings',
+          'branches',
+          'products',
+          'media',
+          'sales',
+          'expenses',
+          'stationeryServices',
+          'employees',
+          'auditLogs',
+          'onlineOrders',
+          'storefrontAnalytics',
+          'mraPayments',
+        ]);
+
+        const writes: Array<{ docPath: string; data: Record<string, unknown> }> = [];
+        const collectionCounts: Record<string, number> = {};
+
+        for (const [col, docs] of Object.entries(collections)) {
+          if (!allowedTenantCols.has(col) || !Array.isArray(docs)) continue;
+          let count = 0;
+          for (const item of docs) {
+            if (!item || typeof item !== 'object') continue;
+            const docId = String(item.id || '').trim();
+            if (!docId || docId.includes('/')) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/${col}/${docId}`, data: rest });
+            count += 1;
+          }
+          if (count > 0) collectionCounts[col] = count;
+        }
+
+        for (const [empId, advList] of Object.entries(subcollections.advanceHistory || {})) {
+          if (!empId || !Array.isArray(advList)) continue;
+          for (const item of advList) {
+            const docId = String(item?.id || '').trim();
+            if (!docId) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/advanceHistory/${docId}`, data: rest });
+          }
+        }
+        for (const [empId, salList] of Object.entries(subcollections.salaryHistory || {})) {
+          if (!empId || !Array.isArray(salList)) continue;
+          for (const item of salList) {
+            const docId = String(item?.id || '').trim();
+            if (!docId) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/salaryHistory/${docId}`, data: rest });
+          }
+        }
+
+        if (writes.length === 0) {
+          return jsonResponse(request, env, { error: 'Backup file contained no restorable records.' }, 400);
+        }
+
+        const restoredDocs = await fsBatchWriteChunked(env, writes);
+        await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
+          action: 'BACKUP_RESTORED',
+          details: `Admin (${caller.email}) restored ${restoredDocs} record(s) from JSON backup.`,
+          user: caller.email,
+          userId: caller.uid,
+          timestamp: Date.now(),
+        }, false).catch(() => {});
+
+        return jsonResponse(request, env, {
+          ok: true,
+          restoredDocs,
+          collectionCounts,
+        });
+      }
+
       if (url.pathname.match(/^\/v1\/tenant\/users\/[^/]+\/reset-password$/) && request.method === 'POST') {
         const caller = await verifyFirebaseIdToken(request, env);
         if (!caller.tenantId || caller.role !== 'ADMIN') {
@@ -1333,6 +1669,120 @@ export default {
         await adminUpdateUserPasswordAndState(env, targetUid, { password: input.newPassword, revokeTokens: true });
         await fsSetDoc(env, `tenants/${caller.tenantId}/users/${targetUid}`, { requiresPasswordChange: true });
         return jsonResponse(request, env, { ok: true });
+      }
+
+      if (url.pathname === '/v1/tenant/export' && request.method === 'GET') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId || caller.role !== 'ADMIN') {
+          return jsonResponse(request, env, { error: 'Only tenant administrators can export business backups.' }, 403);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt) {
+          return jsonResponse(request, env, { error: 'Business workspace not found.' }, 404);
+        }
+
+        const backupPayload = await buildTenantBackupSnapshot(env, tenant, caller.email, false);
+        const headers = corsHeaders(request, env);
+        headers.set('content-type', 'application/json; charset=utf-8');
+        headers.set('cache-control', 'no-store');
+        const dateTag = new Date(backupPayload.exportedAt).toISOString().slice(0, 10);
+        const safeSlug = slugify(tenant.slug || tenant.businessName || tenant.id);
+        headers.set('content-disposition', `attachment; filename="MsikaFlo_Backup_${safeSlug}_${dateTag}.json"`);
+        return new Response(JSON.stringify(backupPayload, null, 2), { status: 200, headers });
+      }
+
+      if (url.pathname === '/v1/tenant/restore-backup' && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId || caller.role !== 'ADMIN') {
+          return jsonResponse(request, env, { error: 'Only tenant administrators can restore business backups.' }, 403);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
+          return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
+        }
+
+        const input = await readJsonBody<{ backup?: Record<string, any> }>(request);
+        const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
+        const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
+
+        if (backupTenantId && backupTenantId !== 'legacy' && backupTenantId !== caller.tenantId) {
+          return jsonResponse(
+            request,
+            env,
+            { error: 'This backup belongs to a different business and cannot be imported here.' },
+            403,
+          );
+        }
+
+        const allowedTenantCols = new Set([
+          'settings',
+          'branches',
+          'products',
+          'media',
+          'sales',
+          'expenses',
+          'stationeryServices',
+          'employees',
+          'auditLogs',
+          'onlineOrders',
+          'storefrontAnalytics',
+          'mraPayments',
+        ]);
+
+        const writes: Array<{ docPath: string; data: Record<string, unknown> }> = [];
+        const collectionCounts: Record<string, number> = {};
+
+        for (const [col, docs] of Object.entries(collections)) {
+          if (!allowedTenantCols.has(col) || !Array.isArray(docs)) continue;
+          let count = 0;
+          for (const item of docs) {
+            if (!item || typeof item !== 'object') continue;
+            const docId = String(item.id || '').trim();
+            if (!docId || docId.includes('/')) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/${col}/${docId}`, data: rest });
+            count += 1;
+          }
+          if (count > 0) collectionCounts[col] = count;
+        }
+
+        for (const [empId, advList] of Object.entries(subcollections.advanceHistory || {})) {
+          if (!empId || !Array.isArray(advList)) continue;
+          for (const item of advList) {
+            const docId = String(item?.id || '').trim();
+            if (!docId) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/advanceHistory/${docId}`, data: rest });
+          }
+        }
+        for (const [empId, salList] of Object.entries(subcollections.salaryHistory || {})) {
+          if (!empId || !Array.isArray(salList)) continue;
+          for (const item of salList) {
+            const docId = String(item?.id || '').trim();
+            if (!docId) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/salaryHistory/${docId}`, data: rest });
+          }
+        }
+
+        if (writes.length === 0) {
+          return jsonResponse(request, env, { error: 'Backup file contained no restorable records.' }, 400);
+        }
+
+        const restoredDocs = await fsBatchWriteChunked(env, writes);
+        await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
+          action: 'BACKUP_RESTORED',
+          details: `Admin (${caller.email}) restored ${restoredDocs} record(s) from JSON backup.`,
+          user: caller.email,
+          userId: caller.uid,
+          timestamp: Date.now(),
+        }, false).catch(() => {});
+
+        return jsonResponse(request, env, {
+          ok: true,
+          restoredDocs,
+          collectionCounts,
+        });
       }
 
       if (url.pathname.match(/^\/v1\/tenant\/users\/[^/]+$/) && request.method === 'DELETE') {
@@ -1357,6 +1807,120 @@ export default {
           updatedAt: Date.now(),
         });
         return jsonResponse(request, env, { ok: true });
+      }
+
+      if (url.pathname === '/v1/tenant/export' && request.method === 'GET') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId || caller.role !== 'ADMIN') {
+          return jsonResponse(request, env, { error: 'Only tenant administrators can export business backups.' }, 403);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt) {
+          return jsonResponse(request, env, { error: 'Business workspace not found.' }, 404);
+        }
+
+        const backupPayload = await buildTenantBackupSnapshot(env, tenant, caller.email, false);
+        const headers = corsHeaders(request, env);
+        headers.set('content-type', 'application/json; charset=utf-8');
+        headers.set('cache-control', 'no-store');
+        const dateTag = new Date(backupPayload.exportedAt).toISOString().slice(0, 10);
+        const safeSlug = slugify(tenant.slug || tenant.businessName || tenant.id);
+        headers.set('content-disposition', `attachment; filename="MsikaFlo_Backup_${safeSlug}_${dateTag}.json"`);
+        return new Response(JSON.stringify(backupPayload, null, 2), { status: 200, headers });
+      }
+
+      if (url.pathname === '/v1/tenant/restore-backup' && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId || caller.role !== 'ADMIN') {
+          return jsonResponse(request, env, { error: 'Only tenant administrators can restore business backups.' }, 403);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
+          return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
+        }
+
+        const input = await readJsonBody<{ backup?: Record<string, any> }>(request);
+        const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
+        const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
+
+        if (backupTenantId && backupTenantId !== 'legacy' && backupTenantId !== caller.tenantId) {
+          return jsonResponse(
+            request,
+            env,
+            { error: 'This backup belongs to a different business and cannot be imported here.' },
+            403,
+          );
+        }
+
+        const allowedTenantCols = new Set([
+          'settings',
+          'branches',
+          'products',
+          'media',
+          'sales',
+          'expenses',
+          'stationeryServices',
+          'employees',
+          'auditLogs',
+          'onlineOrders',
+          'storefrontAnalytics',
+          'mraPayments',
+        ]);
+
+        const writes: Array<{ docPath: string; data: Record<string, unknown> }> = [];
+        const collectionCounts: Record<string, number> = {};
+
+        for (const [col, docs] of Object.entries(collections)) {
+          if (!allowedTenantCols.has(col) || !Array.isArray(docs)) continue;
+          let count = 0;
+          for (const item of docs) {
+            if (!item || typeof item !== 'object') continue;
+            const docId = String(item.id || '').trim();
+            if (!docId || docId.includes('/')) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/${col}/${docId}`, data: rest });
+            count += 1;
+          }
+          if (count > 0) collectionCounts[col] = count;
+        }
+
+        for (const [empId, advList] of Object.entries(subcollections.advanceHistory || {})) {
+          if (!empId || !Array.isArray(advList)) continue;
+          for (const item of advList) {
+            const docId = String(item?.id || '').trim();
+            if (!docId) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/advanceHistory/${docId}`, data: rest });
+          }
+        }
+        for (const [empId, salList] of Object.entries(subcollections.salaryHistory || {})) {
+          if (!empId || !Array.isArray(salList)) continue;
+          for (const item of salList) {
+            const docId = String(item?.id || '').trim();
+            if (!docId) continue;
+            const { id: _ignored, ...rest } = item;
+            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/salaryHistory/${docId}`, data: rest });
+          }
+        }
+
+        if (writes.length === 0) {
+          return jsonResponse(request, env, { error: 'Backup file contained no restorable records.' }, 400);
+        }
+
+        const restoredDocs = await fsBatchWriteChunked(env, writes);
+        await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
+          action: 'BACKUP_RESTORED',
+          details: `Admin (${caller.email}) restored ${restoredDocs} record(s) from JSON backup.`,
+          user: caller.email,
+          userId: caller.uid,
+          timestamp: Date.now(),
+        }, false).catch(() => {});
+
+        return jsonResponse(request, env, {
+          ok: true,
+          restoredDocs,
+          collectionCounts,
+        });
       }
 
       // ── 6b. Transactional POS Sale & Atomic Stock Boundary ─────────────────
@@ -2120,68 +2684,228 @@ export default {
           const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${tenantId}`);
           if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
 
-          const storeSlug = tenant.slug
-            ? await fsGetDoc<Record<string, unknown>>(env, `storeSlugs/${tenant.slug}`).catch(() => null)
-            : null;
-
-          const collections: Record<string, Array<Record<string, any>>> = {};
-          await Promise.all(
-            TENANT_SUBCOLLECTIONS.map(async (col) => {
-              collections[col] = await fsListAllDocs(env, `tenants/${tenantId}/${col}`, 5000);
-            }),
-          );
-
-          const subcollections: {
-            heldCarts: Record<string, Array<Record<string, any>>>;
-            advanceHistory: Record<string, Array<Record<string, any>>>;
-            salaryHistory: Record<string, Array<Record<string, any>>>;
-          } = {
-            heldCarts: {},
-            advanceHistory: {},
-            salaryHistory: {},
-          };
-
-          for (const u of collections.users || []) {
-            const held = await fsListAllDocs(env, `tenants/${tenantId}/users/${u.id}/heldCarts`, 500);
-            if (held.length > 0) subcollections.heldCarts[u.id] = held;
-          }
-          for (const emp of collections.employees || []) {
-            const [adv, sal] = await Promise.all([
-              fsListAllDocs(env, `tenants/${tenantId}/employees/${emp.id}/advanceHistory`, 1000),
-              fsListAllDocs(env, `tenants/${tenantId}/employees/${emp.id}/salaryHistory`, 1000),
-            ]);
-            if (adv.length > 0) subcollections.advanceHistory[emp.id] = adv;
-            if (sal.length > 0) subcollections.salaryHistory[emp.id] = sal;
-          }
-
-          const exportedAt = Date.now();
+          const backupPayload = await buildTenantBackupSnapshot(env, tenant, caller.email, true);
           await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
             actor: caller.email,
             action: 'ADMIN_TENANT_EXPORTED',
             tenantId,
             businessName: tenant.businessName,
-            timestamp: exportedAt,
+            timestamp: backupPayload.exportedAt,
           }, false).catch(() => {});
-
-          const backupPayload = {
-            version: 1,
-            exportedAt,
-            exportedBy: caller.email,
-            projectId: env.FIREBASE_PROJECT_ID,
-            tenantId,
-            tenant,
-            storeSlug,
-            collections,
-            subcollections,
-          };
 
           const headers = corsHeaders(request, env);
           headers.set('content-type', 'application/json; charset=utf-8');
           headers.set('cache-control', 'no-store');
-          const dateTag = new Date(exportedAt).toISOString().slice(0, 10);
+          const dateTag = new Date(backupPayload.exportedAt).toISOString().slice(0, 10);
           const safeSlug = slugify(tenant.slug || tenant.businessName || tenantId);
           headers.set('content-disposition', `attachment; filename="msikaflo-backup-${safeSlug}-${dateTag}.json"`);
           return new Response(JSON.stringify(backupPayload, null, 2), { status: 200, headers });
+        }
+
+        if (url.pathname === '/v1/admin/tenants/restore-backup' && request.method === 'POST') {
+          const input = await readJsonBody<{ backup?: Record<string, any>; overwrite?: boolean }>(request);
+          const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
+          const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
+
+          const tenantObj = rawBackup.tenant && typeof rawBackup.tenant === 'object'
+            ? (rawBackup.tenant as Partial<TenantRecord>)
+            : null;
+          const tenantId = String(backupTenantId || tenantObj?.id || '').trim();
+          if (!tenantId || tenantId === 'legacy') {
+            return jsonResponse(request, env, { error: 'Backup does not contain a valid tenant ID.' }, 400);
+          }
+
+          const existingTenant = await fsGetDoc<TenantRecord>(env, `tenants/${tenantId}`);
+          if (existingTenant && !existingTenant.deletedAt && input.overwrite !== true) {
+            return jsonResponse(
+              request,
+              env,
+              {
+                error: `Business "${existingTenant.businessName}" is currently active. Enable overwrite confirmation to restore over it.`,
+                requiresOverwrite: true,
+              },
+              409,
+            );
+          }
+
+          const nowMs = Date.now();
+          const superEmails = new Set(
+            String(env.SUPER_ADMIN_EMAILS || '')
+              .split(',')
+              .map((s) => s.trim().toLowerCase())
+              .filter(Boolean),
+          );
+
+          const uidMap = new Map<string, string>();
+          const tempPasswords: Array<{ email: string; tempPassword: string; role: string }> = [];
+          const usersList = Array.isArray(collections.users) ? collections.users : [];
+
+          for (const u of usersList) {
+            const email = String(u?.email || '').trim().toLowerCase();
+            if (!email) continue;
+            const role = (['ADMIN', 'MANAGER', 'CASHIER'].includes(u.role) ? u.role : 'CASHIER') as UserRole;
+            const isSuper = email === caller.email || superEmails.has(email);
+
+            const existingAuth = await adminLookupAuthByEmail(env, email);
+            let uid = existingAuth?.localId || '';
+            if (!uid) {
+              const tempPw = `MsikaFlo#${crypto.randomUUID().slice(0, 8)}`;
+              uid = await adminCreateAuthUser(env, {
+                email,
+                password: tempPw,
+                displayName: String(u.name || email.split('@')[0]),
+              });
+              tempPasswords.push({ email, tempPassword: tempPw, role });
+            } else {
+              await adminUpdateUserPasswordAndState(env, uid, { disableUser: false }).catch(() => {});
+            }
+
+            await adminSetCustomClaims(env, uid, {
+              tenantId,
+              role,
+              isSuperAdmin: isSuper,
+            });
+            if (u.id) uidMap.set(String(u.id), uid);
+          }
+
+          const writes: Array<{ docPath: string; data: Record<string, unknown> }> = [];
+          const allowedSet = new Set<string>(TENANT_SUBCOLLECTIONS);
+
+          for (const [col, docs] of Object.entries(collections)) {
+            if (!allowedSet.has(col) || !Array.isArray(docs)) continue;
+            for (const doc of docs) {
+              if (!doc || typeof doc !== 'object') continue;
+              const docId = String(doc.id || '').trim();
+              if (!docId || docId.includes('/')) continue;
+              const { id: _ignored, ...rest } = doc;
+              if (col === 'users') {
+                const mappedUid = uidMap.get(docId) || docId;
+                const email = String(rest.email || '').trim().toLowerCase();
+                const hasTemp = tempPasswords.some((tp) => tp.email === email);
+                writes.push({
+                  docPath: `tenants/${tenantId}/users/${mappedUid}`,
+                  data: {
+                    ...rest,
+                    isActive: rest.isActive !== false,
+                    isSuspended: false,
+                    ...(hasTemp ? { requiresPasswordChange: true } : {}),
+                  },
+                });
+              } else if (col === 'passwordRequests') {
+                const reqData = { ...rest };
+                if (typeof reqData.userId === 'string' && uidMap.has(reqData.userId)) {
+                  reqData.userId = uidMap.get(reqData.userId);
+                }
+                writes.push({ docPath: `tenants/${tenantId}/${col}/${docId}`, data: reqData });
+              } else {
+                writes.push({ docPath: `tenants/${tenantId}/${col}/${docId}`, data: rest });
+              }
+            }
+          }
+
+          for (const [oldUid, heldList] of Object.entries(subcollections.heldCarts || {})) {
+            const targetUid = uidMap.get(oldUid) || oldUid;
+            for (const item of heldList || []) {
+              const docId = String(item?.id || '').trim();
+              if (!docId) continue;
+              const { id: _ignored, ...rest } = item;
+              writes.push({ docPath: `tenants/${tenantId}/users/${targetUid}/heldCarts/${docId}`, data: rest });
+            }
+          }
+          for (const [empId, advList] of Object.entries(subcollections.advanceHistory || {})) {
+            for (const item of advList || []) {
+              const docId = String(item?.id || '').trim();
+              if (!docId) continue;
+              const { id: _ignored, ...rest } = item;
+              writes.push({ docPath: `tenants/${tenantId}/employees/${empId}/advanceHistory/${docId}`, data: rest });
+            }
+          }
+          for (const [empId, salList] of Object.entries(subcollections.salaryHistory || {})) {
+            for (const item of salList || []) {
+              const docId = String(item?.id || '').trim();
+              if (!docId) continue;
+              const { id: _ignored, ...rest } = item;
+              writes.push({ docPath: `tenants/${tenantId}/employees/${empId}/salaryHistory/${docId}`, data: rest });
+            }
+          }
+
+          const baseTenant = tenantObj || existingTenant || ({} as Partial<TenantRecord>);
+          const businessName = String(
+            baseTenant.businessName || rawBackup.businessName || (collections.settings?.[0]?.companyName) || tenantId,
+          ).trim();
+          const slug = String(baseTenant.slug || slugify(businessName)).toLowerCase();
+          const prevStatus = baseTenant.previousSubscriptionStatus;
+          const restoredStatus: SubscriptionStatus =
+            prevStatus && ['trial', 'active', 'grace'].includes(prevStatus)
+              ? prevStatus
+              : baseTenant.subscriptionStatus && baseTenant.subscriptionStatus !== 'suspended'
+                ? baseTenant.subscriptionStatus
+                : 'active';
+
+          const defaultPkg = DEFAULT_PACKAGES[(baseTenant.packageId as PackageId) || 'basic'] || DEFAULT_PACKAGES.basic;
+          const restoredTenantRecord: Record<string, unknown> = {
+            ...baseTenant,
+            id: tenantId,
+            businessName,
+            slug,
+            businessCategory: baseTenant.businessCategory || 'Retail & General',
+            country: baseTenant.country || 'Malawi',
+            city: baseTenant.city || 'Blantyre',
+            phone: baseTenant.phone || String(collections.settings?.[0]?.phone || ''),
+            ownerUid: (baseTenant.ownerUid && uidMap.get(String(baseTenant.ownerUid))) || baseTenant.ownerUid || '',
+            ownerName: baseTenant.ownerName || 'Owner',
+            ownerEmail: baseTenant.ownerEmail || String(collections.settings?.[0]?.email || ''),
+            packageId: baseTenant.packageId || 'basic',
+            billingCycle: baseTenant.billingCycle || 'monthly',
+            subscriptionStatus: restoredStatus,
+            trialEndsAt: Number(baseTenant.trialEndsAt || nowMs + 14 * 24 * 60 * 60 * 1000),
+            currentPeriodStart: Number(baseTenant.currentPeriodStart || nowMs),
+            currentPeriodEnd: Number(baseTenant.currentPeriodEnd || nowMs + 30 * 24 * 60 * 60 * 1000),
+            graceEndsAt: Number(baseTenant.graceEndsAt || nowMs + 35 * 24 * 60 * 60 * 1000),
+            entitlements: baseTenant.entitlements || defaultPkg.entitlements,
+            userCount: usersList.length || Number(baseTenant.userCount || 1),
+            branchCount: (collections.branches || []).length || Number(baseTenant.branchCount || 1),
+            productCount: (collections.products || []).length || Number(baseTenant.productCount || 0),
+            deletedAt: null,
+            deletedBy: '',
+            deleteReason: '',
+            previousSubscriptionStatus: null,
+            suspensionReason: '',
+            suspendedAt: null,
+            createdAt: Number(baseTenant.createdAt || nowMs),
+            updatedAt: nowMs,
+          };
+
+          await fsSetDoc(env, `tenants/${tenantId}`, restoredTenantRecord, false);
+          if (slug) {
+            const slugData = (rawBackup.storeSlug && typeof rawBackup.storeSlug === 'object')
+              ? (() => {
+                  const { id: _sid, ...sRest } = rawBackup.storeSlug as Record<string, unknown>;
+                  return { ...sRest, tenantId, businessName };
+                })()
+              : { tenantId, businessName, createdAt: nowMs };
+            await fsSetDoc(env, `storeSlugs/${slug}`, slugData, false);
+          }
+
+          const restoredDocs = await fsBatchWriteChunked(env, writes);
+
+          await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: 'ADMIN_TENANT_RESTORED_FROM_BACKUP',
+            tenantId,
+            businessName,
+            restoredDocs,
+            tempPasswordCount: tempPasswords.length,
+            timestamp: nowMs,
+          }, false);
+
+          return jsonResponse(request, env, {
+            ok: true,
+            tenantId,
+            businessName,
+            restoredDocs,
+            tempPasswords,
+          });
         }
 
         if (url.pathname.match(/^\/v1\/admin\/tenants\/[^/]+\/restore$/) && request.method === 'POST') {

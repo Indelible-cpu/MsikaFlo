@@ -312,6 +312,7 @@ export default function SuperAdminDashboard() {
   const { user, authReady, updateProfile } = useAuthStore();
   const logoInputRef = useRef<HTMLInputElement>(null);
   const adminAvatarInputRef = useRef<HTMLInputElement>(null);
+  const backupFileInputRef = useRef<HTMLInputElement>(null);
   const [logoDraft, setLogoDraft] = useState('');
   const [adminNameDraft, setAdminNameDraft] = useState(user?.name || 'Super Admin');
   const [adminPicDraft, setAdminPicDraft] = useState(user?.profilePic || '');
@@ -322,6 +323,18 @@ export default function SuperAdminDashboard() {
   const [permanentDeleteTarget, setPermanentDeleteTarget] = useState<NonNullable<OverviewResponse['deletedTenants']>[number] | null>(null);
   const [permanentDeleteConfirmText, setPermanentDeleteConfirmText] = useState('');
   const [permanentDeleteAck, setPermanentDeleteAck] = useState(false);
+  const [backupRestoreDraft, setBackupRestoreDraft] = useState<{
+    fileName: string;
+    payload: Record<string, any>;
+    tenantId: string;
+    businessName: string;
+    ownerEmail: string;
+    exportedAt: string;
+    docCount: number;
+    overwrite: boolean;
+    requiresOverwrite: boolean;
+    resultTempPasswords?: Array<{ email: string; tempPassword: string; role: string }>;
+  } | null>(null);
   const [suspendTarget, setSuspendTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
   const [suspendReason, setSuspendReason] = useState('Your free trial or subscription period has ended. Please pay and upload payment proof to unlock your workspace.');
   const [lockConfirmed, setLockConfirmed] = useState(false);
@@ -621,6 +634,93 @@ export default function SuperAdminDashboard() {
       toast.success(`Downloaded JSON backup for "${slugOrName}".`);
     } catch (err: any) {
       toast.error(err?.message || 'Backup export failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText);
+      const tenantObj = parsed?.tenant && typeof parsed.tenant === 'object' ? parsed.tenant : {};
+      const tenantId = String(parsed?.tenantId || tenantObj.id || '').trim();
+      const businessName = String(
+        tenantObj.businessName || parsed?.businessName || parsed?.collections?.settings?.[0]?.companyName || tenantId,
+      ).trim();
+      const ownerEmail = String(tenantObj.ownerEmail || parsed?.collections?.settings?.[0]?.email || '').trim();
+      const colDocs: number = parsed?.collections
+        ? Object.values(parsed.collections as Record<string, unknown[]>).reduce<number>(
+            (s, arr) => s + (Array.isArray(arr) ? arr.length : 0),
+            0,
+          )
+        : parsed?.records
+          ? Object.values(parsed.records as Record<string, unknown>).reduce<number>(
+              (s, val) => s + (Array.isArray(val) ? val.length : val ? 1 : 0),
+              0,
+            )
+          : 0;
+      if (!tenantId || colDocs === 0) {
+        toast.error('Invalid or empty MsikaFlo backup JSON file.');
+        return;
+      }
+      const alreadyActive = Boolean((data?.tenants || []).some((t) => t.id === tenantId));
+      setBackupRestoreDraft({
+        fileName: file.name,
+        payload: parsed,
+        tenantId,
+        businessName: businessName || tenantId,
+        ownerEmail,
+        exportedAt: parsed?.exportedAt ? new Date(parsed.exportedAt).toLocaleString() : 'Unknown',
+        docCount: colDocs,
+        overwrite: false,
+        requiresOverwrite: alreadyActive,
+      });
+    } catch {
+      toast.error('Could not parse JSON backup file.');
+    } finally {
+      if (backupFileInputRef.current) backupFileInputRef.current.value = '';
+    }
+  };
+
+  const confirmRestoreFromBackup = async () => {
+    if (!auth.currentUser || !backupRestoreDraft) return;
+    if (backupRestoreDraft.requiresOverwrite && !backupRestoreDraft.overwrite) {
+      toast.error('Confirm overwriting the active shop first.');
+      return;
+    }
+    setBusyKey('restore-backup');
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/tenants/restore-backup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          backup: backupRestoreDraft.payload,
+          overwrite: backupRestoreDraft.overwrite,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.status === 409 && json.requiresOverwrite) {
+        setBackupRestoreDraft((prev) => (prev ? { ...prev, requiresOverwrite: true } : prev));
+        toast.error(json.error || 'Confirm overwrite to restore over active shop.');
+        return;
+      }
+      if (!res.ok) throw new Error(json.error || 'Failed to restore from backup.');
+      toast.success(`Restored "${json.businessName || backupRestoreDraft.businessName}" (${json.restoredDocs ?? 0} records).`);
+      await fetchOverview();
+      if (Array.isArray(json.tempPasswords) && json.tempPasswords.length > 0) {
+        setBackupRestoreDraft((prev) => (prev ? { ...prev, resultTempPasswords: json.tempPasswords } : null));
+      } else {
+        setBackupRestoreDraft(null);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Backup restore failed.');
     } finally {
       setBusyKey(null);
     }
@@ -1375,13 +1475,30 @@ export default function SuperAdminDashboard() {
                     </button>
                   </div>
                 </div>
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Filter by business name, slug, city, or email..."
-                  className="px-3 py-1.5 border border-slate-200 rounded-xl text-xs w-full sm:w-72"
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={backupFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={handleBackupFileSelected}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => backupFileInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  >
+                    <Upload size={13} />
+                    <span>Upload Backup (.json)</span>
+                  </button>
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Filter by business name, slug, city, or email..."
+                    className="px-3 py-1.5 border border-slate-200 rounded-xl text-xs w-full sm:w-72"
+                  />
+                </div>
               </div>
 
               {tenantViewMode === 'active' ? (
@@ -2953,6 +3070,123 @@ export default function SuperAdminDashboard() {
                   )}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Restore Business From Uploaded JSON Backup Modal */}
+      {backupRestoreDraft && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!busyKey) setBackupRestoreDraft(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-emerald-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-emerald-100 bg-emerald-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-emerald-900">
+                <Upload size={18} className="shrink-0" />
+                <h3 className="font-black text-sm">Restore Business From Backup</h3>
+              </div>
+              <button
+                type="button"
+                disabled={!!busyKey}
+                onClick={() => setBackupRestoreDraft(null)}
+                className="p-1 rounded-lg text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              {backupRestoreDraft.resultTempPasswords ? (
+                <>
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
+                    Business restored! Recreated Auth accounts were given temporary passwords (existing accounts kept their previous passwords):
+                  </div>
+                  <div className="space-y-1.5">
+                    {backupRestoreDraft.resultTempPasswords.map((tp) => (
+                      <div key={tp.email} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-slate-900">{tp.email}</div>
+                          <div className="text-[11px] text-slate-500">{tp.role}</div>
+                        </div>
+                        <code className="px-2 py-1 rounded bg-white border border-slate-200 font-mono font-bold text-emerald-800">
+                          {tp.tempPassword}
+                        </code>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setBackupRestoreDraft(null)}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                    <div className="font-black text-slate-900 text-sm">{backupRestoreDraft.businessName}</div>
+                    {backupRestoreDraft.ownerEmail && <div className="text-slate-600">{backupRestoreDraft.ownerEmail}</div>}
+                    <div className="font-mono text-[11px] text-slate-500">
+                      ID: {backupRestoreDraft.tenantId} &bull; {backupRestoreDraft.docCount} records
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      File: {backupRestoreDraft.fileName} &bull; Exported: {backupRestoreDraft.exportedAt}
+                    </div>
+                  </div>
+                  {backupRestoreDraft.requiresOverwrite && (
+                    <label className="flex items-start gap-2 p-2.5 rounded-xl border border-amber-200 bg-amber-50 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={backupRestoreDraft.overwrite}
+                        onChange={(e) =>
+                          setBackupRestoreDraft((prev) => (prev ? { ...prev, overwrite: e.target.checked } : prev))
+                        }
+                        className="mt-0.5 rounded border-amber-400"
+                      />
+                      <span className="text-amber-900 font-semibold">
+                        This business is currently active. Overwrite / merge its workspace data with this backup snapshot.
+                      </span>
+                    </label>
+                  )}
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={!!busyKey}
+                      onClick={() => setBackupRestoreDraft(null)}
+                      className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!!busyKey || (backupRestoreDraft.requiresOverwrite && !backupRestoreDraft.overwrite)}
+                      onClick={confirmRestoreFromBackup}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {busyKey === 'restore-backup' ? (
+                        <>
+                          <Loader2 size={14} className="animate-spin" />
+                          <span>Restoring...</span>
+                        </>
+                      ) : (
+                        <>
+                          <RotateCcw size={14} />
+                          <span>Restore Business</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>
