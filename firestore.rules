@@ -104,7 +104,7 @@ service cloud.firestore {
           isTenantUsable(tenantId) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'name', 'profilePic', 'lastActiveAt', 'fcmTokens', 'lastTokenUpdate',
-            'notificationPrefs', 'requiresPasswordChange', 'warnings'
+            'notificationPrefs', 'warnings'
           ])
         );
         // User creation/deletion handled via saas-worker so Custom Claims stay synchronized
@@ -122,59 +122,47 @@ service cloud.firestore {
           isTenantUsable(tenantId) &&
           (!('stock' in request.resource.data) || (request.resource.data.stock is number && request.resource.data.stock >= 0));
         allow delete: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
-        allow update: if isTenantUsable(tenantId) && (
+        allow update: if isTenantUsable(tenantId) &&
+          (isTenantAdmin(tenantId) || isTenantManager(tenantId)) &&
           (
-            (isTenantAdmin(tenantId) || isTenantManager(tenantId)) &&
-            (
-              !('stock' in request.resource.data) ||
-              (request.resource.data.stock is number && (
-                request.resource.data.stock >= 0 ||
-                request.resource.data.stock >= resource.data.get('stock', 0)
-              ))
-            )
-          ) ||
-          (
-            isActiveTenantMember(tenantId) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock']) &&
-            request.resource.data.stock is number &&
-            request.resource.data.stock >= 0
-          )
-        );
+            !('stock' in request.resource.data) ||
+            (request.resource.data.stock is number && (
+              request.resource.data.stock >= 0 ||
+              request.resource.data.stock >= resource.data.get('stock', 0)
+            ))
+          );
       }
 
       // Lazy-loaded compressed media assets (avoids Firestore onSnapshot egress bloat)
       match /media/{assetId} {
         allow read: if isActiveTenantMember(tenantId);
-        allow write: if isActiveTenantMember(tenantId) && isTenantUsable(tenantId);
+        allow write: if isTenantUsable(tenantId) && (
+          isTenantAdmin(tenantId) ||
+          isTenantManager(tenantId) ||
+          (
+            isActiveTenantMember(tenantId) &&
+            assetId.matches('profile_' + request.auth.uid + '.*') &&
+            request.resource.data.get('folder', '') == 'profiles'
+          )
+        );
       }
 
       match /sales/{saleId} {
-        // Offline POS sync of existing records allowed even during grace; strict tenant & branch auth required
+        // Sales creation & status reversals are enforced atomically by saas-worker Admin SDK (/v1/tenant/sales)
         allow read: if canAccessBranchData(tenantId, resource.data);
-        allow create: if isActiveTenantMember(tenantId) &&
-          isTenantUsable(tenantId) &&
+        allow create: if false;
+        allow update: if isTenantUsable(tenantId) &&
+          (isTenantAdmin(tenantId) || isTenantManager(tenantId)) &&
+          canAccessBranchData(tenantId, resource.data) &&
           canAccessBranchData(tenantId, request.resource.data) &&
-          request.resource.data.total is number &&
-          request.resource.data.total >= 0;
-        allow update: if isTenantUsable(tenantId) && (
           (
-            (isTenantAdmin(tenantId) || isTenantManager(tenantId)) &&
-            canAccessBranchData(tenantId, resource.data) &&
-            canAccessBranchData(tenantId, request.resource.data)
-          ) ||
-          (
-            isActiveTenantMember(tenantId) &&
-            canAccessBranchData(tenantId, resource.data) &&
+            !('creditPaid' in request.resource.data) ||
             (
-              (
-                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['creditPaid', 'repayments']) &&
-                request.resource.data.creditPaid is number &&
-                request.resource.data.creditPaid >= resource.data.get('creditPaid', 0)
-              ) ||
-              request.resource.data.diff(resource.data).affectedKeys().size() == 0
+              request.resource.data.creditPaid is number &&
+              request.resource.data.creditPaid >= resource.data.get('creditPaid', 0) &&
+              request.resource.data.creditPaid <= resource.data.get('total', 0) + 0.01
             )
-          )
-        );
+          );
         allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
       }
 
@@ -271,7 +259,8 @@ service cloud.firestore {
     match /payments/{txRef} {
       allow read: if isSuperAdmin() || (
         isAuthenticated() &&
-        resource.data.get('tenantId', '') == request.auth.token.get('tenantId', '__none__')
+        resource.data.get('tenantId', '') == request.auth.token.get('tenantId', '__none__') &&
+        isTenantAdmin(resource.data.get('tenantId', '__none__'))
       );
       allow write: if false;
     }
@@ -279,7 +268,8 @@ service cloud.firestore {
     match /supportTickets/{ticketId} {
       allow read: if isSuperAdmin() || (
         isAuthenticated() &&
-        resource.data.get('tenantId', '') == request.auth.token.get('tenantId', '__none__')
+        resource.data.get('tenantId', '') == request.auth.token.get('tenantId', '__none__') &&
+        isTenantAdmin(resource.data.get('tenantId', '__none__'))
       );
       allow write: if false;
     }

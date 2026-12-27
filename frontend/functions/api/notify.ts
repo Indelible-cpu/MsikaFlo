@@ -30,6 +30,9 @@ function getCorsHeaders(request: Request, env?: Env): Record<string, string> {
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Max-Age': '86400',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
     Vary: 'Origin',
   };
   if (origin && allowlist.includes(origin)) {
@@ -190,7 +193,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         }),
         {
           status: 200,
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         }
       );
     }
@@ -204,7 +207,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           success: false,
           error: 'Failed to parse FIREBASE_SERVICE_ACCOUNT_JSON',
         }),
-        { status: 500, headers: { 'Content-Type': 'application/json' } }
+        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
@@ -217,6 +220,36 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         status: 401,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
+    }
+
+    let businessBrand = 'MsikaFlo POS';
+    if (caller.tenantId) {
+      const tenantUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/tenants/${encodeURIComponent(caller.tenantId)}`;
+      const tenantRes = await fetch(tenantUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+      if (!tenantRes.ok) {
+        return new Response(JSON.stringify({ success: false, error: 'Business workspace not found.' }), {
+          status: 403,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      const tenantDoc = (await tenantRes.json()) as { fields?: Record<string, any> };
+      const tf = tenantDoc.fields || {};
+      const status = String(tf.subscriptionStatus?.stringValue || '');
+      const deletedAt = Number(tf.deletedAt?.integerValue || tf.deletedAt?.doubleValue || 0);
+      const pushEnabled = tf.entitlements?.mapValue?.fields?.pushNotificationsEnabled?.booleanValue === true;
+      if (deletedAt || !['trial', 'active', 'grace'].includes(status)) {
+        return new Response(JSON.stringify({ success: false, error: 'Business subscription is inactive or suspended.' }), {
+          status: 403,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      if (!pushEnabled) {
+        return new Response(JSON.stringify({ success: false, error: 'Push notifications are not enabled on your current plan.' }), {
+          status: 403,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      businessBrand = String(tf.businessName?.stringValue || '').trim() || 'MsikaFlo POS';
     }
 
     // Scope users query to verified tenant when running in SaaS multi-tenant mode
@@ -233,6 +266,16 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     const usersData = usersRes.ok ? ((await usersRes.json()) as any) : { documents: [] };
     const documents = usersData.documents || [];
+    const callerDoc = documents.find((d: any) => d.name?.split('/').pop() === caller.uid);
+    if (caller.tenantId && callerDoc) {
+      const cf = callerDoc.fields || {};
+      if (cf.isSuspended?.booleanValue === true || cf.isActive?.booleanValue === false) {
+        return new Response(JSON.stringify({ success: false, error: 'Staff account is inactive or suspended.' }), {
+          status: 403,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+    }
 
     const tokensToSend: string[] = [];
 
@@ -288,28 +331,28 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         }),
         {
           status: 200,
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         }
       );
     }
 
     // Format notification text based on source
-    let title = '🔔 New Sale — JEF Investment';
+    let title = `🔔 New Sale — ${businessBrand}`;
     let body = '';
     let targetUrl = '/sales';
 
     const formattedAmount = Number(amount || 0).toLocaleString();
 
     if (type === 'SERVING_DUE') {
-      title = '🔔 Daily Serving Due — JEF Investment';
+      title = `🔔 Daily Serving Due — ${businessBrand}`;
       body = `Today's Serving Amount: ${currency} ${formattedAmount}\nClosing in 10 minutes. Please serve/remit this exact calculated amount.`;
       targetUrl = '/pos';
     } else if (type === 'ONLINE_ORDER') {
-      title = '🔔 New Online Order';
+      title = `🔔 New Online Order — ${businessBrand}`;
       body = `Order #: ${orderNumber || 'Online'}\nAmount: ${currency} ${formattedAmount}`;
       targetUrl = '/online-orders';
     } else {
-      title = '🔔 New Sale — JEF Investment';
+      title = `🔔 New Sale — ${businessBrand}`;
       body = `Cashier: ${cashierName || 'Staff'}\nSale #: ${invoiceNumber || 'INV'}\nAmount: ${currency} ${formattedAmount}\nPayment: ${paymentMethod || 'Cash'}`;
       targetUrl = '/sales';
     }
@@ -372,7 +415,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       }),
       {
         status: 200,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       }
     );
   } catch (err: any) {
@@ -384,7 +427,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       }),
       {
         status: 500,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...getCorsHeaders(context.request, context.env), 'Content-Type': 'application/json' },
       }
     );
   }

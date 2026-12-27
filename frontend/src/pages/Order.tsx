@@ -4,7 +4,8 @@ import { useSaleStore } from '../store/dataStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useAuditStore } from '../store/auditStore';
 import { writeBatch, increment } from 'firebase/firestore';
-import { db, tenantDoc } from '../lib/firebase';
+import { auth, db, tenantDoc } from '../lib/firebase';
+import { IS_SAAS_ENABLED, SAAS_API_URL } from '../lib/tenantContext';
 import { TrendingUp, AlertCircle, Package, Printer, Download, Share2, CheckCircle, Trash2, Plus, PencilLine } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -140,20 +141,39 @@ export default function Order() {
 
     setRestocking(true);
     try {
-      const batch = writeBatch(db);
-      activeOrderList.forEach(r => {
-        const ref = tenantDoc('products', r.id);
-        batch.update(ref, { stock: increment(r.reorderAmount), updatedAt: Date.now() });
-      });
-      await Promise.race([
-        batch.commit(),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Network timeout while applying restock.')), 8000),
-        ),
-      ]);
+      if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser) {
+        const token = await auth.currentUser.getIdToken();
+        const res = await fetch(`${SAAS_API_URL}/v1/tenant/inventory/restock`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            items: activeOrderList.map((r) => ({ productId: r.id, quantity: r.reorderAmount })),
+            note: `Smart Order List (${daysToAnalyze}d)`,
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(body.error || 'Server restock request failed.');
+        }
+      } else {
+        const batch = writeBatch(db);
+        activeOrderList.forEach(r => {
+          const ref = tenantDoc('products', r.id);
+          batch.update(ref, { stock: increment(r.reorderAmount), updatedAt: Date.now() });
+        });
+        await Promise.race([
+          batch.commit(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Network timeout while applying restock.')), 8000),
+          ),
+        ]);
+        const summary = activeOrderList.map(r => `${r.name} +${r.reorderAmount}`).join(', ');
+        addLog('RESTOCK_APPLIED', `Restocked ${activeOrderList.length} items: ${summary}`);
+      }
 
-      const summary = activeOrderList.map(r => `${r.name} +${r.reorderAmount}`).join(', ');
-      addLog('RESTOCK_APPLIED', `Restocked ${activeOrderList.length} items: ${summary}`);
       toast.success(`✅ Restocked ${activeOrderList.length} item${activeOrderList.length !== 1 ? 's' : ''} successfully!`);
 
       // Clear list after restock

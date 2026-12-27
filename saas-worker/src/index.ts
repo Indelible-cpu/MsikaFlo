@@ -111,6 +111,9 @@ function jsonResponse(request: Request, env: Env, body: Json, status = 200): Res
   const headers = corsHeaders(request, env);
   headers.set('content-type', 'application/json; charset=utf-8');
   headers.set('cache-control', 'no-store');
+  headers.set('x-content-type-options', 'nosniff');
+  headers.set('x-frame-options', 'DENY');
+  headers.set('referrer-policy', 'no-referrer');
   return new Response(JSON.stringify(body), { status, headers });
 }
 
@@ -574,7 +577,7 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
   suspended: number;
   remindersSent: number;
 }> {
-  const tenants = await fsListAllDocs<TenantRecord>(env, 'tenants');
+  const tenants = await fsListAllDocs<TenantRecord>(env, 'tenants', 50000);
   const nowMs = Date.now();
   const trialGraceDays = Number(env.TRIAL_GRACE_DAYS ?? 0);
   const paidGraceDays = Number(env.PAID_GRACE_DAYS || 5);
@@ -911,13 +914,17 @@ export default {
         const slugDoc = await fsGetDoc<{ tenantId: string }>(env, `storeSlugs/${slug}`);
         if (!slugDoc?.tenantId) return jsonResponse(request, env, { error: 'Storefront not found.' }, 404);
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${slugDoc.tenantId}`);
-        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
-          return jsonResponse(request, env, { error: 'Storefront unavailable.' }, 403);
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended' || !tenant.entitlements?.storefrontEnabled) {
+          return jsonResponse(request, env, { error: 'This storefront is currently unavailable.' }, 403);
         }
 
         const payload = await readJsonBody<any>(request);
+        if (typeof payload.website === 'string' && payload.website.trim().length > 0) {
+          return jsonResponse(request, env, { error: 'Automated submission rejected.' }, 400);
+        }
         const customerName = String(payload.customerName || '').trim().slice(0, 120);
         const customerPhone = String(payload.customerPhone || '').trim().slice(0, 40);
+        const phoneDigits = customerPhone.replace(/[^0-9]/g, '');
         const deliveryMethod = payload.deliveryMethod === 'DELIVERY' ? 'DELIVERY' : 'PICKUP';
         const deliveryAddress = deliveryMethod === 'DELIVERY'
           ? String(payload.deliveryAddress || '').trim().slice(0, 240)
@@ -925,8 +932,8 @@ export default {
         const notes = String(payload.notes || '').trim().slice(0, 500);
         const rawItems = Array.isArray(payload.items) ? payload.items : [];
 
-        if (!customerName || !customerPhone) {
-          return jsonResponse(request, env, { error: 'Customer name and phone number are required.' }, 400);
+        if (!customerName || phoneDigits.length < 7) {
+          return jsonResponse(request, env, { error: 'Customer name and valid phone number are required.' }, 400);
         }
         if (deliveryMethod === 'DELIVERY' && !deliveryAddress) {
           return jsonResponse(request, env, { error: 'Delivery address is required for delivery orders.' }, 400);
@@ -940,6 +947,9 @@ export default {
           fsListAllDocs<Record<string, any>>(env, `tenants/${tenant.id}/products`),
           fsListAllDocs<Record<string, any>>(env, `tenants/${tenant.id}/stationeryServices`),
         ]);
+        if (settingsDoc?.storefrontEnabled === false) {
+          return jsonResponse(request, env, { error: 'Storefront is paused by the store owner.' }, 403);
+        }
 
         const productMap = new Map(rawProducts.map((p) => [p.id, p]));
         const serviceMap = new Map(rawServices.map((s) => [s.id, s]));
@@ -1008,6 +1018,12 @@ export default {
           }
         }
 
+        const minOrder = Number(settingsDoc?.storefrontMinOrder || 0);
+        if (Number.isFinite(minOrder) && minOrder > 0 && subtotal < minOrder) {
+          return jsonResponse(request, env, {
+            error: `Minimum order subtotal is ${String(settingsDoc?.currency || 'MWK')} ${minOrder.toLocaleString()}.`,
+          }, 400);
+        }
         const deliveryFee = deliveryMethod === 'DELIVERY' ? Number(settingsDoc?.storefrontDeliveryFee ?? 2500) : 0;
         const total = subtotal + deliveryFee;
         const currency = String(settingsDoc?.currency || 'MWK');
@@ -1057,17 +1073,35 @@ export default {
         const slug = decodeURIComponent(url.pathname.split('/')[3] || '').toLowerCase();
         const slugDoc = await fsGetDoc<{ tenantId: string }>(env, `storeSlugs/${slug}`);
         if (!slugDoc?.tenantId) return jsonResponse(request, env, { ok: false }, 404);
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${slugDoc.tenantId}`);
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended' || !tenant.entitlements?.storefrontEnabled) {
+          return jsonResponse(request, env, { ok: false }, 403);
+        }
         const body = await readJsonBody<any>(request);
-        const today = String(body.date || new Date().toISOString().slice(0, 10));
+        const rawDate = String(body.date || new Date().toISOString().slice(0, 10)).trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+          return jsonResponse(request, env, { error: 'Invalid analytics date format.' }, 400);
+        }
+        const today = rawDate;
+        const eventType = ['visit', 'cart_add', 'checkout'].includes(String(body.event || ''))
+          ? String(body.event)
+          : '';
+        if (!eventType) {
+          return jsonResponse(request, env, { error: 'Invalid analytics event.' }, 400);
+        }
+        const eventTotal = Number(body.total);
+        const safeTotal = eventType === 'checkout' && Number.isFinite(eventTotal) && eventTotal >= 0 && eventTotal <= 1_000_000_000
+          ? eventTotal
+          : 0;
         const dailyRef = `tenants/${slugDoc.tenantId}/storefrontAnalytics/${today}`;
         const existing = await fsGetDoc<any>(env, dailyRef);
         await fsSetDoc(env, dailyRef, {
           date: today,
-          pageViews: (existing?.pageViews || 0) + (body.event === 'visit' ? 1 : 0),
-          uniqueVisitors: (existing?.uniqueVisitors || 0) + (body.isUniqueToday ? 1 : 0),
-          cartAdds: (existing?.cartAdds || 0) + (body.event === 'cart_add' ? 1 : 0),
-          purchasesInitiated: (existing?.purchasesInitiated || 0) + (body.event === 'checkout' ? 1 : 0),
-          revenuePotential: (existing?.revenuePotential || 0) + (Number(body.total) || 0),
+          pageViews: (existing?.pageViews || 0) + (eventType === 'visit' ? 1 : 0),
+          uniqueVisitors: (existing?.uniqueVisitors || 0) + (eventType === 'visit' && body.isUniqueToday ? 1 : 0),
+          cartAdds: (existing?.cartAdds || 0) + (eventType === 'cart_add' ? 1 : 0),
+          purchasesInitiated: (existing?.purchasesInitiated || 0) + (eventType === 'checkout' ? 1 : 0),
+          revenuePotential: (existing?.revenuePotential || 0) + safeTotal,
           updatedAt: Date.now(),
         });
         return jsonResponse(request, env, { ok: true });
@@ -1107,13 +1141,37 @@ export default {
         const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
         const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
 
-        if (backupTenantId && backupTenantId !== 'legacy' && backupTenantId !== caller.tenantId) {
+        if (!backupTenantId || backupTenantId !== caller.tenantId) {
           return jsonResponse(
             request,
             env,
-            { error: 'This backup belongs to a different business and cannot be imported here.' },
+            { error: 'This backup does not match your business workspace and cannot be imported here.' },
             403,
           );
+        }
+
+        const safeDocId = (rawId: unknown): string => {
+          const clean = String(rawId || '').trim();
+          return /^[a-zA-Z0-9_-]{1,128}$/.test(clean) ? clean : '';
+        };
+
+        const prodCount = Array.isArray(collections.products) ? collections.products.length : 0;
+        const branchCount = Array.isArray(collections.branches) ? collections.branches.length : 0;
+        const empCount = Array.isArray(collections.employees) ? collections.employees.length : 0;
+        if (prodCount > (tenant.entitlements?.maxProducts || 300)) {
+          return jsonResponse(request, env, {
+            error: `Backup contains ${prodCount} products, exceeding your plan limit of ${tenant.entitlements?.maxProducts || 300}.`,
+          }, 403);
+        }
+        if (branchCount > (tenant.entitlements?.maxBranches || 1)) {
+          return jsonResponse(request, env, {
+            error: `Backup contains ${branchCount} branches, exceeding your plan limit of ${tenant.entitlements?.maxBranches || 1}.`,
+          }, 403);
+        }
+        if (empCount > (tenant.entitlements?.maxEmployees || 3)) {
+          return jsonResponse(request, env, {
+            error: `Backup contains ${empCount} employees, exceeding your plan limit of ${tenant.entitlements?.maxEmployees || 3}.`,
+          }, 403);
         }
 
         const allowedTenantCols = new Set([
@@ -1139,8 +1197,8 @@ export default {
           let count = 0;
           for (const item of docs) {
             if (!item || typeof item !== 'object') continue;
-            const docId = String(item.id || '').trim();
-            if (!docId || docId.includes('/')) continue;
+            const docId = safeDocId(item.id);
+            if (!docId) continue;
             const { id: _ignored, ...rest } = item;
             writes.push({ docPath: `tenants/${caller.tenantId}/${col}/${docId}`, data: rest });
             count += 1;
@@ -1148,19 +1206,21 @@ export default {
           if (count > 0) collectionCounts[col] = count;
         }
 
-        for (const [empId, advList] of Object.entries(subcollections.advanceHistory || {})) {
+        for (const [rawEmpId, advList] of Object.entries(subcollections.advanceHistory || {})) {
+          const empId = safeDocId(rawEmpId);
           if (!empId || !Array.isArray(advList)) continue;
           for (const item of advList) {
-            const docId = String(item?.id || '').trim();
+            const docId = safeDocId(item?.id);
             if (!docId) continue;
             const { id: _ignored, ...rest } = item;
             writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/advanceHistory/${docId}`, data: rest });
           }
         }
-        for (const [empId, salList] of Object.entries(subcollections.salaryHistory || {})) {
+        for (const [rawEmpId, salList] of Object.entries(subcollections.salaryHistory || {})) {
+          const empId = safeDocId(rawEmpId);
           if (!empId || !Array.isArray(salList)) continue;
           for (const item of salList) {
-            const docId = String(item?.id || '').trim();
+            const docId = safeDocId(item?.id);
             if (!docId) continue;
             const { id: _ignored, ...rest } = item;
             writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/salaryHistory/${docId}`, data: rest });
@@ -1193,6 +1253,9 @@ export default {
           return jsonResponse(request, env, { error: 'Too many registration attempts. Please try again later.' }, 429);
         }
         const input = await readJsonBody<any>(request);
+        if (typeof input.website === 'string' && input.website.trim().length > 0) {
+          return jsonResponse(request, env, { error: 'Automated registration rejected.' }, 400);
+        }
         const businessName = String(input.businessName || '').trim();
         const businessCategory = String(input.businessCategory || 'Retail & General').trim();
         const city = String(input.city || 'Blantyre').trim();
@@ -1209,9 +1272,38 @@ export default {
 
         if (businessName.length < 2) return jsonResponse(request, env, { error: 'Business name is required.' }, 400);
         if (ownerName.length < 2) return jsonResponse(request, env, { error: 'Owner full name is required.' }, 400);
-        if (!ownerEmail.includes('@')) return jsonResponse(request, env, { error: 'Valid email address is required.' }, 400);
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail)) return jsonResponse(request, env, { error: 'Valid email address is required.' }, 400);
         if (phone.length < 9) return jsonResponse(request, env, { error: 'Valid phone number is required.' }, 400);
         if (password.length < 8) return jsonResponse(request, env, { error: 'Password must be at least 8 characters.' }, 400);
+        const COMMON_WEAK_PASSWORDS = new Set(['12345678', '123456789', '1234567890', 'password', 'password123', 'qwerty123', 'admin123', 'msikaflo']);
+        if (COMMON_WEAK_PASSWORDS.has(password.toLowerCase()) || /^([a-zA-Z0-9])\1+$/.test(password)) {
+          return jsonResponse(request, env, { error: 'Password is too predictable. Please mix letters, numbers, or symbols.' }, 400);
+        }
+
+        if (env.RECAPTCHA_SECRET_KEY) {
+          const captchaToken = String(input.captchaToken || '').trim();
+          if (!captchaToken) {
+            return jsonResponse(request, env, { error: 'Security verification is required.' }, 400);
+          }
+          const verifyRes = await fetch('https://www.google.com/recaptcha/api/siteverify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              secret: env.RECAPTCHA_SECRET_KEY,
+              response: captchaToken,
+              remoteip: clientIp,
+            }),
+          });
+          const verifyData = (await verifyRes.json().catch(() => ({}))) as {
+            success?: boolean;
+            score?: number;
+            action?: string;
+          };
+          const badAction = typeof verifyData.action === 'string' && verifyData.action !== 'register_tenant';
+          if (!verifyData.success || badAction || (typeof verifyData.score === 'number' && verifyData.score < 0.5)) {
+            return jsonResponse(request, env, { error: 'Bot protection verification failed. Please try again.' }, 403);
+          }
+        }
 
         // Abuse guard: 1 free trial per phone number
         const phoneHash = await sha256Hex(phone);
@@ -1224,7 +1316,9 @@ export default {
 
         const pkg = await getPackageConfig(env, packageId);
         const tenantId = `t_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-        let slug = slugify(businessName);
+        const requestedSlug = String(input.slug || '').trim();
+        const sanitizedRequestedSlug = requestedSlug ? slugify(requestedSlug) : '';
+        let slug = sanitizedRequestedSlug.length >= 2 ? sanitizedRequestedSlug : slugify(businessName);
         const slugConflict = await fsGetDoc(env, `storeSlugs/${slug}`);
         if (slugConflict) slug = `${slug}-${tenantId.slice(-4)}`;
 
@@ -1540,120 +1634,6 @@ export default {
         return jsonResponse(request, env, { ok: true });
       }
 
-      if (url.pathname === '/v1/tenant/export' && request.method === 'GET') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only tenant administrators can export business backups.' }, 403);
-        }
-        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
-        if (!tenant || tenant.deletedAt) {
-          return jsonResponse(request, env, { error: 'Business workspace not found.' }, 404);
-        }
-
-        const backupPayload = await buildTenantBackupSnapshot(env, tenant, caller.email, false);
-        const headers = corsHeaders(request, env);
-        headers.set('content-type', 'application/json; charset=utf-8');
-        headers.set('cache-control', 'no-store');
-        const dateTag = new Date(backupPayload.exportedAt).toISOString().slice(0, 10);
-        const safeSlug = slugify(tenant.slug || tenant.businessName || tenant.id);
-        headers.set('content-disposition', `attachment; filename="MsikaFlo_Backup_${safeSlug}_${dateTag}.json"`);
-        return new Response(JSON.stringify(backupPayload, null, 2), { status: 200, headers });
-      }
-
-      if (url.pathname === '/v1/tenant/restore-backup' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only tenant administrators can restore business backups.' }, 403);
-        }
-        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
-        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
-          return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
-        }
-
-        const input = await readJsonBody<{ backup?: Record<string, any> }>(request);
-        const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
-        const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
-
-        if (backupTenantId && backupTenantId !== 'legacy' && backupTenantId !== caller.tenantId) {
-          return jsonResponse(
-            request,
-            env,
-            { error: 'This backup belongs to a different business and cannot be imported here.' },
-            403,
-          );
-        }
-
-        const allowedTenantCols = new Set([
-          'settings',
-          'branches',
-          'products',
-          'media',
-          'sales',
-          'expenses',
-          'stationeryServices',
-          'employees',
-          'auditLogs',
-          'onlineOrders',
-          'storefrontAnalytics',
-          'mraPayments',
-        ]);
-
-        const writes: Array<{ docPath: string; data: Record<string, unknown> }> = [];
-        const collectionCounts: Record<string, number> = {};
-
-        for (const [col, docs] of Object.entries(collections)) {
-          if (!allowedTenantCols.has(col) || !Array.isArray(docs)) continue;
-          let count = 0;
-          for (const item of docs) {
-            if (!item || typeof item !== 'object') continue;
-            const docId = String(item.id || '').trim();
-            if (!docId || docId.includes('/')) continue;
-            const { id: _ignored, ...rest } = item;
-            writes.push({ docPath: `tenants/${caller.tenantId}/${col}/${docId}`, data: rest });
-            count += 1;
-          }
-          if (count > 0) collectionCounts[col] = count;
-        }
-
-        for (const [empId, advList] of Object.entries(subcollections.advanceHistory || {})) {
-          if (!empId || !Array.isArray(advList)) continue;
-          for (const item of advList) {
-            const docId = String(item?.id || '').trim();
-            if (!docId) continue;
-            const { id: _ignored, ...rest } = item;
-            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/advanceHistory/${docId}`, data: rest });
-          }
-        }
-        for (const [empId, salList] of Object.entries(subcollections.salaryHistory || {})) {
-          if (!empId || !Array.isArray(salList)) continue;
-          for (const item of salList) {
-            const docId = String(item?.id || '').trim();
-            if (!docId) continue;
-            const { id: _ignored, ...rest } = item;
-            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/salaryHistory/${docId}`, data: rest });
-          }
-        }
-
-        if (writes.length === 0) {
-          return jsonResponse(request, env, { error: 'Backup file contained no restorable records.' }, 400);
-        }
-
-        const restoredDocs = await fsBatchWriteChunked(env, writes);
-        await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
-          action: 'BACKUP_RESTORED',
-          details: `Admin (${caller.email}) restored ${restoredDocs} record(s) from JSON backup.`,
-          user: caller.email,
-          userId: caller.uid,
-          timestamp: Date.now(),
-        }, false).catch(() => {});
-
-        return jsonResponse(request, env, {
-          ok: true,
-          restoredDocs,
-          collectionCounts,
-        });
-      }
-
       if (url.pathname.match(/^\/v1\/tenant\/users\/[^/]+\/reset-password$/) && request.method === 'POST') {
         const caller = await verifyFirebaseIdToken(request, env);
         if (!caller.tenantId || caller.role !== 'ADMIN') {
@@ -1669,120 +1649,6 @@ export default {
         await adminUpdateUserPasswordAndState(env, targetUid, { password: input.newPassword, revokeTokens: true });
         await fsSetDoc(env, `tenants/${caller.tenantId}/users/${targetUid}`, { requiresPasswordChange: true });
         return jsonResponse(request, env, { ok: true });
-      }
-
-      if (url.pathname === '/v1/tenant/export' && request.method === 'GET') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only tenant administrators can export business backups.' }, 403);
-        }
-        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
-        if (!tenant || tenant.deletedAt) {
-          return jsonResponse(request, env, { error: 'Business workspace not found.' }, 404);
-        }
-
-        const backupPayload = await buildTenantBackupSnapshot(env, tenant, caller.email, false);
-        const headers = corsHeaders(request, env);
-        headers.set('content-type', 'application/json; charset=utf-8');
-        headers.set('cache-control', 'no-store');
-        const dateTag = new Date(backupPayload.exportedAt).toISOString().slice(0, 10);
-        const safeSlug = slugify(tenant.slug || tenant.businessName || tenant.id);
-        headers.set('content-disposition', `attachment; filename="MsikaFlo_Backup_${safeSlug}_${dateTag}.json"`);
-        return new Response(JSON.stringify(backupPayload, null, 2), { status: 200, headers });
-      }
-
-      if (url.pathname === '/v1/tenant/restore-backup' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only tenant administrators can restore business backups.' }, 403);
-        }
-        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
-        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
-          return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
-        }
-
-        const input = await readJsonBody<{ backup?: Record<string, any> }>(request);
-        const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
-        const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
-
-        if (backupTenantId && backupTenantId !== 'legacy' && backupTenantId !== caller.tenantId) {
-          return jsonResponse(
-            request,
-            env,
-            { error: 'This backup belongs to a different business and cannot be imported here.' },
-            403,
-          );
-        }
-
-        const allowedTenantCols = new Set([
-          'settings',
-          'branches',
-          'products',
-          'media',
-          'sales',
-          'expenses',
-          'stationeryServices',
-          'employees',
-          'auditLogs',
-          'onlineOrders',
-          'storefrontAnalytics',
-          'mraPayments',
-        ]);
-
-        const writes: Array<{ docPath: string; data: Record<string, unknown> }> = [];
-        const collectionCounts: Record<string, number> = {};
-
-        for (const [col, docs] of Object.entries(collections)) {
-          if (!allowedTenantCols.has(col) || !Array.isArray(docs)) continue;
-          let count = 0;
-          for (const item of docs) {
-            if (!item || typeof item !== 'object') continue;
-            const docId = String(item.id || '').trim();
-            if (!docId || docId.includes('/')) continue;
-            const { id: _ignored, ...rest } = item;
-            writes.push({ docPath: `tenants/${caller.tenantId}/${col}/${docId}`, data: rest });
-            count += 1;
-          }
-          if (count > 0) collectionCounts[col] = count;
-        }
-
-        for (const [empId, advList] of Object.entries(subcollections.advanceHistory || {})) {
-          if (!empId || !Array.isArray(advList)) continue;
-          for (const item of advList) {
-            const docId = String(item?.id || '').trim();
-            if (!docId) continue;
-            const { id: _ignored, ...rest } = item;
-            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/advanceHistory/${docId}`, data: rest });
-          }
-        }
-        for (const [empId, salList] of Object.entries(subcollections.salaryHistory || {})) {
-          if (!empId || !Array.isArray(salList)) continue;
-          for (const item of salList) {
-            const docId = String(item?.id || '').trim();
-            if (!docId) continue;
-            const { id: _ignored, ...rest } = item;
-            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/salaryHistory/${docId}`, data: rest });
-          }
-        }
-
-        if (writes.length === 0) {
-          return jsonResponse(request, env, { error: 'Backup file contained no restorable records.' }, 400);
-        }
-
-        const restoredDocs = await fsBatchWriteChunked(env, writes);
-        await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
-          action: 'BACKUP_RESTORED',
-          details: `Admin (${caller.email}) restored ${restoredDocs} record(s) from JSON backup.`,
-          user: caller.email,
-          userId: caller.uid,
-          timestamp: Date.now(),
-        }, false).catch(() => {});
-
-        return jsonResponse(request, env, {
-          ok: true,
-          restoredDocs,
-          collectionCounts,
-        });
       }
 
       if (url.pathname.match(/^\/v1\/tenant\/users\/[^/]+$/) && request.method === 'DELETE') {
@@ -1807,120 +1673,6 @@ export default {
           updatedAt: Date.now(),
         });
         return jsonResponse(request, env, { ok: true });
-      }
-
-      if (url.pathname === '/v1/tenant/export' && request.method === 'GET') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only tenant administrators can export business backups.' }, 403);
-        }
-        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
-        if (!tenant || tenant.deletedAt) {
-          return jsonResponse(request, env, { error: 'Business workspace not found.' }, 404);
-        }
-
-        const backupPayload = await buildTenantBackupSnapshot(env, tenant, caller.email, false);
-        const headers = corsHeaders(request, env);
-        headers.set('content-type', 'application/json; charset=utf-8');
-        headers.set('cache-control', 'no-store');
-        const dateTag = new Date(backupPayload.exportedAt).toISOString().slice(0, 10);
-        const safeSlug = slugify(tenant.slug || tenant.businessName || tenant.id);
-        headers.set('content-disposition', `attachment; filename="MsikaFlo_Backup_${safeSlug}_${dateTag}.json"`);
-        return new Response(JSON.stringify(backupPayload, null, 2), { status: 200, headers });
-      }
-
-      if (url.pathname === '/v1/tenant/restore-backup' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only tenant administrators can restore business backups.' }, 403);
-        }
-        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
-        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
-          return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
-        }
-
-        const input = await readJsonBody<{ backup?: Record<string, any> }>(request);
-        const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
-        const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
-
-        if (backupTenantId && backupTenantId !== 'legacy' && backupTenantId !== caller.tenantId) {
-          return jsonResponse(
-            request,
-            env,
-            { error: 'This backup belongs to a different business and cannot be imported here.' },
-            403,
-          );
-        }
-
-        const allowedTenantCols = new Set([
-          'settings',
-          'branches',
-          'products',
-          'media',
-          'sales',
-          'expenses',
-          'stationeryServices',
-          'employees',
-          'auditLogs',
-          'onlineOrders',
-          'storefrontAnalytics',
-          'mraPayments',
-        ]);
-
-        const writes: Array<{ docPath: string; data: Record<string, unknown> }> = [];
-        const collectionCounts: Record<string, number> = {};
-
-        for (const [col, docs] of Object.entries(collections)) {
-          if (!allowedTenantCols.has(col) || !Array.isArray(docs)) continue;
-          let count = 0;
-          for (const item of docs) {
-            if (!item || typeof item !== 'object') continue;
-            const docId = String(item.id || '').trim();
-            if (!docId || docId.includes('/')) continue;
-            const { id: _ignored, ...rest } = item;
-            writes.push({ docPath: `tenants/${caller.tenantId}/${col}/${docId}`, data: rest });
-            count += 1;
-          }
-          if (count > 0) collectionCounts[col] = count;
-        }
-
-        for (const [empId, advList] of Object.entries(subcollections.advanceHistory || {})) {
-          if (!empId || !Array.isArray(advList)) continue;
-          for (const item of advList) {
-            const docId = String(item?.id || '').trim();
-            if (!docId) continue;
-            const { id: _ignored, ...rest } = item;
-            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/advanceHistory/${docId}`, data: rest });
-          }
-        }
-        for (const [empId, salList] of Object.entries(subcollections.salaryHistory || {})) {
-          if (!empId || !Array.isArray(salList)) continue;
-          for (const item of salList) {
-            const docId = String(item?.id || '').trim();
-            if (!docId) continue;
-            const { id: _ignored, ...rest } = item;
-            writes.push({ docPath: `tenants/${caller.tenantId}/employees/${empId}/salaryHistory/${docId}`, data: rest });
-          }
-        }
-
-        if (writes.length === 0) {
-          return jsonResponse(request, env, { error: 'Backup file contained no restorable records.' }, 400);
-        }
-
-        const restoredDocs = await fsBatchWriteChunked(env, writes);
-        await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
-          action: 'BACKUP_RESTORED',
-          details: `Admin (${caller.email}) restored ${restoredDocs} record(s) from JSON backup.`,
-          user: caller.email,
-          userId: caller.uid,
-          timestamp: Date.now(),
-        }, false).catch(() => {});
-
-        return jsonResponse(request, env, {
-          ok: true,
-          restoredDocs,
-          collectionCounts,
-        });
       }
 
       // ── 6b. Transactional POS Sale & Atomic Stock Boundary ─────────────────
@@ -1950,9 +1702,36 @@ export default {
         if (!Array.isArray(saleInput.items) || saleInput.items.length === 0) {
           return jsonResponse(request, env, { error: 'Sale must include at least one line item.' }, 400);
         }
+        for (const item of saleInput.items) {
+          const qty = Number(item?.quantity);
+          if (!Number.isFinite(qty) || qty <= 0) {
+            return jsonResponse(request, env, { error: 'Each sale item must have a quantity greater than 0.' }, 400);
+          }
+          if (item?.unitPrice !== undefined) {
+            const up = Number(item.unitPrice);
+            if (!Number.isFinite(up) || up < 0) {
+              return jsonResponse(request, env, { error: 'Sale item unit price must be non-negative.' }, 400);
+            }
+          }
+          if (item?.discount !== undefined) {
+            const disc = Number(item.discount);
+            if (!Number.isFinite(disc) || disc < 0) {
+              return jsonResponse(request, env, { error: 'Sale item discount must be non-negative.' }, 400);
+            }
+          }
+        }
         const saleTotal = Number(saleInput.total);
         if (!Number.isFinite(saleTotal) || saleTotal < 0) {
           return jsonResponse(request, env, { error: 'Sale total must be a valid non-negative number.' }, 400);
+        }
+        if (saleInput.paymentMethod === 'CREDIT') {
+          if (!tenant.entitlements?.creditsEnabled) {
+            return jsonResponse(request, env, { error: 'Customer credit sales are not included in your current plan.' }, 403);
+          }
+          const creditPaid = Number(saleInput.creditPaid ?? 0);
+          if (!Number.isFinite(creditPaid) || creditPaid < 0 || (saleTotal > 0 && creditPaid >= saleTotal)) {
+            return jsonResponse(request, env, { error: 'Initial credit payment must be non-negative and less than the sale total.' }, 400);
+          }
         }
 
         const callerRole = String(callerUser.role || caller.role || 'CASHIER');
@@ -2214,9 +1993,148 @@ export default {
           }
         }
       }
+
+      if (url.pathname === '/v1/tenant/inventory/restock' && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId) {
+          return jsonResponse(request, env, { error: 'Tenant authentication required.' }, 403);
+        }
+        const [tenant, callerUser] = await Promise.all([
+          fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`),
+          fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${caller.uid}`),
+        ]);
+        if (!tenant || tenant.deletedAt || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
+          return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
+        }
+        const liveRole = String(callerUser?.role || '');
+        if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false || (liveRole !== 'ADMIN' && liveRole !== 'MANAGER')) {
+          return jsonResponse(request, env, { error: 'Admin or Manager permission is required to restock inventory.' }, 403);
+        }
+
+        const input = await readJsonBody<{
+          items?: Array<{ productId?: string; quantity?: number }>;
+          note?: string;
+        }>(request);
+        const rawItems = Array.isArray(input.items) ? input.items : [];
+        if (rawItems.length === 0 || rawItems.length > 200) {
+          return jsonResponse(request, env, { error: 'Provide between 1 and 200 restock items.' }, 400);
+        }
+
+        const qtyByProduct = new Map<string, number>();
+        for (const row of rawItems) {
+          const pid = String(row?.productId || '').trim();
+          const qty = Number(row?.quantity);
+          if (!pid || !/^[a-zA-Z0-9_-]{1,128}$/.test(pid) || !Number.isFinite(qty) || qty <= 0) {
+            return jsonResponse(request, env, { error: 'Each restock line must have a valid productId and positive quantity.' }, 400);
+          }
+          qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + qty);
+        }
+
+        const callerBranch = String(callerUser.branchId || 'main');
+        const nowMs = Date.now();
+        const entries = Array.from(qtyByProduct.entries());
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const tx = await fsBeginTransaction(env);
+          try {
+            const productDocs = await Promise.all(
+              entries.map(([pid]) => fsGetDocTx<any>(env, `tenants/${caller.tenantId}/products/${pid}`, tx)),
+            );
+            const txWrites: Array<{ docPath: string; data: Record<string, unknown>; createOnly?: boolean }> = [];
+            const summaryParts: string[] = [];
+
+            for (let i = 0; i < entries.length; i++) {
+              const [pid, qty] = entries[i];
+              const pDoc = productDocs[i];
+              if (!pDoc) {
+                await fsRollbackTx(env, tx);
+                return jsonResponse(request, env, { error: `Product ${pid} not found.` }, 404);
+              }
+              const productBranch = String(pDoc.branchId || 'main');
+              if (liveRole !== 'ADMIN' && productBranch !== callerBranch) {
+                await fsRollbackTx(env, tx);
+                return jsonResponse(request, env, { error: `Cannot restock product "${pDoc.name || pid}" outside your branch.` }, 403);
+              }
+              const previousStock = Number(pDoc.stock || 0);
+              const nextStock = previousStock + qty;
+              txWrites.push({
+                docPath: `tenants/${caller.tenantId}/products/${pid}`,
+                data: { stock: nextStock, updatedAt: nowMs },
+              });
+              txWrites.push({
+                docPath: `tenants/${caller.tenantId}/inventoryMovements/${crypto.randomUUID()}`,
+                data: {
+                  productId: pid,
+                  productName: pDoc.name || pid,
+                  branchId: productBranch,
+                  type: 'RESTOCK_BATCH',
+                  quantityDelta: qty,
+                  previousStock,
+                  nextStock,
+                  note: String(input.note || '').slice(0, 200),
+                  actorUid: caller.uid,
+                  actorEmail: caller.email,
+                  createdAt: nowMs,
+                },
+                createOnly: true,
+              });
+              summaryParts.push(`${pDoc.name || pid} +${qty}`);
+            }
+
+            await fsCommitTx(env, tx, txWrites);
+            await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
+              action: 'RESTOCK_APPLIED',
+              details: `Restocked ${entries.length} item(s): ${summaryParts.join(', ')}`.slice(0, 500),
+              user: caller.email,
+              userId: caller.uid,
+              timestamp: nowMs,
+            }, false).catch(() => {});
+            return jsonResponse(request, env, { ok: true, count: entries.length });
+          } catch (err) {
+            await fsRollbackTx(env, tx);
+            if (err instanceof FsTxConflictError && attempt < 2) {
+              continue;
+            }
+            if (err instanceof FsTxConflictError) {
+              return jsonResponse(request, env, { error: 'Concurrent inventory update detected. Please retry.' }, 409);
+            }
+            throw err;
+          }
+        }
+      }
+
+      if (url.pathname === '/v1/tenant/me/password-changed' && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId) {
+          return jsonResponse(request, env, { error: 'Tenant authentication required.' }, 403);
+        }
+        const callerUser = await fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${caller.uid}`);
+        if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false) {
+          return jsonResponse(request, env, { error: 'Account is inactive or suspended.' }, 403);
+        }
+        await fsSetDoc(env, `tenants/${caller.tenantId}/users/${caller.uid}`, {
+          requiresPasswordChange: false,
+          passwordChangedAt: Date.now(),
+        });
+        return jsonResponse(request, env, { ok: true });
+      }
+
       if (url.pathname === '/v1/notify' && request.method === 'POST') {
         const caller = await verifyFirebaseIdToken(request, env);
         if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant context missing.' }, 403);
+        const [tenant, callerUser] = await Promise.all([
+          fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`),
+          fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${caller.uid}`),
+        ]);
+        if (!tenant || tenant.deletedAt || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
+          return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
+        }
+        if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false) {
+          return jsonResponse(request, env, { error: 'Staff account is inactive or suspended.' }, 403);
+        }
+        if (!tenant.entitlements?.pushNotificationsEnabled) {
+          return jsonResponse(request, env, { error: 'Push notifications are not enabled on your current plan.' }, 403);
+        }
         const body = await readJsonBody<any>(request);
         const users = await fsListCollection<any>(env, `tenants/${caller.tenantId}/users`, 100);
         const tokens: string[] = [];
@@ -2290,11 +2208,15 @@ export default {
           return jsonResponse(request, env, { error: 'Valid Airtel Money, Mpamba, NBS, or NBM transaction reference is required.' }, 400);
         }
 
-        const recentPayments = await fsListAllDocs<any>(env, 'payments');
-        const duplicateRef = recentPayments.find(
+        const refUpper = reference.toUpperCase();
+        const [upperMatches, exactMatches] = await Promise.all([
+          fsQueryEquals<any>(env, 'payments', [{ field: 'gatewayReferenceUpper', value: refUpper }], 20),
+          fsQueryEquals<any>(env, 'payments', [{ field: 'gatewayReference', value: reference }], 20),
+        ]);
+        const duplicateRef = [...upperMatches, ...exactMatches].find(
           (p) =>
             p.channel === channel &&
-            String(p.gatewayReference || '').trim().toUpperCase() === reference.toUpperCase() &&
+            String(p.gatewayReference || '').trim().toUpperCase() === refUpper &&
             (p.status === 'PENDING_MANUAL' || p.status === 'VERIFIED'),
         );
         if (duplicateRef) {
@@ -2327,6 +2249,7 @@ export default {
           provider: 'external_manual',
           channel,
           gatewayReference: reference,
+          gatewayReferenceUpper: refUpper,
           senderName: String(input.senderName || tenant.ownerName || '').slice(0, 120),
           senderPhone: String(input.senderPhone || tenant.phone || '').slice(0, 40),
           notes: String(input.notes || '').slice(0, 300),
@@ -2746,15 +2669,37 @@ export default {
           const uidMap = new Map<string, string>();
           const tempPasswords: Array<{ email: string; tempPassword: string; role: string }> = [];
           const usersList = Array.isArray(collections.users) ? collections.users : [];
+          const preparedUsers: Array<{ u: any; email: string; role: UserRole; isSuper: boolean; existingUid: string }> = [];
 
           for (const u of usersList) {
             const email = String(u?.email || '').trim().toLowerCase();
             if (!email) continue;
             const role = (['ADMIN', 'MANAGER', 'CASHIER'].includes(u.role) ? u.role : 'CASHIER') as UserRole;
             const isSuper = email === caller.email || superEmails.has(email);
-
             const existingAuth = await adminLookupAuthByEmail(env, email);
-            let uid = existingAuth?.localId || '';
+            if (existingAuth?.customAttributes) {
+              try {
+                const existingClaims = JSON.parse(existingAuth.customAttributes) as Record<string, unknown>;
+                const existingTenantId = typeof existingClaims?.tenantId === 'string' ? existingClaims.tenantId.trim() : '';
+                if (existingTenantId && existingTenantId !== tenantId) {
+                  return jsonResponse(
+                    request,
+                    env,
+                    {
+                      error: `Cannot restore user "${email}": it already belongs to another active business workspace (${existingTenantId}).`,
+                    },
+                    409,
+                  );
+                }
+              } catch {
+                // Ignore malformed legacy customAttributes JSON
+              }
+            }
+            preparedUsers.push({ u, email, role, isSuper, existingUid: existingAuth?.localId || '' });
+          }
+
+          for (const { u, email, role, isSuper, existingUid } of preparedUsers) {
+            let uid = existingUid;
             if (!uid) {
               const tempPw = `MsikaFlo#${crypto.randomUUID().slice(0, 8)}`;
               uid = await adminCreateAuthUser(env, {

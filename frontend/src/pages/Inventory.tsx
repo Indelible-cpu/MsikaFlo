@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { useSettingsStore } from '../store/settingsStore';
 import { useProductStore, type Product } from '../store/cartStore';
 import { useStationeryStore } from '../store/stationeryStore';
+import { hasFeature } from '../lib/entitlements';
 import BarcodeScanner from '../components/BarcodeScanner';
 import StationeryServices from './StationeryServices';
 
@@ -20,7 +21,7 @@ export default function Inventory() {
   const { products, isLoading: productsLoading, addProduct, updateProduct, deleteProduct, loadProducts } = useProductStore();
   const { services: stationeryServices, loadStationeryServices } = useStationeryStore();
   const settings = useSettingsStore();
-  const stationeryEnabled = settings.stationeryServicesEnabled !== false;
+  const stationeryEnabled = settings.stationeryServicesEnabled !== false && hasFeature('stationeryEnabled');
 
   useEffect(() => {
     loadProducts();

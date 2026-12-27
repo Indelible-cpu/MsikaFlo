@@ -101,6 +101,7 @@ export interface Env {
   NBM_BANK_NAME?: string;
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
+  RECAPTCHA_SECRET_KEY?: string;
   // Optional Cloudflare R2 binding if enabled (10GB free, zero egress)
   MEDIA_BUCKET?: R2Bucket;
 }

@@ -9,11 +9,24 @@ service firebase.storage {
       return request.auth != null && request.auth.token.isSuperAdmin == true;
     }
 
-    // Tenant-scoped media uploads (strict tenant boundary + size/type validation)
+    function isActiveTenantMember(tenantId) {
+      return belongsToTenant(tenantId) &&
+        firestore.exists(/databases/(default)/documents/tenants/$(tenantId)/users/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/tenants/$(tenantId)/users/$(request.auth.uid)).data.get('isSuspended', false) != true &&
+        firestore.get(/databases/(default)/documents/tenants/$(tenantId)/users/$(request.auth.uid)).data.get('isActive', true) != false;
+    }
+
+    function isTenantManagerOrAdmin(tenantId) {
+      return isActiveTenantMember(tenantId) &&
+        firestore.get(/databases/(default)/documents/tenants/$(tenantId)/users/$(request.auth.uid)).data.get('role', '') in ['ADMIN', 'MANAGER'];
+    }
+
+    // Tenant-scoped media uploads (strict tenant boundary + active member + size/type validation)
     match /tenants/{tenantId}/{folder}/{fileName} {
-      allow read: if belongsToTenant(tenantId) || isSuperAdmin();
-      allow write: if belongsToTenant(tenantId) &&
+      allow read: if isActiveTenantMember(tenantId) || isSuperAdmin();
+      allow write: if isActiveTenantMember(tenantId) &&
         folder in ['logos', 'maps', 'products', 'profiles', 'employees'] &&
+        (folder == 'profiles' || isTenantManagerOrAdmin(tenantId)) &&
         request.resource.size < 5 * 1024 * 1024 &&
         (
           request.resource.contentType.matches('image/.*') ||

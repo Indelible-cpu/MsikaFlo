@@ -5,6 +5,7 @@ import ProtectedRoute from './components/ProtectedRoute'
 import { useSettingsStore } from './store/settingsStore'
 import { useAuthStore } from './store/authStore'
 import { IS_SAAS_ENABLED } from './lib/tenantContext'
+import { hasFeature } from './lib/entitlements'
 import { lazyWithRetry } from './utils/lazyWithRetry'
 
 // Route-level code splitting — each page is only loaded when visited
@@ -57,7 +58,7 @@ const IndexDispatcher = () => {
 };
 
 const StationeryServicesRedirect = () => {
-  const stationeryEnabled = useSettingsStore((s) => s.stationeryServicesEnabled !== false);
+  const stationeryEnabled = useSettingsStore((s) => s.stationeryServicesEnabled !== false) && hasFeature('stationeryEnabled');
   return <Navigate to={stationeryEnabled ? '/inventory?tab=stationery' : '/inventory'} replace />;
 };
 
@@ -104,12 +105,18 @@ function App() {
                 <Route element={<ProtectedRoute allowedRoles={['ADMIN']} requiredFeature="creditsEnabled" />}>
                   <Route path="credits" element={<CreditManagement />} />
                 </Route>
-                <Route path="employees" element={<Employees />} />
-                <Route path="employees/:id" element={<EmployeeProfile />} />
-                <Route path="employees/:id/history" element={<EmployeeHistory />} />
-                <Route path="employees/:id/payslip" element={<EmployeePayslip />} />
-                <Route path="stationery-services" element={<StationeryServicesRedirect />} />
-                <Route path="reports" element={<Reports />} />
+                <Route element={<ProtectedRoute allowedRoles={['ADMIN']} requiredFeature="payrollEnabled" />}>
+                  <Route path="employees" element={<Employees />} />
+                  <Route path="employees/:id" element={<EmployeeProfile />} />
+                  <Route path="employees/:id/history" element={<EmployeeHistory />} />
+                  <Route path="employees/:id/payslip" element={<EmployeePayslip />} />
+                </Route>
+                <Route element={<ProtectedRoute allowedRoles={['ADMIN']} requiredFeature="stationeryEnabled" />}>
+                  <Route path="stationery-services" element={<StationeryServicesRedirect />} />
+                </Route>
+                <Route element={<ProtectedRoute allowedRoles={['ADMIN']} requiredFeature="fullReportsEnabled" />}>
+                  <Route path="reports" element={<Reports />} />
+                </Route>
                 <Route path="mra-tax" element={<MraTaxTracker />} />
                 <Route path="branches" element={<Branches />} />
               </Route>

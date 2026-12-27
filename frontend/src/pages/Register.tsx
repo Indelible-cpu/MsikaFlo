@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { SAAS_API_URL } from '../lib/tenantContext';
 import { usePlatformLogo } from '../lib/platformBranding';
 import { useAuthStore } from '../store/authStore';
+import { executeRecaptcha, isRecaptchaConfigured } from '../utils/recaptcha';
 import {
   DEFAULT_PUBLIC_PACKAGES,
   getPackageEffectivePricing,
@@ -32,6 +33,8 @@ export default function Register() {
   const initialCycle = (searchParams.get('cycle') === 'annual' ? 'annual' : 'monthly') as 'monthly' | 'annual';
 
   const [businessName, setBusinessName] = useState('');
+  const [customSlug, setCustomSlug] = useState('');
+  const [slugEdited, setSlugEdited] = useState(false);
   const [businessCategory, setBusinessCategory] = useState('Retail & General');
   const [city, setCity] = useState('Blantyre');
   const [ownerName, setOwnerName] = useState('');
@@ -42,6 +45,7 @@ export default function Register() {
   const [packageId, setPackageId] = useState<'basic' | 'professional' | 'enterprise'>(initialPkg);
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>(initialCycle);
   const [agreed, setAgreed] = useState(false);
+  const [websiteTrap, setWebsiteTrap] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [packages, setPackages] = useState<SubscriptionPackageItem[]>(DEFAULT_PUBLIC_PACKAGES);
@@ -59,12 +63,13 @@ export default function Register() {
   }, []);
 
   const previewSlug = useMemo(() => {
-    return (businessName || 'your-business')
+    const raw = slugEdited ? customSlug : businessName;
+    return (raw || 'your-business')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 36) || 'your-business';
-  }, [businessName]);
+  }, [businessName, customSlug, slugEdited]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,11 +94,18 @@ export default function Register() {
 
     setSubmitting(true);
     try {
+      let captchaToken = '';
+      if (isRecaptchaConfigured()) {
+        const captchaRes = await executeRecaptcha('register_tenant');
+        captchaToken = captchaRes.token;
+      }
+
       const res = await fetch(`${SAAS_API_URL}/v1/auth/register-tenant`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           businessName: businessName.trim(),
+          slug: slugEdited ? previewSlug : undefined,
           businessCategory,
           city: city.trim(),
           country: 'Malawi',
@@ -103,6 +115,8 @@ export default function Register() {
           password,
           packageId,
           billingCycle,
+          ...(captchaToken ? { captchaToken } : {}),
+          ...(websiteTrap ? { website: websiteTrap } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -258,11 +272,25 @@ export default function Register() {
             </div>
           </div>
 
-          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-xs text-emerald-900">
-            <Store size={15} className="text-emerald-600 shrink-0" />
-            <span className="truncate">
-              Storefront URL: <strong className="font-mono">/s/{previewSlug}</strong>
-            </span>
+          <div className="px-3.5 py-3 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-900">
+            <div className="flex items-center gap-2 min-w-0">
+              <Store size={15} className="text-emerald-600 shrink-0" />
+              <span className="font-semibold shrink-0">Storefront Link:</span>
+              <span className="font-mono text-emerald-700 truncate">/s/{previewSlug}</span>
+            </div>
+            <div className="flex items-center gap-1.5 w-full sm:w-auto">
+              <input
+                type="text"
+                aria-label="Custom storefront slug"
+                value={slugEdited ? customSlug : previewSlug === 'your-business' ? '' : previewSlug}
+                onChange={(e) => {
+                  setSlugEdited(true);
+                  setCustomSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'));
+                }}
+                placeholder="customize-store-slug"
+                className="w-full sm:w-48 px-2.5 py-1 bg-white border border-emerald-300 rounded-lg text-xs font-mono text-slate-800 focus:ring-2 focus:ring-emerald-500 outline-none"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -342,6 +370,19 @@ export default function Register() {
             </div>
           </div>
 
+          <div aria-hidden="true" className="sr-only">
+            <label htmlFor="company-website-field">Company Website</label>
+            <input
+              id="company-website-field"
+              type="text"
+              name="website"
+              tabIndex={-1}
+              autoComplete="off"
+              value={websiteTrap}
+              onChange={(e) => setWebsiteTrap(e.target.value)}
+            />
+          </div>
+
           <label className="flex items-start gap-2.5 text-xs text-slate-600 cursor-pointer pt-1">
             <input
               type="checkbox"
@@ -375,6 +416,13 @@ export default function Register() {
               </>
             )}
           </button>
+
+          <p className="text-[11px] text-slate-400 text-center flex items-center justify-center gap-1.5">
+            <ShieldCheck size={13} className="text-emerald-600 shrink-0" />
+            <span>
+              Protected by automated bot defense &amp; isolated tenant provisioning.
+            </span>
+          </p>
 
           <div className="text-center text-xs text-slate-500 pt-2 flex items-center justify-between flex-wrap gap-2">
             <span className="inline-flex items-center gap-1">

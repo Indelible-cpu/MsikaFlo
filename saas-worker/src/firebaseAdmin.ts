@@ -713,7 +713,7 @@ export async function adminUpdateUserPasswordAndState(
 export async function adminLookupAuthByEmail(
   env: Env,
   email: string,
-): Promise<{ localId: string; email?: string; disabled?: boolean } | null> {
+): Promise<{ localId: string; email?: string; disabled?: boolean; customAttributes?: string } | null> {
   const { accessToken } = await getAdminAccessToken(env);
   const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:lookup`;
   const res = await fetch(url, {
@@ -725,7 +725,9 @@ export async function adminLookupAuthByEmail(
     body: JSON.stringify({ email: [email.trim().toLowerCase()] }),
   });
   if (!res.ok) return null;
-  const body = (await res.json()) as { users?: Array<{ localId: string; email?: string; disabled?: boolean }> };
+  const body = (await res.json()) as {
+    users?: Array<{ localId: string; email?: string; disabled?: boolean; customAttributes?: string }>;
+  };
   return body?.users?.[0] || null;
 }
 

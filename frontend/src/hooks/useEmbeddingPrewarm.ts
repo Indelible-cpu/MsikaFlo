@@ -18,6 +18,7 @@ import { useEffect, useRef } from 'react';
 import { useProductStore } from '../store/cartStore';
 import { loadMobileNet, cosineSimilarity as _cs } from './useImageEmbedding';
 import { resolveMediaUrl } from '../services/mediaService';
+import { hasFeature } from '../lib/entitlements';
 import { openDB } from 'idb';
 
 export { cosineSimilarity as _cosineSimilarity } from './useImageEmbedding';
@@ -61,8 +62,8 @@ export const useEmbeddingPrewarm = () => {
   const runningRef   = useRef(false);
 
   useEffect(() => {
-    // Don't start if already running, done this session, or no products
-    if (prewarmDone || runningRef.current || products.length === 0) return;
+    // Don't start if AI finder is disabled, already running, done this session, or no products
+    if (!hasFeature('aiFinderEnabled') || prewarmDone || runningRef.current || products.length === 0) return;
 
     const productsWithImages = products.filter(
       p => !p.isService && p.images && p.images.length > 0

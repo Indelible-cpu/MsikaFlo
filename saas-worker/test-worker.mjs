@@ -318,6 +318,7 @@ async function runTests() {
   };
 
   const identityCalls = [];
+  const mockAuthUsersByEmail = new Map();
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (input, init = {}) => {
     const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -329,6 +330,12 @@ async function runTests() {
     }
     if (urlStr.includes('identitytoolkit.googleapis.com')) {
       identityCalls.push({ url: urlStr, body: init.body });
+      if (urlStr.endsWith('/accounts:lookup')) {
+        const reqBody = JSON.parse(String(init.body || '{}'));
+        const emails = Array.isArray(reqBody.email) ? reqBody.email : [];
+        const users = emails.map((em) => mockAuthUsersByEmail.get(String(em).toLowerCase())).filter(Boolean);
+        return new Response(JSON.stringify({ users }), { status: 200 });
+      }
       if (urlStr.endsWith('/accounts')) {
         return new Response(JSON.stringify({ localId: `restored_uid_${identityCalls.length}` }), { status: 200 });
       }
@@ -336,6 +343,33 @@ async function runTests() {
     }
 
     const docPrefix = `https://firestore.googleapis.com/v1/projects/${realEnv.FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+    if (urlStr === `${docPrefix}:runQuery`) {
+      const reqBody = JSON.parse(String(init.body || '{}'));
+      const sq = reqBody.structuredQuery || {};
+      const colId = sq.from?.[0]?.collectionId || '';
+      const rawFilters = sq.where?.compositeFilter?.filters || (sq.where?.fieldFilter ? [sq.where] : []);
+      const filters = rawFilters
+        .map((f) => f.fieldFilter)
+        .filter(Boolean)
+        .map((ff) => ({
+          field: ff.field?.fieldPath,
+          value: decodeFsDoc({ v: ff.value }).v,
+        }));
+      const matched = [];
+      for (const [docPath, doc] of fsDocs.entries()) {
+        if (!docPath.startsWith(`${colId}/`) || docPath.slice(colId.length + 1).includes('/')) continue;
+        const ok = filters.every((fl) => doc.data?.[fl.field] === fl.value);
+        if (ok) {
+          matched.push({
+            document: {
+              name: `projects/${realEnv.FIREBASE_PROJECT_ID}/databases/(default)/documents/${docPath}`,
+              fields: encodeFsFields(doc.data),
+            },
+          });
+        }
+      }
+      return new Response(JSON.stringify(matched.length > 0 ? matched : [{}]), { status: 200 });
+    }
     if (urlStr === `${docPrefix}:beginTransaction`) {
       return new Response(JSON.stringify({ transaction: `tx_${Date.now()}_${Math.random()}` }), { status: 200 });
     }
@@ -732,6 +766,16 @@ async function runTests() {
       console.log('✓ Test 17 Passed: Two-stage Trash, Export, Restore, and Permanent Purge safeguards verified');
 
       // 18. Super Admin & Tenant Admin UI JSON Backup Upload & Restore (no CLI needed)
+      mockAuthUsersByEmail.set('admin@a.com', {
+        localId: 'uid_admin_A',
+        email: 'admin@a.com',
+        customAttributes: JSON.stringify({ tenantId: 't_A', role: 'ADMIN', isSuperAdmin: false }),
+      });
+      mockAuthUsersByEmail.set('cashier@a.com', {
+        localId: 'uid_cashier_A',
+        email: 'cashier@a.com',
+        customAttributes: JSON.stringify({ tenantId: 't_A', role: 'CASHIER', isSuperAdmin: false }),
+      });
       const adminRestoreRes = await worker.fetch(new Request('http://worker.internal/v1/admin/tenants/restore-backup', {
         method: 'POST',
         headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
@@ -779,12 +823,191 @@ async function runTests() {
       assert.equal(tenantRestoreJson.ok, true);
       assert.equal(fsDocs.has('tenants/t_A/products/prod_5'), true);
       console.log('✓ Test 18 Passed: Super Admin & Tenant Admin JSON upload restore verified (with cross-tenant & role guards)');
+
+      // 19. Storefront analytics path traversal & storefront order disabled/minOrder hardening
+      const badDateRes = await worker.fetch(new Request('http://worker.internal/v1/storefront/tenant-a/analytics', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: 'visit', date: '../../users/victim' }),
+      }), realEnv);
+      assert.equal(badDateRes.status, 400);
+
+      setMockDoc('tenants/t_A/settings/global', { companyName: 'Tenant A Shop', storefrontEnabled: true, storefrontMinOrder: 10000, storefrontDeliveryFee: 2500 });
+      const lowOrderRes = await worker.fetch(new Request('http://worker.internal/v1/storefront/tenant-a/orders', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Chisomo',
+          customerPhone: '0999123456',
+          items: [{ productId: 'prod_5', quantity: 1 }],
+        }),
+      }), realEnv);
+      assert.equal(lowOrderRes.status, 400);
+
+      setMockDoc('tenants/t_A/settings/global', { companyName: 'Tenant A Shop', storefrontEnabled: false });
+      const disabledSfRes = await worker.fetch(new Request('http://worker.internal/v1/storefront/tenant-a/orders', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Chisomo',
+          customerPhone: '0999123456',
+          items: [{ productId: 'prod_5', quantity: 1 }],
+        }),
+      }), realEnv);
+      assert.equal(disabledSfRes.status, 403);
+      console.log('✓ Test 19 Passed: Storefront analytics path traversal & storefront disabled/minOrder guards verified');
+
+      // 20. /v1/notify plan gate + /v1/billing/manual-payment duplicate reference check
+      const tA = fsDocs.get('tenants/t_A').data;
+      setMockDoc('tenants/t_A', { ...tA, entitlements: { ...tA.entitlements, pushNotificationsEnabled: false } });
+      const notifyDeniedRes = await worker.fetch(new Request('http://worker.internal/v1/notify', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'SALE', amount: 5000 }),
+      }), realEnv);
+      assert.equal(notifyDeniedRes.status, 403);
+      setMockDoc('tenants/t_A', tA);
+
+      const pay1Res = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packageId: 'professional', billingCycle: 'monthly', channel: 'AIRTEL_MONEY', reference: 'MP261227.REF1' }),
+      }), realEnv);
+      assert.equal(pay1Res.status, 201);
+
+      const payDupRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packageId: 'professional', billingCycle: 'monthly', channel: 'AIRTEL_MONEY', reference: 'mp261227.ref1' }),
+      }), realEnv);
+      assert.equal(payDupRes.status, 409);
+      console.log('✓ Test 20 Passed: /v1/notify push plan gate & manual payment indexed duplicate reference check verified');
+
+      // 21. Transactional /v1/tenant/inventory/restock & /v1/tenant/me/password-changed
+      const cashierRestockRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/inventory/restock', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [{ productId: 'prod_5', quantity: 3 }] }),
+      }), realEnv);
+      assert.equal(cashierRestockRes.status, 403);
+
+      const beforeStock = fsDocs.get('tenants/t_A/products/prod_5').data.stock;
+      const adminRestockRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/inventory/restock', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [{ productId: 'prod_5', quantity: 4 }] }),
+      }), realEnv);
+      assert.equal(adminRestockRes.status, 200);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_5').data.stock, beforeStock + 4);
+
+      setMockDoc('tenants/t_A/users/uid_cashier_A', { ...fsDocs.get('tenants/t_A/users/uid_cashier_A').data, requiresPasswordChange: true });
+      const pwChangedRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/me/password-changed', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}` },
+      }), realEnv);
+      assert.equal(pwChangedRes.status, 200);
+      assert.equal(fsDocs.get('tenants/t_A/users/uid_cashier_A').data.requiresPasswordChange, false);
+      console.log('✓ Test 21 Passed: Transactional restock & password-changed endpoint verified');
+
+      // 22. Admin tenant backup restore blocks email hijacking from another active workspace
+      mockAuthUsersByEmail.set('victim@b.com', {
+        localId: 'uid_victim_B',
+        email: 'victim@b.com',
+        customAttributes: JSON.stringify({ tenantId: 't_B', role: 'ADMIN', isSuperAdmin: false }),
+      });
+      const hijackRes = await worker.fetch(new Request('http://worker.internal/v1/admin/tenants/restore-backup', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          overwrite: true,
+          backup: {
+            ...tenantBackup,
+            tenantId: 't_A',
+            collections: {
+              ...tenantBackup.collections,
+              users: [{ id: 'u_hijack', email: 'victim@b.com', role: 'CASHIER', name: 'Hijack' }],
+            },
+          },
+        }),
+      }), realEnv);
+      assert.equal(hijackRes.status, 409);
+      mockAuthUsersByEmail.delete('victim@b.com');
+      console.log('✓ Test 22 Passed: Super Admin backup restore rejects Auth emails bound to another tenant');
+
+      // 23. Registration CAPTCHA, honeypot, predictable password & security header enforcement
+      assert.equal(hijackRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(hijackRes.headers.get('x-frame-options'), 'DENY');
+
+      const honeypotRegRes = await worker.fetch(new Request('http://worker.internal/v1/auth/register-tenant', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessName: 'Spam Shop',
+          ownerName: 'Bot',
+          ownerEmail: 'bot@example.com',
+          phone: '0999000111',
+          password: 'StrongPassword#2026',
+          website: 'http://spam.invalid',
+        }),
+      }), realEnv);
+      assert.equal(honeypotRegRes.status, 400);
+
+      const weakPwRes = await worker.fetch(new Request('http://worker.internal/v1/auth/register-tenant', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessName: 'Demo Shop',
+          ownerName: 'Test Owner',
+          ownerEmail: 'demo@example.com',
+          phone: '0999000222',
+          password: 'password123',
+        }),
+      }), realEnv);
+      assert.equal(weakPwRes.status, 400);
+
+      const captchaEnv = { ...realEnv, RECAPTCHA_SECRET_KEY: 'test-recaptcha-secret' };
+      const missingCaptchaRes = await worker.fetch(new Request('http://worker.internal/v1/auth/register-tenant', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessName: 'Valid Shop',
+          ownerName: 'Valid Owner',
+          ownerEmail: 'valid@example.com',
+          phone: '0999000333',
+          password: 'StrongPassword#2026',
+        }),
+      }), captchaEnv);
+      assert.equal(missingCaptchaRes.status, 400);
+
+      const fetchWithLowCaptcha = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (u === 'https://www.google.com/recaptcha/api/siteverify') {
+          return new Response(JSON.stringify({ success: true, score: 0.1, action: 'register_tenant' }), { status: 200 });
+        }
+        return fetchWithLowCaptcha(input, init);
+      };
+      const lowScoreCaptchaRes = await worker.fetch(new Request('http://worker.internal/v1/auth/register-tenant', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessName: 'Valid Shop',
+          ownerName: 'Valid Owner',
+          ownerEmail: 'valid@example.com',
+          phone: '0999000333',
+          password: 'StrongPassword#2026',
+          captchaToken: 'low-score-token',
+        }),
+      }), captchaEnv);
+      globalThis.fetch = fetchWithLowCaptcha;
+      assert.equal(lowScoreCaptchaRes.status, 403);
+      console.log('✓ Test 23 Passed: Registration honeypot, predictable password, CAPTCHA score & security headers verified');
     }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (18/18) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (23/23) ---');
 }
 
 runTests().catch((err) => {

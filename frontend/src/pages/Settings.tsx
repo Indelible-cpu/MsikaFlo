@@ -525,7 +525,7 @@ export default function Settings() {
         isActive: editForm.isActive,
         isSuspended: editForm.isSuspended,
       });
-      addLog('USER_UPDATED', `Admin "${user?.name}" updated user "${editTarget.name}" â†’ name: "${editForm.name}", role: ${editForm.role}, branch: ${branchName}, active: ${editForm.isActive}.`);
+      addLog('USER_UPDATED', `Admin "${user?.name}" updated user "${editTarget.name}" -> name: "${editForm.name}", role: ${editForm.role}, branch: ${branchName}, active: ${editForm.isActive}.`);
       toast.success(`User "${editForm.name}" updated successfully!`);
       setEditTarget(null);
     } catch (err: any) {
@@ -840,8 +840,8 @@ export default function Settings() {
         const count = await batchDeleteDocs('sales', isRange);
         totalDeleted += count;
         purgedTargets.push(`sales (${count})`);
+        localStorage.removeItem(tenantStorageKey('msikaflo-cached-sales'));
         if (!isRange) {
-          localStorage.removeItem(tenantStorageKey('msikaflo-cached-sales'));
           localStorage.removeItem(tenantStorageKey('msikaflo_offline_sales_backup'));
           localStorage.removeItem(tenantStorageKey('msikaflo_offline_ops_queue'));
           localStorage.removeItem(tenantStorageKey('msikaflo_offline_stock_conflicts'));
@@ -952,7 +952,7 @@ export default function Settings() {
           iconBg: 'bg-emerald-50 text-emerald-600 border border-emerald-100',
           badge: storefrontForm.storefrontEnabled ? 'Enabled' : 'Disabled',
           badgeColor: storefrontForm.storefrontEnabled ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-gray-100 text-gray-600',
-          visible: isAdmin,
+          visible: isAdmin && hasFeature('storefrontEnabled'),
         },
         {
           id: 'savings',
@@ -972,7 +972,7 @@ export default function Settings() {
           iconBg: 'bg-blue-50 text-blue-600 border border-blue-100',
           badge: settings.stationeryServicesEnabled !== false ? 'Enabled' : 'Disabled',
           badgeColor: settings.stationeryServicesEnabled !== false ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold' : 'bg-gray-100 text-gray-600',
-          visible: isAdmin,
+          visible: isAdmin && hasFeature('stationeryEnabled'),
         },
         {
           id: 'mraTax',
@@ -995,7 +995,7 @@ export default function Settings() {
           description: 'Sale and order alert settings',
           icon: <BellRing size={20} className="text-violet-600" />,
           iconBg: 'bg-violet-50 text-violet-600 border border-violet-100',
-          visible: isAdmin || user?.role === 'MANAGER',
+          visible: (isAdmin || user?.role === 'MANAGER') && hasFeature('pushNotificationsEnabled'),
         },
         {
           id: 'users',
@@ -1306,7 +1306,7 @@ export default function Settings() {
         );
 
       case 'storefront':
-        if (!isAdmin) return null;
+        if (!isAdmin || !hasFeature('storefrontEnabled')) return null;
         return (
           <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
             <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-blue-50 p-4 border-b font-bold text-gray-800 flex items-center justify-between">
@@ -1366,8 +1366,8 @@ export default function Settings() {
                     }
                     className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none bg-white font-semibold text-sm"
                   >
-                    <option value="true">ðŸŸ¢ Active &amp; Accepting Orders</option>
-                    <option value="false">ðŸ”´ Disabled (Under Maintenance)</option>
+                    <option value="true">Active &amp; Accepting Orders</option>
+                    <option value="false">Disabled (Under Maintenance)</option>
                   </select>
                   <p className="text-[11px] text-gray-400 mt-1">
                     Toggle customer browsing &amp; WhatsApp checkout.
@@ -1417,11 +1417,11 @@ export default function Settings() {
                 </div>
               </div>
 
-              {/* Top Announcement / Promo Banner â€” Spacious Multi-line Window */}
+              {/* Top Announcement / Promo Banner - Spacious Multi-line Window */}
               <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200/80 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-bold text-gray-800 flex items-center gap-1.5">
-                    <span>ðŸ“¢ Frontstore Welcome &amp; Top Promo Banner</span>
+                    <span>Frontstore Welcome &amp; Top Promo Banner</span>
                   </label>
                   <span className="text-[11px] text-gray-400 font-mono">
                     {storefrontForm.storefrontBanner.length} chars
@@ -1434,18 +1434,18 @@ export default function Settings() {
                     setStorefrontForm((f) => ({ ...f, storefrontBanner: e.target.value }))
                   }
                   className="w-full p-3 bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary focus:border-transparent outline-none text-sm leading-relaxed resize-y min-h-[85px]"
-                  placeholder="e.g. ðŸ›ï¸ Welcome to Jef Investment Online! Buy directly on WhatsApp for fast pickup or delivery."
+                  placeholder="e.g. Welcome to our Online Store! Order directly on WhatsApp for fast pickup or delivery."
                 />
                 <p className="text-[11px] text-gray-500">
                   Displayed as the welcome announcement at the very top of your storefront. Tap and drag the bottom-right corner to expand the window as needed.
                 </p>
               </div>
 
-              {/* Tagline / About â€” Spacious Multi-line Window */}
+              {/* Tagline / About - Spacious Multi-line Window */}
               <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200/80 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-bold text-gray-800 flex items-center gap-1.5">
-                    <span>ðŸª Store Tagline &amp; About Description</span>
+                    <span>Store Tagline &amp; About Description</span>
                   </label>
                   <span className="text-[11px] text-gray-400 font-mono">
                     {storefrontForm.storefrontAbout.length} chars
@@ -1479,7 +1479,7 @@ export default function Settings() {
         );
 
       case 'notifications':
-        if (!isAdmin && user?.role !== 'MANAGER') return null;
+        if ((!isAdmin && user?.role !== 'MANAGER') || !hasFeature('pushNotificationsEnabled')) return null;
         return (
           <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
             <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-purple-50 p-4 border-b font-bold text-gray-800 flex items-center justify-between">
@@ -1701,7 +1701,7 @@ export default function Settings() {
                     <span className="text-sm font-bold text-gray-500">%</span>
                   </div>
                   <p className="text-[11px] text-gray-400 mt-1">
-                    Recommended: 10% â€“ 20% of net realized profit.
+                    Recommended: 10% - 20% of net realized profit.
                   </p>
                 </div>
 
@@ -1729,7 +1729,7 @@ export default function Settings() {
               <div className="flex items-center justify-between p-4 rounded-xl border bg-gray-50/50 gap-4">
                 <div className="space-y-0.5 flex-1">
                   <div className="text-sm font-bold text-gray-800 flex items-center gap-1.5">
-                    <BellRing size={15} className="text-emerald-600" /> Serving Reminder â€” Minutes Before Closing
+                    <BellRing size={15} className="text-emerald-600" /> Serving Reminder - Minutes Before Closing
                   </div>
                   <div className="text-xs text-gray-500">
                     How many minutes before closing time to send the daily serving/remittance notification to the cashier.
@@ -1783,6 +1783,7 @@ export default function Settings() {
         );
 
       case 'stationery':
+        if (!isAdmin || !hasFeature('stationeryEnabled')) return null;
         if (!isAdmin) return null;
         return (
           <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
@@ -2103,7 +2104,7 @@ export default function Settings() {
                 <tbody className="divide-y">
                   {users.map(u => {
                     const isOnline = Date.now() - (u.lastActiveAt || 0) < 3 * 60 * 1000;
-                    const branchLabel = branches.find(b => b.id === u.branchId)?.name || (u.branchId === 'main' ? 'Main Branch' : u.branchId || 'â€”');
+                    const branchLabel = branches.find(b => b.id === u.branchId)?.name || (u.branchId === 'main' ? 'Main Branch' : u.branchId || '—');
                     const warnCount = (u.warnings || []).length;
                     return (
                       <tr key={u.id} className="hover:bg-gray-50/70 transition">
@@ -2122,8 +2123,8 @@ export default function Settings() {
                         {/* Email */}
                         <td className="p-4 text-gray-500">
                           {u.id === user?.id
-                            ? (user?.email || 'â€”')
-                            : (u.email?.includes('@') ? u.email : 'â€”')}
+                            ? (user?.email || '—')
+                            : (u.email?.includes('@') ? u.email : '—')}
                         </td>
                         {/* Role */}
                         <td className="p-4">
@@ -2405,10 +2406,10 @@ export default function Settings() {
                 </span>
               </div>
               <p className="text-sm text-gray-600 mb-1">
-                Version <strong className="font-mono text-gray-900">v{APP_VERSION}</strong> â€¢ Updated {APP_BUILD_DATE}
+                Version <strong className="font-mono text-gray-900">v{APP_VERSION}</strong> • Updated {APP_BUILD_DATE}
               </p>
               <p className="text-xs text-gray-400">
-                Offline-First PWA â€¢ Service Worker Cache enabled.
+                Offline-First PWA • Service Worker Cache enabled.
               </p>
             </div>
             <button onClick={() => checkForAppUpdates(true)} className="shrink-0 px-6 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-bold hover:bg-blue-700 transition active:scale-95 cursor-pointer shadow-xs">

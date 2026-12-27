@@ -16,6 +16,9 @@ import {
   Fingerprint,
   Sparkles,
   Tag,
+  HelpCircle,
+  Mail,
+  MessageCircle,
 } from 'lucide-react';
 import { SAAS_API_URL } from '../lib/tenantContext';
 import { setCachedPlatformLogo, usePlatformLogo } from '../lib/platformBranding';
@@ -316,6 +319,73 @@ export default function Landing() {
                 </div>
               );
             })}
+          </div>
+        </div>
+      </section>
+
+      {/* FAQ & Onboarding Support */}
+      <section className="py-14 px-4 sm:px-6 border-t border-slate-200 bg-white">
+        <div className="max-w-5xl mx-auto space-y-10">
+          <div className="text-center">
+            <h2 className="text-2xl sm:text-3xl font-black text-slate-900 flex items-center justify-center gap-2">
+              <HelpCircle size={24} className="text-blue-600" />
+              <span>Frequently Asked Questions</span>
+            </h2>
+            <p className="text-sm text-slate-500 mt-2">
+              Answers on offline operations, Malawi payment channels, and multi-branch security.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200">
+              <h3 className="font-bold text-sm text-slate-900 mb-1.5">Does MsikaFlo keep selling if the internet drops?</h3>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                Yes. MsikaFlo caches your catalog locally and signs a 7-day offline lease per terminal. Cashiers can continue ringing sales offline and the sync engine reconciles stock automatically once back online.
+              </p>
+            </div>
+            <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200">
+              <h3 className="font-bold text-sm text-slate-900 mb-1.5">How do I pay after the 14-day free trial?</h3>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                Pay monthly or annually in Malawi Kwacha via Airtel Money, TNM Mpamba, NBS Bank, or National Bank of Malawi (NBM) directly inside your Billing page and upload your transaction reference for fast verification.
+              </p>
+            </div>
+            <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200">
+              <h3 className="font-bold text-sm text-slate-900 mb-1.5">Is my shop data separated from other businesses?</h3>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                Completely. Each business gets its own isolated workspace ID, custom access claims, role permissions (Admin, Manager, Cashier), branch isolation, and full JSON backup export/restore.
+              </p>
+            </div>
+            <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200">
+              <h3 className="font-bold text-sm text-slate-900 mb-1.5">Can customers browse my products online without logging in?</h3>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                Yes. Professional and Enterprise plans include a shareable <span className="font-mono font-semibold">/s/your-shop</span> WhatsApp storefront showing live retail stock while keeping supplier costs strictly private.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-3xl bg-gradient-to-r from-[#0f3ea3] to-[#1d64ec] text-white p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-5 shadow-lg shadow-blue-600/15">
+            <div>
+              <h3 className="text-lg sm:text-xl font-black">Need help migrating products or setting up multiple branches?</h3>
+              <p className="text-xs sm:text-sm text-blue-100 mt-1">
+                Talk directly with Indelible Technologies for onboarding guidance, custom setups, or enterprise demos.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <a
+                href="mailto:indelibletechnologiesmw@gmail.com?subject=MsikaFlo%20Onboarding%20Inquiry"
+                className="px-4 py-2.5 rounded-xl bg-white text-blue-900 font-bold text-xs sm:text-sm inline-flex items-center gap-2 hover:bg-blue-50 transition"
+              >
+                <Mail size={15} />
+                <span>Email Support</span>
+              </a>
+              <Link
+                to="/register?package=professional"
+                className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition"
+              >
+                <MessageCircle size={15} />
+                <span>Start Free Trial</span>
+              </Link>
+            </div>
           </div>
         </div>
       </section>

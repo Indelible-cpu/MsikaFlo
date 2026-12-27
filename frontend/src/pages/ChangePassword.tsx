@@ -87,14 +87,34 @@ export default function ChangePassword() {
       return;
     }
 
-    try {
-      setStatus('PENDING');
-      const reqId = await submitPasswordRequest(user.id, user.name, reason);
-      setRequestId(reqId);
-    } catch(err: any) {
-      setStatus('IDLE');
-      toast.error('Failed to submit request: ' + err.message);
-    }
+      try {
+        setStatus('PENDING');
+        if (isForced) {
+          if (!auth.currentUser) {
+            throw new Error('Active online session required to change your password. Please sign in again.');
+          }
+          await updatePassword(auth.currentUser, newPassword);
+          await clearPasswordChangeFlag(user.id);
+          if (user.email) {
+            await refreshOfflineCachePassword(user.email, newPassword);
+          }
+          setStatus('DONE');
+          toast.success('Password updated securely!');
+          setTimeout(() => {
+            navigate('/');
+          }, 1500);
+          return;
+        }
+        const reqId = await submitPasswordRequest(user.id, user.name, reason);
+        setRequestId(reqId);
+      } catch (err: any) {
+        setStatus('IDLE');
+        const msg =
+          err?.code === 'auth/requires-recent-login'
+            ? 'For security, please log out and log back in before updating your password.'
+            : err?.message || 'Failed to update password.';
+        toast.error(msg);
+      }
   };
 
   if (!user) return null;
@@ -216,7 +236,7 @@ export default function ChangePassword() {
                 disabled={!newPassword || !confirmPassword || newPassword !== confirmPassword || checkPasswordStrength(newPassword).score < 3 || !reason}
                 className="w-full py-3 mt-4 bg-primary text-white rounded-xl font-bold shadow-lg shadow-primary/20 hover:bg-blue-700 disabled:opacity-50 disabled:shadow-none transition active:scale-95"
               >
-                Submit Request
+                {isForced ? 'Save Password & Continue' : 'Submit Request'}
               </button>
             </form>
           ) : status === 'PENDING' ? (

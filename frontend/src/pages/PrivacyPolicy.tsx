@@ -19,48 +19,48 @@ export default function PrivacyPolicy() {
           <div className="flex items-center gap-3 mb-2">
             <ShieldCheck className="text-[#004bb4]" size={28} />
             <div>
-              <h2 className="font-bold text-gray-900 text-base">Privacy & Data Protection Policy</h2>
-              <p className="text-gray-400 text-xs">Last updated: 13 October 2026 • Jurisdiction: Republic of Malawi</p>
+              <h2 className="font-bold text-gray-900 text-base">Privacy &amp; Data Protection Policy</h2>
+              <p className="text-gray-400 text-xs">Last updated: December 2026 • Jurisdiction: Republic of Malawi</p>
             </div>
           </div>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">1. Scope & Commitment</h3>
+            <h3 className="font-bold text-gray-800 mb-2">1. Scope &amp; Commitment</h3>
             <p>
-              Indelible Technologies is committed to safeguarding the privacy and integrity of all operational records managed through the MsikaFlo platform. This Privacy Policy details the capture, retention, processing, and protection of business and personal data within the system.
+              Indelible Technologies is committed to safeguarding the privacy and tenant isolation of all operational records managed through the MsikaFlo SaaS platform. This Privacy Policy explains how business workspace data and storefront customer order details are processed, stored, and protected.
             </p>
           </section>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">2. Information We Collect & Process</h3>
-            <p>MsikaFlo collects only data strictly necessary for enterprise resource planning and point-of-sale functionality:</p>
+            <h3 className="font-bold text-gray-800 mb-2">2. Information We Collect &amp; Process</h3>
+            <p>MsikaFlo collects only data necessary for multi-tenant POS, inventory, billing, and storefront services:</p>
             <ul className="list-disc pl-5 mt-2 space-y-1 text-gray-600">
-              <li><strong>User Identity & Credentials:</strong> Email addresses, display names, assigned roles, branch identifiers, and cryptographic password hashes.</li>
-              <li><strong>Commercial Records:</strong> Sales receipts, credit sales, payment channels (Cash, Airtel Money, Mpamba, NBS, NBM), line items, discounts, and customer billing references.</li>
-              <li><strong>Inventory & Pricing Data:</strong> Product SKUs, categories, supplier costs, retail pricing, stock quantities, and audit adjustments.</li>
-              <li><strong>Human Resource Records:</strong> Employee contact information, national identity references, compensation metrics, emergency contacts, and attendance statuses.</li>
-              <li><strong>Device & Offline Caches:</strong> Local terminal cache keys, offline transaction queues, and Firebase Cloud Messaging (FCM) push tokens for system alerts.</li>
+              <li><strong>User Identity &amp; Credentials:</strong> Email addresses, display names, roles, branch assignments, Firebase Authentication tokens, and optional WebAuthn passkey credentials.</li>
+              <li><strong>Commercial &amp; Tax Records:</strong> Sales receipts, credit ledgers, payment channels (Cash, Airtel Money, Mpamba, NBS, NBM), MRA tax payment logs, and subscription payment proofs.</li>
+              <li><strong>Public Storefront Customer Data:</strong> When customers submit orders on a merchant&apos;s public WhatsApp storefront, customer name, phone number, delivery address, and order notes are collected on behalf of that merchant.</li>
+              <li><strong>Human Resource &amp; Payroll Records:</strong> Employee profiles, compensation history, salary advances, and payslips restricted to authorized tenant administrators.</li>
+              <li><strong>Device &amp; Offline Caches:</strong> Tenant-scoped local caches, offline sales queues, and Firebase Cloud Messaging (FCM) push tokens.</li>
             </ul>
           </section>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">3. Storage, Encryption & Security Architecture</h3>
+            <h3 className="font-bold text-gray-800 mb-2">3. Multi-Tenant Isolation &amp; Security Architecture</h3>
             <p>
-              All remote data is housed within Google Cloud Firestore and Firebase Storage using industry-standard TLS encryption in transit and AES-256 encryption at rest. Offline credentials stored locally on terminals are protected with salted SHA-256 cryptographic hashing. Authentication sessions utilize strict token validation protocols.
+              Every business workspace operates in a logically isolated tenant namespace in Google Cloud Firestore, Firebase Storage, and Cloudflare R2 media storage with strict role and tenant claim enforcement. All network traffic uses TLS encryption, and offline terminal credential caches use salted SHA-256 verification alongside signed offline subscription leases.
             </p>
           </section>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">4. Third-Party Sharing & Commercial Disclosure</h3>
+            <h3 className="font-bold text-gray-800 mb-2">4. Third-Party Infrastructure &amp; Non-Disclosure</h3>
             <p>
-              Indelible Technologies does not trade, rent, monetize, or disclose your enterprise data to third-party advertisers or external data brokers. Data processing is restricted strictly to cloud infrastructure providers (Firebase / Google Cloud) necessary to deliver core platform services.
+              Indelible Technologies never sells or rents business or customer records to advertisers or data brokers. Data processing is strictly limited to cloud infrastructure providers (Google Cloud / Firebase and Cloudflare) required to operate the MsikaFlo service.
             </p>
           </section>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">5. Data Retention & Administrative Control</h3>
+            <h3 className="font-bold text-gray-800 mb-2">5. Backups, Retention &amp; Administrative Control</h3>
             <p>
-              Subscribers maintain administrative sovereignty over their enterprise records. Authorized Administrators may update product catalogues, archive employee files, reconcile credit accounts, or export comprehensive CSV data summaries at any time through the administration dashboards.
+              Authorized tenant administrators may export complete JSON workspace backups, update product catalogs, manage staff access, or request workspace archival at any time. Soft-deleted workspaces held in Trash can be restored or permanently purged by authorized administration.
             </p>
           </section>
 

@@ -19,57 +19,57 @@ export default function TermsOfService() {
           <div className="flex items-center gap-3 mb-2">
             <ShieldCheck className="text-[#004bb4]" size={28} />
             <div>
-              <h2 className="font-bold text-gray-900 text-base">Terms of Service & Usage Agreement</h2>
-              <p className="text-gray-400 text-xs">Last updated: 13 October 2026 • Jurisdiction: Republic of Malawi</p>
+              <h2 className="font-bold text-gray-900 text-base">Terms of Service &amp; Usage Agreement</h2>
+              <p className="text-gray-400 text-xs">Last updated: December 2026 • Jurisdiction: Republic of Malawi</p>
             </div>
           </div>
 
           <section>
             <h3 className="font-bold text-gray-800 mb-2">1. Acceptance of Terms</h3>
             <p>
-              By accessing, installing, or using the MsikaFlo Enterprise Resource Planning (ERP) and Point of Sale (POS) system, you agree to be bound by these Terms of Service. If you do not agree with any part of these terms, you must not use or access this platform.
+              By registering a workspace, accessing, installing, or using the MsikaFlo multi-tenant Point of Sale (POS), inventory, and storefront platform operated by Indelible Technologies, you agree to be bound by these Terms of Service. If you do not agree with any part of these terms, you must not use or access this platform.
             </p>
           </section>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">2. Authorized Business Use & Role-Based Access</h3>
+            <h3 className="font-bold text-gray-800 mb-2">2. Subscriptions, 14-Day Trial &amp; Grace Period</h3>
             <p>
-              MsikaFlo is provided exclusively for authorized business operations, including point-of-sale management, inventory control, stationery services, expense auditing, and employee administration. Access is granted through distinct role levels (Admin, Manager, Cashier). You agree to keep your credentials confidential and accept responsibility for all transactions executed under your authenticated session.
+              New business workspaces receive a 14-day free trial upon registration with no upfront payment required. Upon trial expiration, workspaces enter locked status until a paid monthly or annual subscription plan (Basic, Professional, or Enterprise) is activated. Active paid subscriptions include a 5-day grace period after renewal due dates before workspace access is suspended.
             </p>
           </section>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">3. Offline-First Operations & Data Synchronization</h3>
+            <h3 className="font-bold text-gray-800 mb-2">3. Billing Verification, Refunds &amp; Cancellation</h3>
             <p>
-              MsikaFlo operates using an offline-first architecture. Transactions created while disconnected from the internet are stored locally on the terminal and queued for synchronization. Users agree not to intentionally clear local browser data or cache while offline queues are pending, as this may result in unreconciled transaction records.
+              Subscription payments submitted through Airtel Money, TNM Mpamba, NBS Bank, National Bank of Malawi (NBM), or supported payment gateways are verified against submitted transaction references before renewal credits are applied. Duplicate or fraudulent payment references are rejected. Subscription fees paid for activated billing periods are non-refundable except where duplicate charges are verified by Indelible Technologies support. Administrators may cancel renewal or export a full JSON business backup at any time.
             </p>
           </section>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">4. Data Ownership & Intellectual Property</h3>
+            <h3 className="font-bold text-gray-800 mb-2">4. Authorized Business Use &amp; Role-Based Access</h3>
             <p>
-              All proprietary business data recorded within MsikaFlo—including sales logs, customer ledgers, pricing matrices, and inventory audits—remains the exclusive property of the subscribing business organization. Indelible Technologies operates as a technical service provider and software author, retaining all intellectual property rights over the MsikaFlo platform, underlying software code, branding, and user interface.
+              MsikaFlo is provided exclusively for lawful business operations, including POS sales, stock control, expense tracking, payroll, credit ledgers, and public WhatsApp storefront commerce. Access is partitioned per business tenant and role level (Admin, Manager, Cashier). Subscribers are responsible for managing staff accounts and maintaining credential confidentiality.
             </p>
           </section>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">5. System Availability & Service Levels</h3>
+            <h3 className="font-bold text-gray-800 mb-2">5. Offline-First Operations &amp; Data Synchronization</h3>
             <p>
-              While reasonable efforts are maintained to ensure high uptime and cloud reliability via Google Cloud infrastructure, Indelible Technologies is not liable for operational interruptions resulting from local telecommunications failures, power outages, unauthorized hardware alterations, or third-party network downtime.
+              MsikaFlo supports offline-first POS sales queued locally until connectivity returns. Users must reconnect within lease windows to synchronize queued transactions and must verify terminal clock accuracy. Indelible Technologies is not responsible for unreconciled offline records resulting from clearing browser storage before cloud sync completes.
             </p>
           </section>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">6. Modifications to Terms</h3>
+            <h3 className="font-bold text-gray-800 mb-2">6. Data Ownership, Backups &amp; Trash Retention</h3>
             <p>
-              Indelible Technologies reserves the right to revise these Terms of Service as new modules, legal compliance mandates, or system capabilities are introduced. Continued use of the MsikaFlo platform following publication of changes signifies complete acceptance of updated terms.
+              All proprietary business records recorded within your MsikaFlo workspace remain the exclusive property of the subscribing business organization. Workspaces moved to Trash by platform administration remain recoverable for a limited retention period before permanent purge, after which records cannot be recovered unless restored from an exported JSON backup. Indelible Technologies retains all intellectual property rights over the MsikaFlo software, architecture, and branding.
             </p>
           </section>
 
           <section>
-            <h3 className="font-bold text-gray-800 mb-2">7. Inquiries & Technical Support</h3>
+            <h3 className="font-bold text-gray-800 mb-2">7. System Availability &amp; Support</h3>
             <p>
-              For legal inquiries, terms clarification, or technical assistance regarding MsikaFlo, contact Indelible Technologies via email at{' '}
+              For billing assistance, data restoration, or technical support regarding MsikaFlo, contact Indelible Technologies at{' '}
               <a href="mailto:indelibletechnologiesmw@gmail.com" className="text-[#004bb4] font-semibold hover:underline">
                 indelibletechnologiesmw@gmail.com
               </a>.

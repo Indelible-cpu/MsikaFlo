@@ -1,5 +1,7 @@
 import worker from './src/index.ts';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { SignJWT, exportJWK, importPKCS8 } from 'jose';
 
 // In-memory mock D1Database for local testing
 class MockD1 {
@@ -257,7 +259,115 @@ async function runTests() {
     console.log('✓ Test 8 Passed: Credential management endpoints require authentication');
   }
 
-  console.log('\n--- ALL WORKER SECURITY & INTEGRATION TESTS PASSED (8/8) ---');
+  // Test 9: Tenant passkeysEnabled entitlement & expired trial / deleted tenant enforcement
+  {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const pubJwk = await exportJWK(
+      await crypto.subtle.importKey(
+        'spki',
+        Buffer.from(publicKey.replace(/-----[^-]+-----|\s+/g, ''), 'base64'),
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        true,
+        ['verify'],
+      ),
+    );
+    pubJwk.kid = 'pk-key-1';
+    pubJwk.use = 'sig';
+    pubJwk.alg = 'RS256';
+    const signingKey = await importPKCS8(privateKey, 'RS256');
+    const idToken = await new SignJWT({
+      email: 'admin@t1.com',
+      tenantId: 't_plan_test',
+      role: 'ADMIN',
+      isSuperAdmin: false,
+    })
+      .setProtectedHeader({ alg: 'RS256', kid: 'pk-key-1', typ: 'JWT' })
+      .setSubject('uid_t1_admin')
+      .setAudience(mockEnv.FIREBASE_PROJECT_ID)
+      .setIssuer(`https://securetoken.google.com/${mockEnv.FIREBASE_PROJECT_ID}`)
+      .setIssuedAt()
+      .setExpirationTime('1h')
+      .sign(signingKey);
+
+    let mockTenantFields = {
+      subscriptionStatus: { stringValue: 'active' },
+      entitlements: { mapValue: { fields: { passkeysEnabled: { booleanValue: false } } } },
+    };
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (urlStr.includes('securetoken@system.gserviceaccount.com')) {
+        return new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200 });
+      }
+      if (urlStr === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'mock-tok', expires_in: 3600 }), { status: 200 });
+      }
+      if (urlStr.endsWith('/documents/tenants/t_plan_test/users/uid_t1_admin')) {
+        return new Response(JSON.stringify({
+          fields: { role: { stringValue: 'ADMIN' }, isActive: { booleanValue: true }, isSuspended: { booleanValue: false } },
+        }), { status: 200 });
+      }
+      if (urlStr.endsWith('/documents/tenants/t_plan_test')) {
+        return new Response(JSON.stringify({ fields: mockTenantFields }), { status: 200 });
+      }
+      return origFetch(input, init);
+    };
+
+    try {
+      const pkEnv = {
+        ...mockEnv,
+        FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+          client_email: 'sa@jefinvestment-e1fc1.iam.gserviceaccount.com',
+          private_key: privateKey,
+          project_id: mockEnv.FIREBASE_PROJECT_ID,
+        }),
+      };
+
+      // Basic plan with passkeysEnabled = false blocked on registration options
+      const noPasskeyRes = await worker.fetch(new Request('http://worker.internal/v1/register/options', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${idToken}` },
+      }), pkEnv);
+      assert.equal(noPasskeyRes.status, 403);
+      const noPasskeyBody = await noPasskeyRes.json();
+      assert.match(noPasskeyBody.error, /not enabled on your current plan/);
+
+      // Expired trial rejected even if passkeysEnabled = true
+      mockTenantFields = {
+        subscriptionStatus: { stringValue: 'trial' },
+        trialEndsAt: { integerValue: String(Date.now() - 60000) },
+        entitlements: { mapValue: { fields: { passkeysEnabled: { booleanValue: true } } } },
+      };
+      const expiredTrialRes = await worker.fetch(new Request('http://worker.internal/v1/register/options', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${idToken}` },
+      }), pkEnv);
+      assert.equal(expiredTrialRes.status, 403);
+      const expiredBody = await expiredTrialRes.json();
+      assert.match(expiredBody.error, /inactive or expired/);
+
+      // Active plan with passkeysEnabled = true allowed
+      mockTenantFields = {
+        subscriptionStatus: { stringValue: 'active' },
+        entitlements: { mapValue: { fields: { passkeysEnabled: { booleanValue: true } } } },
+      };
+      const okRes = await worker.fetch(new Request('http://worker.internal/v1/register/options', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${idToken}` },
+      }), pkEnv);
+      assert.equal(okRes.status, 200);
+      console.log('✓ Test 9 Passed: passkeysEnabled plan gate & expired trial rejection verified');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }
+
+  console.log('\n--- ALL WORKER SECURITY & INTEGRATION TESTS PASSED (9/9) ---');
 }
 
 runTests().catch(err => {

@@ -12,6 +12,7 @@ import ShopMapModal from '../components/ShopMapModal';
 import { useImageEmbedding, cosineSimilarity } from '../hooks/useImageEmbedding';
 import { useEmbeddingPrewarm } from '../hooks/useEmbeddingPrewarm';
 import { resolveMediaUrl } from '../services/mediaService';
+import { hasFeature } from '../lib/entitlements';
 import MediaImage from '../components/MediaImage';
 import { toast } from 'sonner';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
@@ -32,6 +33,7 @@ export default function ProductFinder() {
   const { products, loadProducts } = useProductStore();
   const { user } = useAuthStore();
   const isAdmin = user?.role === 'ADMIN';
+  const aiFinderEnabled = hasFeature('aiFinderEnabled');
 
   useEffect(() => {
     loadProducts();
@@ -388,9 +390,16 @@ export default function ProductFinder() {
         />
         <div className="absolute inset-y-0 right-0 pr-3 flex items-center gap-1">
           <button
-            onClick={() => { setImageMatches([]); setCameraModalOpen(true); }}
-            title="Scan product with camera (OCR + AI Image Match)"
-            className="p-2 text-gray-400 hover:text-primary hover:bg-primary/10 rounded-xl transition-colors"
+            onClick={() => {
+              if (!aiFinderEnabled) {
+                toast.info('AI Photo Matching & OCR is included in the Enterprise plan.');
+                return;
+              }
+              setImageMatches([]);
+              setCameraModalOpen(true);
+            }}
+            title={aiFinderEnabled ? 'Scan product with camera (OCR + AI Image Match)' : 'AI Photo Matching requires Enterprise plan'}
+            className={`p-2 rounded-xl transition-colors ${aiFinderEnabled ? 'text-gray-400 hover:text-primary hover:bg-primary/10' : 'text-gray-300 cursor-not-allowed'}`}
           >
             <Camera className="h-6 w-6" />
           </button>

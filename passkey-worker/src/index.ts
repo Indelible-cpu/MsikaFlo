@@ -20,7 +20,13 @@ type Json = Record<string, unknown>;
 const json = (body: Json, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
+    },
   });
 const now = () => Math.floor(Date.now() / 1000);
 const randomId = () => crypto.randomUUID();
@@ -272,15 +278,34 @@ async function verifySuperAdminAuthRecord(env: Env, uid: string, rowEmail?: stri
   }
 }
 
-async function isTenantActiveForAuth(env: Env, tenantId: string | null): Promise<boolean> {
-  if (!tenantId) return true;
+interface TenantPasskeyAccess {
+  active: boolean;
+  passkeysEnabled: boolean;
+}
+
+async function getTenantPasskeyAccess(env: Env, tenantId: string | null): Promise<TenantPasskeyAccess> {
+  if (!tenantId) return { active: true, passkeysEnabled: true };
   const { accessToken } = await serviceAccount(env);
   const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/tenants/${encodeURIComponent(tenantId)}`;
   const result = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
-  if (!result.ok) return false;
+  if (!result.ok) return { active: false, passkeysEnabled: false };
   const doc = await result.json() as { fields?: Record<string, any> };
-  const status = doc.fields?.subscriptionStatus?.stringValue || '';
-  return status !== 'suspended';
+  const fields = doc.fields || {};
+  const deletedAt = Number(fields.deletedAt?.integerValue || fields.deletedAt?.doubleValue || 0);
+  const status = String(fields.subscriptionStatus?.stringValue || '');
+  const trialEndsAt = Number(fields.trialEndsAt?.integerValue || fields.trialEndsAt?.doubleValue || 0);
+  const graceEndsAt = Number(fields.graceEndsAt?.integerValue || fields.graceEndsAt?.doubleValue || 0);
+  const nowMs = Date.now();
+  const expiredTrial = status === 'trial' && trialEndsAt > 0 && nowMs > trialEndsAt;
+  const expiredGrace = status === 'grace' && graceEndsAt > 0 && nowMs > graceEndsAt;
+  const active =
+    !deletedAt &&
+    ['trial', 'active', 'grace'].includes(status) &&
+    !expiredTrial &&
+    !expiredGrace;
+  const entFields = fields.entitlements?.mapValue?.fields || {};
+  const passkeysEnabled = entFields.passkeysEnabled?.booleanValue === true;
+  return { active, passkeysEnabled };
 }
 
 async function createFirebaseCustomToken(env: Env, uid: string, claims?: Record<string, unknown>): Promise<string> {
@@ -365,10 +390,16 @@ export default {
           return response(request, env, { error: 'Too many registration requests. Please wait a minute.' }, 429);
         }
         if (identity.tenantId) {
-          const user = await readFirebaseUser(env, identity.uid, identity.tenantId);
+          const [user, tenantAccess] = await Promise.all([
+            readFirebaseUser(env, identity.uid, identity.tenantId),
+            getTenantPasskeyAccess(env, identity.tenantId),
+          ]);
           if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
-          if (!(await isTenantActiveForAuth(env, identity.tenantId))) {
-            return response(request, env, { error: 'Your business subscription is suspended.' }, 403);
+          if (!tenantAccess.active) {
+            return response(request, env, { error: 'Your business subscription is inactive or expired.' }, 403);
+          }
+          if (!tenantAccess.passkeysEnabled) {
+            return response(request, env, { error: 'Passkeys are not enabled on your current plan.' }, 403);
           }
         }
         const existing = await getUserPasskeys(env, identity.uid);
@@ -403,8 +434,17 @@ export default {
           return response(request, env, { error: 'Too many registration verification attempts. Please wait a minute.' }, 429);
         }
         if (identity.tenantId) {
-          const user = await readFirebaseUser(env, identity.uid, identity.tenantId);
+          const [user, tenantAccess] = await Promise.all([
+            readFirebaseUser(env, identity.uid, identity.tenantId),
+            getTenantPasskeyAccess(env, identity.tenantId),
+          ]);
           if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
+          if (!tenantAccess.active) {
+            return response(request, env, { error: 'Your business subscription is inactive or expired.' }, 403);
+          }
+          if (!tenantAccess.passkeysEnabled) {
+            return response(request, env, { error: 'Passkeys are not enabled on your current plan.' }, 403);
+          }
         }
         const input = await body(request);
         const challengeId = String(input.challengeId || '');
@@ -502,10 +542,16 @@ export default {
           await verifySuperAdminAuthRecord(env, row.user_id, row.user_email);
           customClaims = { role: 'ADMIN', isSuperAdmin: true };
         } else {
-          const user = await readFirebaseUser(env, row.user_id, rowTenantId);
+          const [user, tenantAccess] = await Promise.all([
+            readFirebaseUser(env, row.user_id, rowTenantId),
+            getTenantPasskeyAccess(env, rowTenantId),
+          ]);
           if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
-          if (!(await isTenantActiveForAuth(env, rowTenantId))) {
-            return response(request, env, { error: 'Your business subscription is suspended. Please renew to continue.' }, 403);
+          if (!tenantAccess.active) {
+            return response(request, env, { error: 'Your business subscription is inactive or expired. Please renew to continue.' }, 403);
+          }
+          if (!tenantAccess.passkeysEnabled) {
+            return response(request, env, { error: 'Passkeys are not enabled on your current plan. Sign in with email and password.' }, 403);
           }
           customClaims = { tenantId: rowTenantId, role: user.role || 'CASHIER', isSuperAdmin: false };
         }

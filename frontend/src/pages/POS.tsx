@@ -6,6 +6,7 @@ import { useSyncQueueStore } from '../store/syncQueueStore';
 import { useStationeryStore, type StationeryService } from '../store/stationeryStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useAuthStore } from '../store/authStore';
+import { hasFeature } from '../lib/entitlements';
 import { Search, Plus, Minus, Trash2, AlertCircle, Clock, Save, X, ScanLine, Printer, PlusCircle, Layers, PiggyBank } from 'lucide-react';
 import ReceiptPreviewModal from '../components/ReceiptPreviewModal';
 import BarcodeScanner from '../components/BarcodeScanner';
@@ -66,7 +67,7 @@ export default function POS() {
   const { expenses } = useExpenseStore();
   const { services: stationeryServices, loadStationeryServices } = useStationeryStore();
   const settings = useSettingsStore();
-  const stationeryEnabled = settings.stationeryServicesEnabled !== false;
+  const stationeryEnabled = settings.stationeryServicesEnabled !== false && hasFeature('stationeryEnabled');
   const { user } = useAuthStore();
   const { taxRate, taxName, taxType } = settings;
 
@@ -317,6 +318,20 @@ const playSound = (type: 'success' | 'error') => {
       } else {
         // INCLUSIVE
         taxAmount = baseTotal - (baseTotal / (1 + (taxRate / 100)));
+      }
+    }
+    const checkFinalTotal = taxType === 'EXCLUSIVE' ? baseTotal + taxAmount : baseTotal;
+    if (paymentMethod === 'CREDIT') {
+      if (!hasFeature('creditsEnabled')) {
+        playSound('error');
+        setTxStatus({ type: 'error', message: 'Customer credit sales are not included in your current plan.' });
+        return;
+      }
+      const initPay = Number(creditInitialPayment || 0);
+      if (!Number.isFinite(initPay) || initPay < 0 || (checkFinalTotal > 0 && initPay >= checkFinalTotal)) {
+        playSound('error');
+        setTxStatus({ type: 'error', message: 'Initial credit payment must be 0 or less than the total bill.' });
+        return;
       }
     }
 
@@ -1102,12 +1117,14 @@ const playSound = (type: 'success' | 'error') => {
                     >
                       Bank
                     </button>
-                    <button 
-                      onClick={() => setPaymentMethod('CREDIT')}
-                      className={`py-2 px-3 text-sm font-bold rounded-lg border-2 transition ${paymentMethod === 'CREDIT' ? 'border-primary bg-blue-50 text-primary' : 'border-gray-200 text-gray-600 hover:border-gray-300'}`}
-                    >
-                      Credit
-                    </button>
+                    {hasFeature('creditsEnabled') && (
+                      <button 
+                        onClick={() => setPaymentMethod('CREDIT')}
+                        className={`py-2 px-3 text-sm font-bold rounded-lg border-2 transition ${paymentMethod === 'CREDIT' ? 'border-primary bg-blue-50 text-primary' : 'border-gray-200 text-gray-600 hover:border-gray-300'}`}
+                      >
+                        Credit
+                      </button>
+                    )}
                   </div>
                 </div>
 

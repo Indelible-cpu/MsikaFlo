@@ -1511,12 +1511,16 @@ export default function Layout() {
                       <CreditCard size={20} /> <span>Credit Sales</span>
                     </Link>
                   )}
-                  <Link to="/employees" className={navLinkClass('/employees')}>
-                    <Users size={20} /> <span>Employees & HR</span>
-                  </Link>
-                  <Link to="/reports" className={navLinkClass('/reports')}>
-                    <BarChart3 size={20} /> <span>Reports</span>
-                  </Link>
+                  {hasFeature('payrollEnabled') && (
+                    <Link to="/employees" className={navLinkClass('/employees')}>
+                      <Users size={20} /> <span>Employees & HR</span>
+                    </Link>
+                  )}
+                  {hasFeature('fullReportsEnabled') && (
+                    <Link to="/reports" className={navLinkClass('/reports')}>
+                      <BarChart3 size={20} /> <span>Reports</span>
+                    </Link>
+                  )}
                   {mraTaxEnabled === true && (
                     <Link to="/mra-tax" className={navLinkClass('/mra-tax')}>
                       <Landmark size={20} /> <span>MRA Tax Tracker</span>

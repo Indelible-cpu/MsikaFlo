@@ -258,6 +258,25 @@ async function firestoreRestUpsert(
   }
 }
 
+async function saasSaleKeepalive(sale: any): Promise<boolean> {
+  if (!auth.currentUser || !SAAS_API_URL) return false;
+  try {
+    const token = await auth.currentUser.getIdToken();
+    const res = await fetch(`${SAAS_API_URL}/v1/tenant/sales`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ saleId: sale.id, sale: cleanSalePayload(sale) }),
+      keepalive: true,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 let inFlightConnectivityCheck: Promise<boolean> | null = null;
 let lastConnectivityCheck: { ok: boolean; at: number } | null = null;
 const CONNECTIVITY_CACHE_TTL_MS = 10000;
@@ -710,7 +729,11 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
         });
 
     for (const sale of candidates.slice(-8)) {
-      firestoreRestUpsert('sales', sale.id, cleanSalePayload(sale), { keepalive: true });
+      if (IS_SAAS_ENABLED && SAAS_API_URL) {
+        saasSaleKeepalive(sale);
+      } else {
+        firestoreRestUpsert('sales', sale.id, cleanSalePayload(sale), { keepalive: true });
+      }
     }
   },
 

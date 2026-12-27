@@ -1158,7 +1158,19 @@ export const useAuthStore = create<AuthState>()(
       },
 
       clearPasswordChangeFlag: async (userId) => {
-        await updateDoc(tenantDoc('users', userId), { requiresPasswordChange: false });
+        if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser) {
+          const token = await auth.currentUser.getIdToken();
+          const res = await fetch(`${SAAS_API_URL}/v1/tenant/me/password-changed`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.error || 'Failed to update password requirement status.');
+          }
+        } else {
+          await updateDoc(tenantDoc('users', userId), { requiresPasswordChange: false });
+        }
         const state = get();
         if (state.user && state.user.id === userId) {
           const updatedUser = { ...state.user, requiresPasswordChange: false };

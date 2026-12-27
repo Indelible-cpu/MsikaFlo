@@ -104,6 +104,14 @@ export default function Storefront() {
   const stationeryEnabled = settings.stationeryServicesEnabled !== false;
   const activeServices = isSaaSSlugMode ? remoteServices : stationeryServices;
 
+  useEffect(() => {
+    const shopTitle = (settings.companyName || '').trim();
+    document.title = shopTitle ? `${shopTitle} — Shop Online | MsikaFlo` : 'MsikaFlo Storefront';
+    return () => {
+      document.title = 'MsikaFlo — Business POS, Inventory & WhatsApp Storefront';
+    };
+  }, [settings.companyName]);
+
   // Load settings and stationery services (when enabled) on mount, and record visitor analytics
   useEffect(() => {
     if (!isSaaSSlugMode && !IS_SAAS_ENABLED) {
