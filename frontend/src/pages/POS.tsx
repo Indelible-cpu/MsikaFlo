@@ -12,6 +12,7 @@ import BarcodeScanner from '../components/BarcodeScanner';
 import { generateInvoiceNumber } from '../utils/invoiceNumber';
 import { toast } from 'sonner';
 import { dispatchSalePushNotification } from '../utils/pushNotifications';
+import { beginTransactionWork, endTransactionWork } from '../utils/appSessionGuard';
 import { calcDailyRealizedProfit, getRemittanceAppreciation } from '../utils/profitUtils';
 import {
   validateCartStock,
@@ -339,7 +340,6 @@ const playSound = (type: 'success' | 'error') => {
     const creditCustId = paymentMethod === 'CREDIT' ? customerId : '';
     const creditDue = paymentMethod === 'CREDIT' ? (dueDate || '') : '';
 
-    const { beginTransactionWork, endTransactionWork } = await import('../utils/appSessionGuard');
     setIsSubmitting(true);
     beginTransactionWork();
     try {
@@ -404,13 +404,15 @@ const playSound = (type: 'success' | 'error') => {
         createdAt: txTimestamp,
       });
 
-      const actuallyOnline = useSyncQueueStore.getState().isOnline;
+      const actuallyOnline =
+        useSyncQueueStore.getState().isOnline &&
+        (typeof navigator === 'undefined' || navigator.onLine);
       if (!actuallyOnline) {
         toast.success('Sale saved locally (Offline)', {
           description: 'Stored safely on this device and will auto-sync as soon as internet returns.'
         });
       } else {
-        toast.success('Sale completed & synced');
+        toast.success('Sale completed');
       }
 
       const currentStaff = useAuthStore.getState().user;

@@ -1978,7 +1978,13 @@ export default {
         for (let attempt = 0; attempt < 3; attempt++) {
           const tx = await fsBeginTransaction(env);
           try {
-            const existingSale = await fsGetDocTx<any>(env, `tenants/${caller.tenantId}/sales/${saleId}`, tx);
+            const demandEntries = Array.from(demandMap.entries());
+            const [existingSale, ...productDocs] = await Promise.all([
+              fsGetDocTx<any>(env, `tenants/${caller.tenantId}/sales/${saleId}`, tx),
+              ...demandEntries.map(([productId]) =>
+                fsGetDocTx<any>(env, `tenants/${caller.tenantId}/products/${productId}`, tx),
+              ),
+            ]);
             if (existingSale) {
               await fsRollbackTx(env, tx);
               return jsonResponse(request, env, { ok: true, id: saleId, alreadyExists: true }, 200);
@@ -1999,8 +2005,9 @@ export default {
               },
             ];
 
-            for (const [productId, requestedQty] of demandMap.entries()) {
-              const prod = await fsGetDocTx<any>(env, `tenants/${caller.tenantId}/products/${productId}`, tx);
+            for (let i = 0; i < demandEntries.length; i++) {
+              const [productId, requestedQty] = demandEntries[i];
+              const prod = productDocs[i];
               if (!prod) {
                 await fsRollbackTx(env, tx);
                 return jsonResponse(request, env, {

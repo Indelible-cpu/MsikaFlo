@@ -381,7 +381,10 @@ interface SyncQueueState {
   setPendingSales: (sales: any[]) => void;
   recalculatePending: () => void;
   syncSaleNow: (saleId: string) => Promise<boolean>;
-  syncSaleNowWithResult: (saleId: string) => Promise<{ success: boolean; conflict?: boolean; rejected?: boolean; error?: string }>;
+  syncSaleNowWithResult: (
+    saleId: string,
+    options?: { archiveOnReject?: boolean },
+  ) => Promise<{ success: boolean; conflict?: boolean; rejected?: boolean; error?: string }>;
   syncAll: (force?: boolean, reconnected?: boolean) => Promise<SyncResult>;
   flushOnPageHide: (forceAll?: boolean) => void;
 
@@ -648,7 +651,7 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
     });
   },
 
-  syncSaleNowWithResult: async (saleId: string) => {
+  syncSaleNowWithResult: async (saleId: string, options?: { archiveOnReject?: boolean }) => {
     const backup = getOfflineSalesBackup().find((s) => s.id === saleId);
     if (!backup) return { success: true };
 
@@ -664,6 +667,22 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
       set({ isOnline: true, lastSyncedAt: Date.now(), syncError: null, consecutiveFailures: 0 });
       return { success: true };
     }
+
+    if (options?.archiveOnReject && (result.conflict || result.rejected)) {
+      saveStockConflictRecord(backup, result.error || 'Rejected during cloud sync.');
+      removeSalesFromOfflineBackup([saleId]);
+      const { useSaleStore } = await import('./dataStore');
+      useSaleStore.setState((prev) => ({
+        sales: prev.sales.map((s) =>
+          s.id === saleId ? { ...s, syncStatus: 'conflict' as any } : s,
+        ),
+      }));
+      toast.error(result.conflict ? 'Sale Stock Conflict' : 'Sale Rejected', {
+        description: result.error || `Sale ${backup?.invoiceNumber || saleId} could not sync cleanly and was archived for review.`,
+        duration: 10000,
+      });
+    }
+
     return {
       success: false,
       conflict: result.conflict,

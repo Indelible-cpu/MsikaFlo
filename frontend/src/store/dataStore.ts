@@ -39,6 +39,7 @@ import {
   useSyncQueueStore 
 } from './syncQueueStore';
 import { validateCartStock } from '../utils/stockValidation';
+import { useProductStore } from './cartStore';
 
 // ─── Local Date Utility ───────────────────────────────────────────────────────
 export const getLocalDateString = (d: Date = new Date()): string => {
@@ -703,7 +704,6 @@ export const useSaleStore = create<SaleState>()(
     },
     addSale: async (sale) => {
       // Enforce strict stock limits before persisting or queuing any sale (online or offline)
-      const { useProductStore } = await import('./cartStore');
       const liveProducts = useProductStore.getState().products;
       if (Array.isArray(sale.items) && liveProducts.length > 0) {
         const cartItemsForValidation = sale.items.map((item: any) => ({
@@ -779,12 +779,12 @@ export const useSaleStore = create<SaleState>()(
         newSale.creditPaid = 0;
       }
 
-      const applyOptimisticStockDeduction = async (queueFirestoreFallback: boolean) => {
-        const { useProductStore } = await import('./cartStore');
+      const applyOptimisticStockDeduction = (queueFirestoreFallback: boolean) => {
         if (Array.isArray(sale.items)) {
+          const productStore = useProductStore.getState();
           sale.items.forEach((item: any) => {
             if (!item.isService && !item.isOther && item.productId && !item.productId.startsWith('other_') && !item.productId.startsWith('stationery_')) {
-              useProductStore.getState().decrementStockOptimistic(item.productId, item.quantity);
+              productStore.decrementStockOptimistic(item.productId, item.quantity);
               if (queueFirestoreFallback) {
                 const invRef = tenantDoc('products', item.productId);
                 updateDoc(invRef, { stock: increment(-item.quantity) }).catch(e => {
@@ -795,7 +795,7 @@ export const useSaleStore = create<SaleState>()(
               item.materialsConsumed.forEach((mat: any) => {
                 const matId = mat.inventoryItemId || mat.productId;
                 const matQty = (mat.quantityPerUnit || mat.quantityUsed || 1) * item.quantity;
-                useProductStore.getState().decrementStockOptimistic(matId, matQty);
+                productStore.decrementStockOptimistic(matId, matQty);
                 if (queueFirestoreFallback) {
                   const invRef = tenantDoc('products', matId);
                   updateDoc(invRef, { stock: increment(-matQty) }).catch(e => {
@@ -815,48 +815,10 @@ export const useSaleStore = create<SaleState>()(
         useSyncQueueStore.getState().isOnline &&
         (typeof navigator === 'undefined' || navigator.onLine);
 
-      // Step 1: Save to durable emergency offline backup BEFORE attempting network write
+      // Step 1: Persist durably to local emergency backup before returning so POS checkout is instant
       saveSaleToOfflineBackup(saleId, newSale);
 
-      if (canSubmitOnline) {
-        const result = await useSyncQueueStore.getState().syncSaleNowWithResult(saleId);
-        if (result.success) {
-          removeSalesFromOfflineBackup([saleId]);
-          const syncedRecord = {
-            ...newSale,
-            syncStatus: 'synced' as const,
-            branch: branchId,
-          };
-          set((state) => {
-            const nextSales = [syncedRecord as any, ...state.sales.filter(s => s.id !== saleId)];
-            saveSalesToCache(nextSales, true);
-            return { sales: nextSales };
-          });
-          await applyOptimisticStockDeduction(false);
-          return;
-        }
-
-        if (result.conflict || result.rejected) {
-          removeSalesFromOfflineBackup([saleId]);
-          throw new Error(result.error || 'Insufficient stock to complete this sale.');
-        }
-
-        // Network/timeout fallback: keep in offline backup so it syncs atomically via worker on reconnect
-        const pendingRecord = {
-          ...newSale,
-          syncStatus: 'pending' as const,
-          branch: branchId,
-        };
-        set((state) => {
-          const nextSales = [pendingRecord as any, ...state.sales.filter(s => s.id !== saleId)];
-          saveSalesToCache(nextSales, true);
-          return { sales: nextSales };
-        });
-        await applyOptimisticStockDeduction(false);
-        throw new Error('OFFLINE_QUEUED');
-      }
-
-      // Offline or legacy path
+      // Step 2: Update local sales store & product stock optimistically right away
       const optimisticRecord = {
         ...newSale,
         syncStatus: 'pending' as const,
@@ -864,16 +826,17 @@ export const useSaleStore = create<SaleState>()(
       };
       set((state) => {
         const nextSales = [optimisticRecord as any, ...state.sales.filter(s => s.id !== saleId)];
-        saveSalesToCache(nextSales, true);
+        saveSalesToCache(nextSales);
         return { sales: nextSales };
       });
-      await applyOptimisticStockDeduction(!isSaaSTransactional);
+      applyOptimisticStockDeduction(!isSaaSTransactional);
 
-      if (isSaaSTransactional) {
-        throw new Error('OFFLINE_QUEUED');
+      // Step 3: Upload to cloud in the background without blocking the cashier
+      if (canSubmitOnline) {
+        useSyncQueueStore.getState().syncSaleNowWithResult(saleId, { archiveOnReject: true }).catch(() => {});
+      } else if (!isSaaSTransactional) {
+        useSyncQueueStore.getState().syncSaleNow(saleId).catch(() => {});
       }
-
-      useSyncQueueStore.getState().syncSaleNow(saleId).catch(() => {});
     },
     restoreStationeryMaterials: async (saleId) => {
       try {
