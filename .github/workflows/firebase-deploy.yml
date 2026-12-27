@@ -104,9 +104,11 @@ jobs:
           secrets: |
             FIREBASE_SERVICE_ACCOUNT_JSON
             OFFLINE_LEASE_SECRET
+            RECAPTCHA_SECRET_KEY
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JEFINVESTMENT }}
           OFFLINE_LEASE_SECRET: ${{ secrets.SAAS_OFFLINE_LEASE_SECRET }}
+          RECAPTCHA_SECRET_KEY: ${{ secrets.RECAPTCHA_SECRET_KEY }}
 
       - name: Set up Firebase credentials
         env:
