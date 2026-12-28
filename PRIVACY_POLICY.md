@@ -1,47 +1,55 @@
 # MsikaFlo Privacy Policy
 
-**Status: DRAFT — LEGAL AND TECHNICAL VERIFICATION REQUIRED BEFORE PUBLICATION**  
+**Status: LEGAL AND TECHNICAL VERIFICATION REQUIRED — NOT YET APPROVED FOR CUSTOMER ACCEPTANCE**  
 **Provider:** Indelible Technologies  
-**Product:** MsikaFlo  
-**Version:** 0.1-draft  
-**Effective date:** To be set after approval  
-**Contact:** indelibletechnologiesmw@gmail.com
+**Product:** MsikaFlo hosted SaaS  
+**Version:** 1.0-review  
+**Effective date:** To be inserted after approval  
+**Privacy contact:** indelibletechnologiesmw@gmail.com
 
 ## 1. Purpose and scope
-This Policy explains how personal information may be handled when people visit, register for or use MsikaFlo, including business owners, employees, customers and authorised users. It must be read with the applicable Terms of Service and any data-processing agreement.
+This Policy describes how personal information may be processed when people visit, register for or use MsikaFlo. This includes business owners, tenant administrators, employees, customers, suppliers and other authorised users. It must be read with the Terms of Service and any applicable data-processing agreement.
 
-## 2. Who is responsible
-The roles of Indelible Technologies and each tenant business depend on the processing activity. A tenant generally determines why it collects information about its own customers and staff; Indelible Technologies may process that information to host and operate MsikaFlo. Indelible Technologies may separately act as a controller for account administration, billing, security and support information. These roles must be confirmed for each processing activity and reflected in the final data-processing terms.
+## 2. Parties and roles
+The role of each party depends on the processing purpose. A tenant business will generally determine why it collects and uses personal information about its own customers, employees and suppliers. In those activities, the tenant may act as data controller and Indelible Technologies may act as its data processor when hosting and supporting the service. Indelible Technologies may separately act as a controller for its own customer account administration, billing, service security, support and legal-compliance records. The actual allocation must be confirmed and documented in a data-processing agreement.
 
-## 3. Information that may be processed
-Depending on enabled features and how a tenant configures the service, information may include account names, email addresses, telephone numbers, authentication and security logs, business profile details, sales and inventory records, customer and supplier records, staff details, transaction references, support requests, device and diagnostic information, and uploaded files. Do not assume every tenant uses every feature. The application’s actual data flows must be verified before this list is finalised.
+## 3. Categories of information
+Depending on features enabled and tenant use, MsikaFlo may process:
+- account and identity information, such as names, email addresses, telephone numbers and role details;
+- tenant business profile, branch, staff and supplier information;
+- sales, stock, inventory, invoice, credit and transaction records;
+- customer contact and delivery details entered by a tenant;
+- payment references and payment-verification records (not mobile-money PINs or passwords);
+- authentication, access, audit, device, diagnostic and security logs;
+- support requests, communications and uploaded evidence or files.
 
-## 4. Purposes
-Information may be used to create and secure accounts; provide POS, inventory, sales, reporting and related features; process and verify payments; provide support; prevent fraud and abuse; maintain backups and service reliability; communicate service and legal notices; comply with legal obligations; and resolve disputes.
+This list must be checked against the live application, database schemas, logs, offline storage and connected services before publication. Do not collect or upload personal information that is not necessary for the relevant purpose.
 
-## 5. Lawful basis and notices
-The appropriate lawful basis depends on the processing purpose and the party acting as controller. Where consent is required, it must be freely given, specific, informed and withdrawable as required by law. Tenant businesses are responsible for providing appropriate notices and obtaining permissions for information they enter into MsikaFlo. The final policy must map each purpose to its applicable lawful basis after legal review.
+## 4. Purposes and lawful grounds
+Information may be processed to create and administer accounts; provide POS, inventory, sales and reporting features; verify payments and manage subscriptions; provide technical support; secure and troubleshoot the service; prevent fraud; maintain backups; communicate operational or legal notices; comply with legal obligations; and establish or defend legal claims.
 
-## 6. Sharing and service providers
-Information may be accessible to authorised users within the relevant tenant, Indelible Technologies personnel who need access for support or security, and infrastructure or service providers used to operate the platform. Disclosures may also be made where required by law or necessary to protect rights and safety. The final policy must identify relevant processors and cross-border transfers based on the actual production configuration; no provider, country or safeguard should be named without verification.
+The controller responsible for each activity must identify and document the applicable lawful ground under Malawi law. Consent must not be used as a blanket substitute for another appropriate lawful ground, and where consent is relied upon it must meet statutory requirements and be capable of withdrawal as required by law.
+
+## 5. Notices and individual rights
+At or before collection, the responsible controller must provide the information required by applicable law, including its identity and contact details, purposes and lawful grounds, relevant retention information, individual rights, complaint route and any intended transfer outside Malawi. Individuals may have rights under applicable law to access, correct, erase or otherwise exercise control over their personal information. Requests about a tenant's customer or staff records should normally be directed to that tenant, with Indelible Technologies assisting the controller as required. Requests about Indelible Technologies' own controller activities may be sent to the privacy contact above. Identity verification may be required.
+
+## 6. Service providers and international transfers
+MsikaFlo may rely on hosting, database, authentication, communications, monitoring, storage and other technology providers. The actual provider list, data locations, sub-processors, access locations and contractual safeguards must be verified against the production configuration before this Policy is published. Where personal data is transferred from Malawi to another country or international organisation, the responsible controller and processor must document and satisfy the applicable statutory transfer conditions. Do not infer the storage country solely from the provider's brand.
 
 ## 7. Security
-We use administrative, technical and organisational safeguards appropriate to the service and the risks. No internet service can guarantee absolute security. The final policy must describe only controls that have been verified in the deployed system, including encryption, access controls, backups, monitoring and incident response.
+Indelible Technologies applies technical and organisational safeguards appropriate to the risks and the nature of the service. Specific claims about encryption, access control, backups, monitoring, offline caches and incident response must match the controls actually deployed and independently checked. No internet-connected service can guarantee absolute security.
 
-## 8. Retention and deletion
-Information is retained only for as long as reasonably necessary for the stated purposes, contractual needs, security, dispute resolution and applicable legal obligations. Retention periods vary by record type and must be confirmed against actual backup, accounting and tenant offboarding practices. Tenant data deletion and export requests should be handled through documented procedures, subject to lawful retention requirements.
+## 8. Retention, export and deletion
+Personal information should be retained only for as long as necessary for its stated purpose, contractual obligations, security, dispute resolution and applicable legal requirements. Retention periods differ by record type. The company must approve and publish a retention schedule covering tenant records, payment and accounting records, support tickets, security logs, backups, offline copies and closed tenants. Data export, deletion and backup expiry must follow documented procedures and any lawful retention requirement.
 
-## 9. Individual rights and requests
-Depending on applicable law, individuals may have rights to request access, correction, deletion, restriction, objection, portability or withdrawal of consent. Requests should be directed to the tenant business where it controls the relevant records, or to Indelible Technologies where it controls the processing. We will assist the responsible party as required by law. Identity verification may be required before responding.
+## 9. Personal-data incidents
+The parties must maintain an incident-response process. The Data Protection Act, 2024 provides for notification by a controller to the Authority within 72 hours of becoming aware of a personal-data breach, and notification to affected data subjects within 72 hours where the breach is of high risk; a processor must notify the controller within the statutory period. The responsible parties must assess each incident, preserve records, mitigate harm and make notifications as required by law. Operational playbooks and contracts must allow the parties to meet these duties.
 
-## 10. Children
-MsikaFlo is a business service and is not designed for independent use by children. Tenant businesses must not enter children’s personal information unless they have a lawful basis and have met all applicable safeguards and notice requirements.
+## 10. Children and sensitive information
+MsikaFlo is a business service and is not intended for independent use by children. Tenants must not enter children's or other sensitive personal information unless they have a lawful basis and have implemented the safeguards required by law. The product's actual collection of national identifiers, biometric-related credentials or other sensitive categories must be specifically verified and described accurately.
 
-## 11. Incidents and complaints
-We maintain procedures for handling suspected personal-data incidents. Notifications to regulators and affected individuals will be made within the periods and in the manner required by applicable law. To raise a privacy concern, contact **indelibletechnologiesmw@gmail.com**.
-
-## 12. Changes
-We may update this Policy by publishing a new version and effective date. Where required, affected users will be notified and fresh acknowledgement or consent will be obtained.
+## 11. Complaints and changes
+Privacy concerns may be sent to indelibletechnologiesmw@gmail.com. Individuals may also have a right to complain to the Malawi Data Protection Authority. We may revise this Policy by issuing a new version and effective date and will provide notice or seek renewed acknowledgement/consent where required.
 
 ---
-**Legal and technical review required:** Verify actual Firebase/Cloudflare and other service-provider data flows, data-controller/processor roles, lawful bases, international transfers, retention periods, security statements, rights-handling procedures and applicable Malawi Data Protection Act requirements before publication.
+**Approval gate:** Verify production data flows, Firebase/Cloudflare configurations, providers and data locations, offline/device caches, data categories (including national IDs and passkey metadata), lawful grounds, controller/processor allocation, international-transfer mechanism, registration obligations, retention schedule, rights-handling, security controls and incident-response procedures. Obtain Malawi data-protection legal review before publication.
