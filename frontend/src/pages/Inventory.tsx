@@ -21,7 +21,8 @@ export default function Inventory() {
   const { products, isLoading: productsLoading, addProduct, updateProduct, deleteProduct, loadProducts } = useProductStore();
   const { services: stationeryServices, loadStationeryServices } = useStationeryStore();
   const settings = useSettingsStore();
-  const stationeryEnabled = settings.stationeryServicesEnabled !== false && hasFeature('stationeryEnabled');
+  const servicesEnabled = settings.servicesEnabled !== false;
+  const stationeryEnabled = servicesEnabled && settings.stationeryServicesEnabled !== false && hasFeature('stationeryEnabled');
 
   useEffect(() => {
     loadProducts();
@@ -80,12 +81,14 @@ export default function Inventory() {
   });
 
   useEffect(() => {
-    if (!stationeryEnabled && activeTab === 'Stationery Services') {
+    if (!servicesEnabled && (activeTab === 'Services' || activeTab === 'Stationery Services')) {
+      setActiveTab('All');
+    } else if (!stationeryEnabled && activeTab === 'Stationery Services') {
       setActiveTab('All');
     } else if (stationeryEnabled && searchParams.get('tab') === 'stationery') {
       setActiveTab('Stationery Services');
     }
-  }, [stationeryEnabled, searchParams, activeTab]);
+  }, [servicesEnabled, stationeryEnabled, searchParams, activeTab]);
   const [showModal, setShowModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
@@ -98,11 +101,14 @@ export default function Inventory() {
   const CATEGORIES = Array.from(new Set([
     'Accessories',
     ...(stationeryEnabled ? ['Stationery Items', 'Stationery Service'] : []),
-    'Services',
-    ...products.map(p => (stationeryEnabled && p.category === 'Stationery') ? 'Stationery Items' : p.category)
+    ...(servicesEnabled ? ['Services'] : []),
+    ...products
+      .filter(p => servicesEnabled || !p.isService)
+      .map(p => (stationeryEnabled && p.category === 'Stationery') ? 'Stationery Items' : p.category)
   ])).filter(c => c && c !== 'General' && c !== 'Other' && c !== 'Smartphones');
 
   const filtered = products.filter(p => {
+    if (!servicesEnabled && p.isService && !p.isEquipment) return false;
     const q = search.toLowerCase();
     const matchSearch = (p.name || '').toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q);
     const matchCat = catFilter === 'All' || p.category === catFilter;
@@ -375,7 +381,7 @@ export default function Inventory() {
         {([
           'All',
           'Products',
-          'Services',
+          ...(servicesEnabled ? ['Services' as const] : []),
           'Equipment',
           ...(stationeryEnabled ? ['Stationery Services' as const] : []),
         ] as const).map(tab => (
@@ -656,7 +662,7 @@ export default function Inventory() {
               )}
               {/* Is Service / Equipment checkboxes */}
               <div className="space-y-2">
-                {!form.isEquipment && (
+                {!form.isEquipment && (servicesEnabled || form.isService) && (
                   <div className="flex items-center gap-3 p-3 bg-purple-50 border border-purple-100 rounded-lg">
                     <input type="checkbox" id="isService" name="isService" checked={form.isService} onChange={e => {
                       const checked = e.target.checked;

@@ -52,6 +52,7 @@ const DEFAULT_STOREFRONT_SETTINGS = {
   storefrontDeliveryFee: 2500,
   storefrontMinOrder: 0,
   storefrontAbout: '',
+  servicesEnabled: true,
   stationeryServicesEnabled: true,
 };
 
@@ -101,7 +102,8 @@ export default function Storefront() {
   const [orderSubmitting, setOrderSubmitting] = useState(false);
   const [completedOrder, setCompletedOrder] = useState<{ id: string; total: number } | null>(null);
 
-  const stationeryEnabled = settings.stationeryServicesEnabled !== false;
+  const servicesEnabled = settings.servicesEnabled !== false;
+  const stationeryEnabled = servicesEnabled && settings.stationeryServicesEnabled !== false;
   const activeServices = isSaaSSlugMode ? remoteServices : stationeryServices;
 
   useEffect(() => {
@@ -218,7 +220,8 @@ export default function Storefront() {
 
   // Combine products and stationery services (when enabled) into a unified storefront catalog
   const catalogItems = useMemo<Product[]>(() => {
-    if (!stationeryEnabled) return products;
+    const visibleProducts = servicesEnabled ? products : products.filter((p) => !p.isService);
+    if (!stationeryEnabled) return visibleProducts;
 
     const stationeryAsProducts: Product[] = activeServices.map((svc) => ({
       id: `stationery_${svc.id}`,
@@ -238,8 +241,8 @@ export default function Storefront() {
       createdAt: 0,
     }));
 
-    return [...products, ...stationeryAsProducts];
-  }, [products, activeServices, stationeryEnabled]);
+    return [...visibleProducts, ...stationeryAsProducts];
+  }, [products, activeServices, servicesEnabled, stationeryEnabled]);
 
   // Normalize a raw category — collapse bare "Stationery" into "Stationery Items"
   const normalizeCategory = (cat: string): string => {

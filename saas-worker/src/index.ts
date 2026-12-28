@@ -859,9 +859,12 @@ export default {
           return val;
         };
 
+        const servicesEnabled = settingsDoc?.servicesEnabled !== false;
+        const stationeryServicesEnabled = servicesEnabled && settingsDoc?.stationeryServicesEnabled !== false;
+
         // Strip costPrice and internal warehouse fields before returning to public visitors
         const publicProducts = rawProducts
-          .filter((p) => !p.isEquipment)
+          .filter((p) => !p.isEquipment && (servicesEnabled || !p.isService))
           .map((p) => ({
             id: p.id,
             name: p.name || 'Unnamed Item',
@@ -894,15 +897,18 @@ export default {
             storefrontDeliveryFee: Number(settingsDoc?.storefrontDeliveryFee ?? 2500),
             storefrontMinOrder: Number(settingsDoc?.storefrontMinOrder ?? 0),
             storefrontAbout: settingsDoc?.storefrontAbout || '',
-            stationeryServicesEnabled: settingsDoc?.stationeryServicesEnabled !== false,
+            servicesEnabled,
+            stationeryServicesEnabled,
           },
           products: publicProducts,
-          stationeryServices: rawServices.map((s) => ({
-            id: s.id,
-            serviceName: s.serviceName || '',
-            sellingPrice: Number(s.sellingPrice) || 0,
-            unit: s.unit || 'page',
-          })),
+          stationeryServices: stationeryServicesEnabled
+            ? rawServices.map((s) => ({
+                id: s.id,
+                serviceName: s.serviceName || '',
+                sellingPrice: Number(s.sellingPrice) || 0,
+                unit: s.unit || 'page',
+              }))
+            : [],
         });
       }
 

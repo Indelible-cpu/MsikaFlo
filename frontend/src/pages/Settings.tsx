@@ -1118,13 +1118,17 @@ export default function Settings() {
         },
         {
           id: 'stationery',
-          title: 'Stationery & Printing Services',
-          description: 'Enable or disable stationery service workflows',
+          title: 'Services & Stationery Modules',
+          description: 'Enable or disable services across POS, Inventory & Storefront',
           icon: <Printer size={20} className="text-blue-600" />,
           iconBg: 'bg-blue-50 text-blue-600 border border-blue-100',
-          badge: settings.stationeryServicesEnabled !== false ? 'Enabled' : 'Disabled',
-          badgeColor: settings.stationeryServicesEnabled !== false ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold' : 'bg-gray-100 text-gray-600',
-          visible: isAdmin && hasFeature('stationeryEnabled'),
+          badge: settings.servicesEnabled === false
+            ? 'Off'
+            : (hasFeature('stationeryEnabled') && settings.stationeryServicesEnabled !== false ? 'Enabled' : 'Services Only'),
+          badgeColor: settings.servicesEnabled === false
+            ? 'bg-gray-100 text-gray-600'
+            : 'bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold',
+          visible: isAdmin,
         },
         {
           id: 'mraTax',
@@ -1935,43 +1939,43 @@ export default function Settings() {
         );
 
       case 'stationery':
-        if (!isAdmin || !hasFeature('stationeryEnabled')) return null;
         if (!isAdmin) return null;
         return (
           <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
             <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-sky-50 p-4 border-b font-bold text-gray-800 flex items-center justify-between">
               <div className="flex items-center gap-2 text-blue-800">
                 <Printer size={20} className="text-blue-600" />
-                <span>Stationery &amp; Printing Services Module</span>
+                <span>Services &amp; Stationery Modules</span>
               </div>
               <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
-                settings.stationeryServicesEnabled !== false
+                settings.servicesEnabled !== false
                   ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
                   : 'bg-gray-100 text-gray-600 border-gray-200'
               }`}>
-                {settings.stationeryServicesEnabled !== false ? 'Enabled' : 'Disabled'}
+                {settings.servicesEnabled !== false ? 'Enabled' : 'Disabled'}
               </span>
             </div>
 
             <div className="p-6 space-y-5">
+              {/* Master Services Toggle */}
               <div className="flex items-center justify-between p-4 rounded-xl border bg-gray-50/50 gap-4">
                 <div className="space-y-1">
-                  <div className="text-sm font-bold text-gray-800">Enable Stationery Services</div>
+                  <div className="text-sm font-bold text-gray-800">Enable Services</div>
                   <div className="text-xs text-gray-500 max-w-xl leading-relaxed">
-                    Turn this on if your business offers printing, photocopying, laminating, binding, or other material-linked stationery services. Turn it off to hide all stationery service tabs and options across Inventory, POS, and Storefront.
+                    Turn this on if your business offers services (such as repairs, consultations, typing, printing, or labor). Turn it off if you only sell physical products to hide all service items, tabs, and buttons across POS, Inventory, Dashboard, and Storefront.
                   </div>
                 </div>
                 <label className="relative inline-flex items-center cursor-pointer shrink-0">
                   <input
                     type="checkbox"
-                    checked={settings.stationeryServicesEnabled !== false}
+                    checked={settings.servicesEnabled !== false}
                     onChange={async (e) => {
                       const enabled = e.target.checked;
-                      await updateSettings({ stationeryServicesEnabled: enabled });
+                      await updateSettings({ servicesEnabled: enabled });
                       toast.success(
                         enabled
-                          ? 'Stationery Services enabled across Inventory, POS & Storefront.'
-                          : 'Stationery Services disabled — system streamlined for general business use.'
+                          ? 'Services enabled across POS, Inventory, Dashboard & Storefront.'
+                          : 'Services disabled — POS & Inventory streamlined for physical products only.'
                       );
                     }}
                     className="sr-only peer"
@@ -1980,12 +1984,41 @@ export default function Settings() {
                 </label>
               </div>
 
+              {/* Stationery Services Sub-Toggle (only when Services & Plan feature are enabled) */}
+              {hasFeature('stationeryEnabled') && settings.servicesEnabled !== false && (
+                <div className="flex items-center justify-between p-4 rounded-xl border bg-gray-50/50 gap-4">
+                  <div className="space-y-1">
+                    <div className="text-sm font-bold text-gray-800">Enable Stationery &amp; Printing Services</div>
+                    <div className="text-xs text-gray-500 max-w-xl leading-relaxed">
+                      Turn this on for printing, photocopying, laminating, binding, or material-linked stationery services. Turn it off if you offer general services without stationery workflows.
+                    </div>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={settings.stationeryServicesEnabled !== false}
+                      onChange={async (e) => {
+                        const enabled = e.target.checked;
+                        await updateSettings({ stationeryServicesEnabled: enabled });
+                        toast.success(
+                          enabled
+                            ? 'Stationery Services enabled across Inventory, POS & Storefront.'
+                            : 'Stationery Services disabled — system streamlined for general business use.'
+                        );
+                      }}
+                      className="sr-only peer"
+                    />
+                    <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
+                  </label>
+                </div>
+              )}
+
               <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 text-xs text-blue-950 space-y-1.5">
-                <div className="font-bold text-blue-900">What changes when disabled?</div>
+                <div className="font-bold text-blue-900">What changes when Services are disabled?</div>
                 <ul className="list-disc pl-4 space-y-1 text-blue-900/90">
-                  <li><strong>Inventory:</strong> Removes the Stationery Services management tab and default stationery categories.</li>
-                  <li><strong>Point of Sale (POS):</strong> Hides the Stationery Services button, category tab, and service cards.</li>
-                  <li><strong>Online Storefront:</strong> Excludes stationery services from the public catalog.</li>
+                  <li><strong>Point of Sale (POS):</strong> Hides all service items, the Services &amp; Stationery Services category filters, and service cards for a cleaner checkout screen.</li>
+                  <li><strong>Inventory:</strong> Hides the Services and Stationery Services tabs, service categories, and the service item toggle when adding new stock.</li>
+                  <li><strong>Dashboard &amp; Storefront:</strong> Hides Service Income, service quick actions, and excludes service items from the public online catalog.</li>
                 </ul>
                 <p className="text-[11px] text-blue-800 pt-1">
                   Existing configured services and past sales history remain safely preserved if you re-enable this later.

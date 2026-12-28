@@ -60,7 +60,8 @@ export default function POS() {
   const { expenses } = useExpenseStore();
   const { services: stationeryServices, loadStationeryServices } = useStationeryStore();
   const settings = useSettingsStore();
-  const stationeryEnabled = settings.stationeryServicesEnabled !== false && hasFeature('stationeryEnabled');
+  const servicesEnabled = settings.servicesEnabled !== false;
+  const stationeryEnabled = servicesEnabled && settings.stationeryServicesEnabled !== false && hasFeature('stationeryEnabled');
   const { user } = useAuthStore();
   const { taxRate, taxName, taxType } = settings;
 
@@ -86,18 +87,21 @@ export default function POS() {
     return cat.trim();
   };
 
-  const productCategories = Array.from(new Set(products.map(p => normalizeCategory(p.category)).filter(Boolean)));
+  const visibleProducts = products.filter(p => !p.isEquipment && (servicesEnabled || !p.isService));
+  const productCategories = Array.from(new Set(visibleProducts.map(p => normalizeCategory(p.category)).filter(Boolean)))
+    .filter(c => servicesEnabled || (c !== 'Services' && c !== 'Stationery Services'));
   const canonicalOrder = stationeryEnabled
     ? ['All', 'Accessories', 'Services', 'Stationery Items', 'General']
-    : ['All', 'Accessories', 'Services', 'General'];
+    : servicesEnabled
+      ? ['All', 'Accessories', 'Services', 'General']
+      : ['All', 'Accessories', 'Stationery Items', 'General'];
   const categories = [
     'All',
     ...canonicalOrder.filter(c => c !== 'All' && productCategories.includes(c)),
     ...productCategories.filter(c => !canonicalOrder.includes(c))
   ];
 
-  const filteredProducts = products.filter(p => {
-    if (p.isEquipment) return false;
+  const filteredProducts = visibleProducts.filter(p => {
     const pCat = normalizeCategory(p.category) || 'General';
     const q = searchTerm.toLowerCase();
     const matchSearch = (p.name || '').toLowerCase().includes(q) ||
@@ -178,7 +182,10 @@ export default function POS() {
     } else if (catFilter === 'Stationery Services') {
       setCatFilter('All');
     }
-  }, [stationeryEnabled]);
+    if (!servicesEnabled && catFilter === 'Services') {
+      setCatFilter('All');
+    }
+  }, [stationeryEnabled, servicesEnabled]);
 
   useEffect(() => {
     if (paymentMethod === 'CASH') {

@@ -169,6 +169,11 @@ export default function Dashboard() {
 
   const { expenses } = useExpenseStore();
   const isAdmin = user?.role === 'ADMIN';
+  const servicesEnabled = settings.servicesEnabled !== false;
+  const availableQuickActions = useMemo(
+    () => ALL_ACTIONS.filter(a => servicesEnabled || (a.id !== 'print-service' && a.id !== 'tech-service')),
+    [servicesEnabled],
+  );
 
   const todayFinancials = useMemo(() => {
     return calcDailyRealizedProfit(
@@ -451,13 +456,15 @@ export default function Dashboard() {
           <div className="text-[10px] text-gray-500 text-center leading-tight">Others<br/>Income</div>
         </div>
 
-        <div className="flex flex-col items-center flex-1">
-          <div className="bg-green-50 text-green-500 p-2 rounded-lg mb-1"><Printer size={18} /></div>
-          <div className="font-bold text-lg leading-tight">
-            {serviceIncome > 0 ? (serviceIncome >= 1000 ? `${(serviceIncome / 1000).toFixed(1)}k` : serviceIncome) : '0'}
+        {(servicesEnabled || serviceIncome > 0) && (
+          <div className="flex flex-col items-center flex-1">
+            <div className="bg-green-50 text-green-500 p-2 rounded-lg mb-1"><Printer size={18} /></div>
+            <div className="font-bold text-lg leading-tight">
+              {serviceIncome > 0 ? (serviceIncome >= 1000 ? `${(serviceIncome / 1000).toFixed(1)}k` : serviceIncome) : '0'}
+            </div>
+            <div className="text-[10px] text-gray-500 text-center leading-tight">Service<br/>Income</div>
           </div>
-          <div className="text-[10px] text-gray-500 text-center leading-tight">Service<br/>Income</div>
-        </div>
+        )}
         <div className="flex flex-col items-center flex-1">
           <div className="bg-purple-50 text-purple-500 p-2 rounded-lg mb-1"><Package size={18} /></div>
           <div className="font-bold text-lg leading-tight">
@@ -490,7 +497,7 @@ export default function Dashboard() {
             <button onClick={() => { setTempActions(settings.quickActions); setShowCustomize(true); }} className="text-xs text-blue-600 font-medium flex items-center gap-1">⚙️ Customize</button>
           </div>
           <div className="grid grid-cols-4 gap-2 md:gap-4">
-            {ALL_ACTIONS.filter(a => settings.quickActions.includes(a.id)).map(action => (
+            {availableQuickActions.filter(a => settings.quickActions.includes(a.id)).map(action => (
               <Link key={action.id} to={action.link} className="bg-white border rounded-xl p-3 md:p-5 shadow-sm hover:shadow-md transition flex flex-col items-center justify-center text-center">
                 <action.icon size={28} className={`${action.color} mb-2`} />
                 <span className="text-[10px] md:text-sm font-medium text-gray-700 leading-tight">{action.label.split(' (')[0]}<br/><span className="text-gray-400 font-normal">{action.label.includes('(') ? `(${action.label.split('(')[1]}` : ''}</span></span>
@@ -539,7 +546,7 @@ export default function Dashboard() {
             <h3 className="font-bold text-lg mb-4">Customize Quick Actions</h3>
             <p className="text-sm text-gray-500 mb-4">Select up to 7 actions to display on your dashboard.</p>
             <div className="space-y-2 mb-6 max-h-[60vh] overflow-y-auto">
-              {ALL_ACTIONS.map(action => (
+              {availableQuickActions.map(action => (
                 <label key={action.id} className="flex items-center gap-3 p-2 hover:bg-gray-50 rounded cursor-pointer border">
                   <input 
                     type="checkbox" 

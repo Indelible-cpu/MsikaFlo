@@ -44,6 +44,7 @@ export interface CompanySettings {
   dailySavingsPercentage?: number;
   dailySavingsPurpose?: string;
   servingReminderMinutes?: number;
+  servicesEnabled?: boolean;
   stationeryServicesEnabled?: boolean;
   mraTaxEnabled?: boolean;
   updateSettings: (settings: Partial<CompanySettings>) => Promise<void>;
@@ -86,6 +87,7 @@ const getDefaultSettingsValues = (businessName?: string) => ({
   dailySavingsPercentage: 10,
   dailySavingsPurpose: 'Business Reserve & Emergency Fund',
   servingReminderMinutes: 10,
+  servicesEnabled: true,
   stationeryServicesEnabled: true,
   mraTaxEnabled: false,
 });
