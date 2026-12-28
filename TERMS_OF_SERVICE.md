@@ -1,51 +1,64 @@
 # MsikaFlo Terms of Service
 
-**Status: DRAFT — NOT FOR PUBLICATION UNTIL MALAWI LEGAL REVIEW**  
-**Provider:** Indelible Technologies (“we”, “us”)  
-**Product:** MsikaFlo  
-**Jurisdiction:** Republic of Malawi  
-**Version:** 0.1-draft  
-**Effective date:** To be set after legal approval  
+**Status: LEGAL REVIEW REQUIRED — NOT YET APPROVED FOR CUSTOMER ACCEPTANCE**  
+**Provider:** Indelible Technologies  
+**Product:** MsikaFlo hosted SaaS  
+**Version:** 1.0-review  
+**Effective date:** To be inserted after approval  
 **Contact:** indelibletechnologiesmw@gmail.com
 
 ## 1. Agreement and acceptance
-These Terms govern access to and use of the MsikaFlo hosted business-management, point-of-sale and related services. By creating an account, accepting these Terms, or using a paid service after being given an opportunity to review the applicable terms, the customer (“you” or “Customer”) agrees to the version identified in the acceptance record. Where a separate order, plan description, data-processing agreement or Lifetime Licence Agreement applies, it forms part of the agreement to the extent stated in it. If terms conflict, the order and any signed special terms prevail, followed by the specific plan agreement, then these Terms.
+These Terms govern access to and use of the hosted MsikaFlo business and point-of-sale service. The contracting customer must be identified in the order summary. A person accepting for a business confirms that they are authorised to bind that business. The customer must be shown the applicable documents and purchase summary before acceptance.
 
-## 2. Eligibility and account information
-You must have authority to enter an agreement for yourself or the business you represent. You must provide accurate registration and billing information, keep it current, protect your credentials and promptly report suspected unauthorised access. You are responsible for activity carried out through your accounts, subject to applicable law and our security obligations. Do not share credentials in a way that compromises account security.
+The contract consists of these Terms, the applicable plan/order summary, the Privacy Policy, the Subscription and Billing Policy, the Refund and Cancellation Policy and, for a Lifetime Hosted Licence, the separate Lifetime Hosted Licence Agreement. Any signed special terms prevail over inconsistent standard terms. The customer must be able to retain or retrieve the accepted version.
 
-## 3. The service and plans
-MsikaFlo is provided as a hosted service. Features, limits, support and fees depend on the plan and order displayed at purchase. Plans may include monthly, annual or lifetime hosted access. A Lifetime Licence is governed by the separate Lifetime Licence Agreement and does not transfer source code, intellectual property, hosting accounts or ownership of Indelible Technologies infrastructure. No feature, integration, uptime level or support commitment is included unless stated in the applicable plan, SLA or written order.
+## 2. Eligibility and accounts
+You must provide accurate account, business and billing information, keep it current, protect your credentials and promptly report suspected unauthorised access. You are responsible for ensuring that staff access is appropriately authorised and removed when no longer needed. You remain responsible for activity under your accounts, subject to applicable law and our obligations.
 
-## 4. Customer responsibilities and acceptable use
-You must use MsikaFlo lawfully and only for authorised business purposes. You must not attempt unauthorised access, interfere with service operation, introduce malicious code, reverse engineer or resell the service, misuse other customers’ data, infringe rights, or use the service for fraud or unlawful activity. You are responsible for the accuracy and lawfulness of data you enter and for obtaining any notices, permissions or consents required from your staff and customers.
+## 3. Service and plans
+MsikaFlo is provided as a hosted service. The available plans may include monthly subscriptions, annual subscriptions and a one-time Lifetime Hosted Licence. The order summary shown before purchase must state the selected plan, price, currency, billing period or lifetime basis, included features, limits, taxes and payment terms.
 
-## 5. Customer data
-As between the parties, you retain your rights in the business data you submit. You grant us a limited permission to host, process, transmit, back up and otherwise use that data only to provide, secure, support and improve the service as permitted by the applicable privacy and data-processing terms and law. We do not acquire ownership of your business records. Data export, retention, deletion, backups and post-termination access are subject to the Privacy Policy, plan terms and applicable law. Do not enter information you are not authorised to process.
+The Lifetime Hosted Licence provides hosted access for the lifetime of the MsikaFlo product/service and includes standard technical support without a recurring support subscription fee. It does not expire through the ordinary monthly or annual subscription-renewal process. Its detailed scope is governed by the Lifetime Hosted Licence Agreement.
 
-## 6. Fees, payment and taxes
-Fees, currency, billing period, payment channels and applicable taxes are shown in the order or plan at the time of purchase. You authorise the selected payment method for the amount you expressly submit. A payment reference or uploaded receipt is a payment claim, not proof of settlement. Paid access is activated only after payment verification and confirmation by us. Billing, renewal, cancellation and refund rules are set out in the Subscription and Billing Policy and Refund and Cancellation Policy.
+## 4. Customer data and permitted processing
+You retain your rights in business data submitted to MsikaFlo. You grant Indelible Technologies permission to host, store, back up, transmit and process that data only as necessary to provide, secure, maintain and support the service, comply with law and perform the agreement. The parties' controller/processor roles depend on the processing purpose and must be described in the Privacy Policy and any data-processing agreement.
 
-## 7. Suspension and termination
-We may restrict or suspend access where reasonably necessary to protect the service, investigate suspected fraud or security incidents, comply with law, address non-payment, or respond to a material breach. Where practicable, we will give notice and an opportunity to remedy the issue. We may terminate for a material breach that is not remedied within a reasonable period, or where continued provision is unlawful or creates a serious security risk. Any suspension or termination must respect applicable law and any specific Lifetime Licence terms. Termination does not automatically transfer or erase customer data; handling of data is governed by the Privacy Policy and applicable law.
+You are responsible for ensuring that information entered into MsikaFlo is accurate and that you have provided required notices and obtained any required lawful basis or permissions from staff, customers and other individuals.
 
-## 8. Service availability, support and changes
-The applicable SLA, if purchased or expressly included in your plan, sets out service levels and support commitments. Otherwise, we will use reasonable efforts to maintain and support the service but do not promise a particular uptime level. We may update or change features for security, legal, operational or product reasons. We will not materially remove a paid feature during a prepaid term without reasonable notice and, where appropriate, a remedy required by law or the applicable plan.
+## 5. Acceptable use
+You must use MsikaFlo lawfully and only for authorised business purposes. You must not attempt unauthorised access, interfere with service operation, introduce malicious code, reverse engineer or copy the software, bypass tenant isolation, misuse another customer's data, resell or sublicense access, or use the service for fraud or unlawful activity.
 
-## 9. Intellectual property
-MsikaFlo software, source code, designs, trademarks and platform technology remain owned by Indelible Technologies or its licensors. You receive only the limited right to use the hosted service under your selected plan. No ownership or source-code rights are transferred unless a separate written agreement expressly says so.
+## 6. Fees, payment and activation
+Fees, currency, taxes and accepted payment methods are those shown in the order summary or written quotation. A submitted payment reference or receipt is not proof of settlement. Paid entitlements activate only after payment has been verified and recorded against the correct tenant. The provider must communicate a pending, approved or rejected status through the configured customer channel. No payment reviewer may approve a duplicate reference to create duplicate entitlement.
 
-## 10. Disclaimers and liability
-The service is intended to support business operations; you remain responsible for business decisions, accounting review, statutory filings, pricing, stock controls and the accuracy of records. Nothing in these Terms excludes a warranty or liability that cannot lawfully be excluded. Subject to that rule, each party’s liability and any applicable limits must be stated in the final legally reviewed agreement. No draft liability cap is agreed by publication of this draft.
+## 7. Recurring subscriptions
+Monthly and annual plans run for the exact billing period stated in the order. Renewal mechanics, cancellation deadlines, late-payment grace periods and any price changes must be disclosed before purchase and implemented consistently with the Subscription and Billing Policy. A recurring plan may expire or be restricted only in accordance with its accepted terms and mandatory law.
 
-## 11. Privacy and confidentiality
-Our handling of personal information is described in the Privacy Policy and any applicable data-processing agreement. Each party must protect confidential information received from the other and use it only for the agreement’s purposes, subject to legal disclosure obligations.
+## 8. Lifetime Hosted Licence
+The Lifetime Hosted Licence is a one-time hosted-service entitlement, not ownership of the software. It includes standard technical support at no additional recurring support subscription charge. It does not transfer source code, intellectual property, infrastructure, hosting accounts, domains, deployment rights or Super Admin access. Custom development, bespoke integrations, on-site services, hardware and third-party charges are outside standard support unless included in a signed order. The separate Lifetime Hosted Licence Agreement controls its details.
 
-## 12. Disputes and governing law
-These Terms are governed by the laws of the Republic of Malawi. The parties should first attempt to resolve disputes through good-faith discussions. The competent courts of Malawi shall have jurisdiction, subject to any mandatory dispute-resolution or consumer protections under applicable law.
+## 9. Availability, support and changes
+Support and service levels are those expressly included in the selected plan and any customer-facing SLA incorporated into the order. For a Lifetime Hosted Licence, standard technical support is included as described in its separate agreement. No uptime percentage, 24/7 coverage, response time, resolution time or service credit is promised unless expressly stated in a current customer-facing SLA.
 
-## 13. Changes and contact
-We may publish revised Terms with a new version and effective date. Where required, we will request fresh acceptance before the changed terms apply. Contact **indelibletechnologiesmw@gmail.com** with questions or complaints.
+We may maintain, secure and update MsikaFlo. We will use reasonable efforts to avoid unnecessary disruption and to give reasonable notice of planned material changes where practicable. Any material feature removal or service retirement must be handled under the applicable plan, Lifetime Licence Agreement and mandatory law.
+
+## 10. Suspension and termination
+We may suspend access where reasonably necessary to protect security, investigate suspected fraud, comply with law, address non-payment of a recurring plan or respond to a material breach. Where practicable, we will provide notice and an opportunity to remedy the issue. A Lifetime Hosted Licence does not become subject to ordinary monthly/annual expiry. Suspension or termination of a lifetime entitlement must be proportionate, supported by reasons and an audit record, and consistent with its agreement and mandatory law.
+
+## 11. Intellectual property
+MsikaFlo software, source code, designs, marks and platform technology remain owned by Indelible Technologies or its licensors. The customer receives only the limited hosted-use rights granted by its plan. A source-code transfer or full system ownership requires a separate signed agreement.
+
+## 12. Privacy, confidentiality and security
+The Privacy Policy explains the intended processing of personal information. Each party must protect confidential information received from the other and use it only for the agreement's purposes, subject to lawful disclosure. Security statements are limited to controls actually deployed and verified.
+
+## 13. Disclaimers and liability
+MsikaFlo supports business operations; the customer remains responsible for business decisions, legal compliance, accounting review, statutory filings, pricing, stock controls and the accuracy of its records. Nothing in these Terms excludes a warranty, remedy or liability that cannot lawfully be excluded. Liability limits, indemnities and exclusions must be stated only in the lawyer-approved final text and must comply with mandatory consumer law.
+
+## 14. Complaints and governing law
+Contact indelibletechnologiesmw@gmail.com for service, billing, privacy or contractual complaints. We will acknowledge and handle complaints under the applicable policy and law. These Terms are intended to be governed by the laws of the Republic of Malawi, subject to mandatory legal protections and the jurisdiction of competent courts.
+
+## 15. Changes and notices
+A revised document must have a new version and effective date. Where a change materially affects a customer's rights, paid entitlement or processing of personal information, we will provide notice and obtain fresh acceptance or consent where required. Previous accepted versions and their acceptance evidence must be retained.
 
 ---
-**Legal review required:** Confirm the contracting entity’s registered legal name and address, consumer/business customer scope, statutory notices, liability clauses, dispute process, electronic contracting requirements, data-processing roles, cancellation rights and all mandatory Malawi-law wording before publication.
+**Approval gate:** Confirm the contracting entity's registered legal name/address and authority, customer type, required consumer notices, order/acceptance flow, support commitments, liability wording, dispute and complaint procedure, and all mandatory Malawi-law terms with a Malawi-qualified lawyer before publication.
