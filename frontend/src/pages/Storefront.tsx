@@ -471,14 +471,14 @@ export default function Storefront() {
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col antialiased selection:bg-blue-600 selection:text-white">
       {/* Top Notification Announcement Banner */}
       {settings.storefrontBanner && (
-        <div className="bg-gradient-to-r from-blue-700 via-indigo-700 to-blue-800 text-white text-xs sm:text-sm py-2 px-4 text-center font-medium shadow-sm flex items-center justify-center gap-2">
+        <div className="bg-gradient-to-r from-blue-700 via-indigo-700 to-blue-800 text-white text-xs sm:text-sm pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] pb-2 px-4 text-center font-medium shadow-sm flex items-center justify-center gap-2">
           <Sparkles size={16} className="text-amber-300 animate-pulse shrink-0" />
           <span>{settings.storefrontBanner.replace(/\bOrder\b/g, 'Buy').replace(/\border\b/g, 'buy')}</span>
         </div>
       )}
 
       {/* Main Header & Branding */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-xs">
+      <header className={`sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-xs ${!settings.storefrontBanner ? 'pt-[env(safe-area-inset-top,0px)]' : ''}`}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16 sm:h-20 gap-4">
             {/* Logo / Brand Name */}

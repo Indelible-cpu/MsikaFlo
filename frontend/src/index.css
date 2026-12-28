@@ -62,8 +62,12 @@
   }
 
   /* iOS safe area padding support */
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
   .pb-safe {
-    padding-bottom: env(safe-area-inset-bottom, 0.5rem);
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.35rem);
   }
 
   /* Better touch targets on mobile */

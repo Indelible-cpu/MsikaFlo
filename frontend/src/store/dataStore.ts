@@ -390,6 +390,22 @@ const getInitialSales = (): SaleRecord[] => {
   }
 };
 
+export function clearLocalSalesCache(): void {
+  if (salesCacheTimer) {
+    clearTimeout(salesCacheTimer);
+    salesCacheTimer = null;
+  }
+  try {
+    const cacheKey = tenantStorageKey(CACHED_SALES_STORAGE_KEY);
+    localStorage.removeItem(cacheKey);
+    localStorage.removeItem(CACHED_SALES_STORAGE_KEY);
+    localStorage.removeItem('msikaflo-cached-sales');
+  } catch {
+    // Non-blocking storage safety
+  }
+  useSaleStore.setState({ sales: [], isLoading: false, isFromCache: false });
+}
+
 let salesCacheTimer: ReturnType<typeof setTimeout> | null = null;
 const saveSalesToCache = (sales: SaleRecord[], immediate = false) => {
   const tid = getActiveTenantId();

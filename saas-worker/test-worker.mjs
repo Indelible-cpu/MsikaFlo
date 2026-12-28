@@ -1003,11 +1003,22 @@ async function runTests() {
       assert.equal(lowScoreCaptchaRes.status, 403);
       console.log('✓ Test 23 Passed: Registration honeypot, predictable password, CAPTCHA score & security headers verified');
     }
+
+    // 24. Tenant reset-data endpoint requires auth
+    {
+      const unauthResetRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/reset-data', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'all', options: { sales: true } }),
+      }), mockEnv);
+      assert.equal(unauthResetRes.status, 400);
+      console.log('✓ Test 24 Passed: Tenant reset-data rejects unauthenticated callers');
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (23/23) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (24/24) ---');
 }
 
 runTests().catch((err) => {

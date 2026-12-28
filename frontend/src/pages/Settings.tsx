@@ -5,9 +5,9 @@ import { useSettingsStore } from '../store/settingsStore';
 import { useBranchStore } from '../store/branchStore';
 import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, Sun, Moon, Laptop, Palette, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer, CreditCard, Landmark } from 'lucide-react';
 import { toast } from 'sonner';
-import { db, tenantCollection, auth } from '../lib/firebase';
-import { getDocs, writeBatch } from 'firebase/firestore';
-import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, tenantStorageKey } from '../lib/tenantContext';
+import { db, tenantCollection, auth, clearFirestoreCacheAndReload } from '../lib/firebase';
+import { collection, getDocs, getDocsFromServer, writeBatch } from 'firebase/firestore';
+import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, tenantDocPath, tenantStorageKey } from '../lib/tenantContext';
 import { getSubscriptionBannerState, hasFeature } from '../lib/entitlements';
 import { uploadTenantMedia } from '../services/mediaService';
 import MediaImage from '../components/MediaImage';
@@ -353,7 +353,17 @@ export default function Settings() {
   const [resetEndTime, setResetEndTime] = useState('23:59');
   const [autoBackupBeforeReset, setAutoBackupBeforeReset] = useState(true);
   const [resetConfirmText, setResetConfirmText] = useState('');
-  const [resetOptions, setResetOptions] = useState({ sales: true, expenses: true, inventory: false, auditLogs: false });
+  const [resetOptions, setResetOptions] = useState({
+    sales: true,
+    expenses: true,
+    inventory: false,
+    auditLogs: false,
+    onlineOrders: false,
+    employees: false,
+    stationeryServices: false,
+    mraPayments: false,
+    storefrontAnalytics: false,
+  });
   const [isResetting, setIsResetting] = useState(false);
 
   // Backup Export / Import State
@@ -805,76 +815,218 @@ export default function Settings() {
         await handleExportData();
       }
 
-      const resolveRecordTs = (data: Record<string, any>): number => {
-        if (typeof data.createdAt === 'number' && data.createdAt > 0) return data.createdAt;
-        if (typeof data.timestamp === 'number' && data.timestamp > 0) return data.timestamp;
-        if (typeof data.date === 'string' && data.date) {
-          const parsed = new Date(`${data.date}T${data.time || '12:00'}:00`).getTime();
-          if (Number.isFinite(parsed)) return parsed;
-        }
-        return 0;
-      };
-
-      const batchDeleteDocs = async (colName: string, filterByRange: boolean): Promise<number> => {
-        const snap = await getDocs(tenantCollection(colName));
-        const targetDocs = filterByRange
-          ? snap.docs.filter((d) => {
-              const ts = resolveRecordTs(d.data() as Record<string, any>);
-              return ts >= startMs && ts <= endMs;
-            })
-          : snap.docs;
-
-        for (let i = 0; i < targetDocs.length; i += 500) {
-          const b = writeBatch(db);
-          targetDocs.slice(i, i + 500).forEach((d) => b.delete(d.ref));
-          await b.commit();
-        }
-        return targetDocs.length;
-      };
-
       const isRange = resetScope === 'range';
       let totalDeleted = 0;
       const purgedTargets: string[] = [];
 
+      if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser && typeof navigator !== 'undefined' && navigator.onLine) {
+        const idToken = await auth.currentUser.getIdToken();
+        const res = await fetch(`${SAAS_API_URL}/v1/tenant/reset-data`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            scope: resetScope,
+            startMs,
+            endMs,
+            options: resetOptions,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json?.error || 'Failed to delete selected data from server.');
+        }
+        totalDeleted = Number(json.deletedCount || 0);
+        if (Array.isArray(json.purgedTargets)) {
+          purgedTargets.push(...json.purgedTargets);
+        }
+      } else {
+        const resolveRecordTs = (data: Record<string, any>): number => {
+          if (typeof data.createdAt === 'number' && data.createdAt > 0) return data.createdAt;
+          if (typeof data.timestamp === 'number' && data.timestamp > 0) return data.timestamp;
+          const dateStr = typeof data.date === 'string' && data.date
+            ? data.date
+            : (typeof data.paymentDate === 'string' && data.paymentDate ? data.paymentDate : '');
+          if (dateStr) {
+            const parsed = new Date(`${dateStr}T${data.time || '12:00'}:00`).getTime();
+            if (Number.isFinite(parsed)) return parsed;
+          }
+          return 0;
+        };
+
+        const batchDeleteDocs = async (colName: string, filterByRange: boolean): Promise<number> => {
+          const ref = tenantCollection(colName);
+          const snap = await getDocsFromServer(ref).catch(() => getDocs(ref));
+          const targetDocs = filterByRange
+            ? snap.docs.filter((d) => {
+                const ts = resolveRecordTs(d.data() as Record<string, any>);
+                return ts >= startMs && ts <= endMs;
+              })
+            : snap.docs;
+
+          for (let i = 0; i < targetDocs.length; i += 450) {
+            const b = writeBatch(db);
+            targetDocs.slice(i, i + 450).forEach((d) => b.delete(d.ref));
+            await b.commit();
+          }
+          return targetDocs.length;
+        };
+
+        if (resetOptions.sales) {
+          const count = await batchDeleteDocs('sales', isRange);
+          totalDeleted += count;
+          purgedTargets.push(`sales (${count})`);
+          if (!isRange && user?.id) {
+            const heldRef = collection(db, tenantDocPath('users', user.id), 'heldCarts');
+            const heldSnap = await getDocsFromServer(heldRef).catch(() => getDocs(heldRef));
+            for (let i = 0; i < heldSnap.docs.length; i += 450) {
+              const b = writeBatch(db);
+              heldSnap.docs.slice(i, i + 450).forEach((d) => b.delete(d.ref));
+              await b.commit();
+            }
+          }
+        }
+        if (resetOptions.expenses) {
+          const count = await batchDeleteDocs('expenses', isRange);
+          totalDeleted += count;
+          purgedTargets.push(`expenses (${count})`);
+        }
+        if (resetOptions.onlineOrders) {
+          const count = await batchDeleteDocs('onlineOrders', isRange);
+          totalDeleted += count;
+          purgedTargets.push(`onlineOrders (${count})`);
+        }
+        if (resetOptions.mraPayments) {
+          const count = await batchDeleteDocs('mraPayments', isRange);
+          totalDeleted += count;
+          purgedTargets.push(`mraPayments (${count})`);
+        }
+        if (resetOptions.inventory && !isRange) {
+          const count = await batchDeleteDocs('products', false);
+          totalDeleted += count;
+          purgedTargets.push(`products (${count})`);
+        }
+        if (resetOptions.stationeryServices && !isRange) {
+          const count = await batchDeleteDocs('stationeryServices', false);
+          totalDeleted += count;
+          purgedTargets.push(`stationeryServices (${count})`);
+        }
+        if (resetOptions.storefrontAnalytics && !isRange) {
+          const count = await batchDeleteDocs('storefrontAnalytics', false);
+          totalDeleted += count;
+          purgedTargets.push(`storefrontAnalytics (${count})`);
+        }
+        if (resetOptions.employees && !isRange) {
+          const empRef = tenantCollection('employees');
+          const empSnap = await getDocsFromServer(empRef).catch(() => getDocs(empRef));
+          for (const empDoc of empSnap.docs) {
+            for (const sub of ['advanceHistory', 'salaryHistory']) {
+              const subRef = collection(db, tenantDocPath('employees', empDoc.id), sub);
+              const subSnap = await getDocsFromServer(subRef).catch(() => getDocs(subRef));
+              for (let i = 0; i < subSnap.docs.length; i += 450) {
+                const b = writeBatch(db);
+                subSnap.docs.slice(i, i + 450).forEach((d) => b.delete(d.ref));
+                await b.commit();
+              }
+            }
+          }
+          for (let i = 0; i < empSnap.docs.length; i += 450) {
+            const b = writeBatch(db);
+            empSnap.docs.slice(i, i + 450).forEach((d) => b.delete(d.ref));
+            await b.commit();
+          }
+          totalDeleted += empSnap.docs.length;
+          purgedTargets.push(`employees (${empSnap.docs.length})`);
+        }
+        if (resetOptions.auditLogs) {
+          const count = await batchDeleteDocs('auditLogs', isRange);
+          totalDeleted += count;
+          purgedTargets.push(`auditLogs (${count})`);
+        }
+
+        await updateSettings({ lastDataClearDate: Date.now() }).catch(() => {});
+        if (!resetOptions.auditLogs) {
+          await addLog(
+            'DATA_PURGED',
+            `Permanently deleted [${purgedTargets.join(', ')}] (${isRange ? `${resetStartDate} ${resetStartTime} to ${resetEndDate} ${resetEndTime}` : 'ALL TIME'})`,
+          );
+        }
+      }
+
+      // Clear in-memory Zustand stores and all localStorage caches so stale data never reappears after reload
+      const [
+        { clearLocalSalesCache, useCreditStore, useExpenseStore, useEmployeeStore },
+        { useProductStore, useCartStore },
+        { useStationeryStore },
+        { useMraPaymentStore },
+        { useSyncQueueStore },
+      ] = await Promise.all([
+        import('../store/dataStore'),
+        import('../store/cartStore'),
+        import('../store/stationeryStore'),
+        import('../store/mraStore'),
+        import('../store/syncQueueStore'),
+      ]);
+
       if (resetOptions.sales) {
-        const count = await batchDeleteDocs('sales', isRange);
-        totalDeleted += count;
-        purgedTargets.push(`sales (${count})`);
-        localStorage.removeItem(tenantStorageKey('msikaflo-cached-sales'));
+        clearLocalSalesCache();
+        useCreditStore.setState({ credits: [], isLoading: false });
         if (!isRange) {
           localStorage.removeItem(tenantStorageKey('msikaflo_offline_sales_backup'));
           localStorage.removeItem(tenantStorageKey('msikaflo_offline_ops_queue'));
           localStorage.removeItem(tenantStorageKey('msikaflo_offline_stock_conflicts'));
+          localStorage.removeItem('msikaflo_offline_sales_backup');
+          localStorage.removeItem('msikaflo_offline_ops_queue');
+          localStorage.removeItem('msikaflo_offline_stock_conflicts');
+          useCartStore.getState().clearCart();
+          useCartStore.setState({ heldCarts: [] });
+          useCartStore.persist.clearStorage();
+          localStorage.removeItem(tenantStorageKey('jef-cart-storage'));
+          useSyncQueueStore.getState().setPendingSales([]);
+          useSyncQueueStore.getState().recalculatePending();
         }
       }
       if (resetOptions.expenses) {
-        const count = await batchDeleteDocs('expenses', isRange);
-        totalDeleted += count;
-        purgedTargets.push(`expenses (${count})`);
+        useExpenseStore.setState({ expenses: [], isLoading: false });
       }
       if (resetOptions.inventory && !isRange) {
-        const count = await batchDeleteDocs('products', false);
-        totalDeleted += count;
-        purgedTargets.push(`products (${count})`);
+        useProductStore.getState().setProducts([]);
+        useProductStore.persist.clearStorage();
         localStorage.removeItem(tenantStorageKey('msikaflo-products-cache'));
+        localStorage.removeItem('msikaflo-products-cache');
+        await clearEmbeddingCache().catch(() => {});
+      }
+      if (resetOptions.stationeryServices && !isRange) {
+        useStationeryStore.setState({ services: [] });
+        useStationeryStore.persist.clearStorage();
+        localStorage.removeItem(tenantStorageKey('msikaflo-stationery-cache'));
+      }
+      if (resetOptions.employees && !isRange) {
+        useEmployeeStore.setState({ employees: [], isLoading: false });
+      }
+      if (resetOptions.mraPayments) {
+        useMraPaymentStore.setState({ payments: [], isLoading: false });
       }
       if (resetOptions.auditLogs) {
-        const count = await batchDeleteDocs('auditLogs', isRange);
-        totalDeleted += count;
-        purgedTargets.push(`auditLogs (${count})`);
+        useAuditStore.setState({ logs: [] });
+      }
+      if (resetOptions.storefrontAnalytics && !isRange) {
+        for (const key of Object.keys(localStorage)) {
+          if (key.startsWith('msika_visitor_last_date')) {
+            localStorage.removeItem(key);
+          }
+        }
       }
 
-      await updateSettings({ lastDataClearDate: Date.now() }).catch(() => {});
-      await addLog(
-        'DATA_PURGED',
-        `Permanently deleted [${purgedTargets.join(', ')}] (${isRange ? `${resetStartDate} ${resetStartTime} to ${resetEndDate} ${resetEndTime}` : 'ALL TIME'})`,
-      );
-
       toast.success(`Deleted ${totalDeleted} record(s) successfully. Reloading...`);
-      setTimeout(() => window.location.reload(), 1500);
-    } catch (err) {
+      setTimeout(() => {
+        void clearFirestoreCacheAndReload().catch(() => window.location.reload());
+      }, 900);
+    } catch (err: any) {
       console.error(err);
-      toast.error('Failed to delete selected data');
+      toast.error(err?.message || 'Failed to delete selected data');
       setIsResetting(false);
     }
   };
@@ -2777,7 +2929,13 @@ export default function Settings() {
                 type="button"
                 onClick={() => {
                   setResetScope('range');
-                  setResetOptions((o) => ({ ...o, inventory: false }));
+                  setResetOptions((o) => ({
+                    ...o,
+                    inventory: false,
+                    employees: false,
+                    stationeryServices: false,
+                    storefrontAnalytics: false,
+                  }));
                 }}
                 className={`py-2 rounded-lg transition cursor-pointer ${resetScope === 'range' ? 'bg-white text-gray-900 shadow-2xs' : 'text-gray-600'}`}
               >
@@ -2813,25 +2971,72 @@ export default function Settings() {
               </div>
             )}
 
-            <p className="text-xs font-semibold text-gray-600 mb-2">Select collections to permanently delete:</p>
+            <div className="flex items-center justify-between mb-2">
+              <p className="text-xs font-semibold text-gray-600">Select collections to permanently delete:</p>
+              {resetScope === 'all' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allSelected = Object.values(resetOptions).every(Boolean);
+                    const nextVal = !allSelected;
+                    setResetOptions({
+                      sales: nextVal,
+                      expenses: nextVal,
+                      inventory: nextVal,
+                      auditLogs: nextVal,
+                      onlineOrders: nextVal,
+                      employees: nextVal,
+                      stationeryServices: nextVal,
+                      mraPayments: nextVal,
+                      storefrontAnalytics: nextVal,
+                    });
+                  }}
+                  className="text-[11px] font-bold text-red-600 hover:underline cursor-pointer !min-h-[28px]"
+                >
+                  {Object.values(resetOptions).every(Boolean) ? 'Unselect All' : 'Select All (Start Afresh)'}
+                </button>
+              )}
+            </div>
             <div className="space-y-2 mb-4">
               <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-gray-50 border">
                 <input type="checkbox" checked={resetOptions.sales} onChange={e => setResetOptions(o => ({...o, sales: e.target.checked}))} className="w-4 h-4 text-primary" />
-                <span className="font-medium text-sm text-gray-700">Sales Records</span>
+                <span className="font-medium text-sm text-gray-700">Sales &amp; Credit Records</span>
               </label>
               <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-gray-50 border">
                 <input type="checkbox" checked={resetOptions.expenses} onChange={e => setResetOptions(o => ({...o, expenses: e.target.checked}))} className="w-4 h-4 text-primary" />
                 <span className="font-medium text-sm text-gray-700">Expenses</span>
               </label>
               <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-gray-50 border">
+                <input type="checkbox" checked={resetOptions.onlineOrders} onChange={e => setResetOptions(o => ({...o, onlineOrders: e.target.checked}))} className="w-4 h-4 text-primary" />
+                <span className="font-medium text-sm text-gray-700">Online Storefront Orders</span>
+              </label>
+              <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-gray-50 border">
+                <input type="checkbox" checked={resetOptions.mraPayments} onChange={e => setResetOptions(o => ({...o, mraPayments: e.target.checked}))} className="w-4 h-4 text-primary" />
+                <span className="font-medium text-sm text-gray-700">MRA Tax Payments</span>
+              </label>
+              <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-gray-50 border">
                 <input type="checkbox" checked={resetOptions.auditLogs} onChange={e => setResetOptions(o => ({...o, auditLogs: e.target.checked}))} className="w-4 h-4 text-primary" />
                 <span className="font-medium text-sm text-gray-700">Audit Logs</span>
               </label>
               {resetScope === 'all' && (
-                <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-red-50 border border-red-100 bg-red-50/30">
-                  <input type="checkbox" checked={resetOptions.inventory} onChange={e => setResetOptions(o => ({...o, inventory: e.target.checked}))} className="w-4 h-4 text-red-600" />
-                  <span className="font-medium text-sm text-red-700">Inventory &amp; Products (Full Catalog)</span>
-                </label>
+                <>
+                  <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-red-50 border border-red-100 bg-red-50/30">
+                    <input type="checkbox" checked={resetOptions.inventory} onChange={e => setResetOptions(o => ({...o, inventory: e.target.checked}))} className="w-4 h-4 text-red-600" />
+                    <span className="font-medium text-sm text-red-700">Inventory &amp; Products (Full Catalog)</span>
+                  </label>
+                  <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-red-50 border border-red-100 bg-red-50/30">
+                    <input type="checkbox" checked={resetOptions.stationeryServices} onChange={e => setResetOptions(o => ({...o, stationeryServices: e.target.checked}))} className="w-4 h-4 text-red-600" />
+                    <span className="font-medium text-sm text-red-700">Stationery Services</span>
+                  </label>
+                  <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-red-50 border border-red-100 bg-red-50/30">
+                    <input type="checkbox" checked={resetOptions.employees} onChange={e => setResetOptions(o => ({...o, employees: e.target.checked}))} className="w-4 h-4 text-red-600" />
+                    <span className="font-medium text-sm text-red-700">Employees &amp; Payroll History</span>
+                  </label>
+                  <label className="flex items-center gap-3 cursor-pointer p-2 rounded hover:bg-red-50 border border-red-100 bg-red-50/30">
+                    <input type="checkbox" checked={resetOptions.storefrontAnalytics} onChange={e => setResetOptions(o => ({...o, storefrontAnalytics: e.target.checked}))} className="w-4 h-4 text-red-600" />
+                    <span className="font-medium text-sm text-red-700">Storefront Visitor Analytics</span>
+                  </label>
+                </>
               )}
             </div>
 
@@ -2865,7 +3070,7 @@ export default function Settings() {
                 disabled={
                   isResetting ||
                   resetConfirmText.trim().toUpperCase() !== 'DELETE' ||
-                  !Object.entries(resetOptions).some(([k, v]) => v && (resetScope === 'all' || k !== 'inventory'))
+                  !Object.entries(resetOptions).some(([k, v]) => v && (resetScope === 'all' || !['inventory', 'employees', 'stationeryServices', 'storefrontAnalytics'].includes(k)))
                 }
                 onClick={executeReset}
                 className="flex-1 bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-lg font-bold transition flex items-center justify-center gap-2 disabled:opacity-50 active:scale-95"

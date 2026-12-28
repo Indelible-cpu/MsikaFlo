@@ -1247,6 +1247,179 @@ export default {
         });
       }
 
+      if (url.pathname === '/v1/tenant/reset-data' && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId || caller.role !== 'ADMIN') {
+          return jsonResponse(request, env, { error: 'Only tenant administrators can reset business data.' }, 403);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
+          return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
+        }
+
+        const input = await readJsonBody<{
+          scope?: 'range' | 'all';
+          startMs?: number;
+          endMs?: number;
+          options?: {
+            sales?: boolean;
+            expenses?: boolean;
+            inventory?: boolean;
+            auditLogs?: boolean;
+            onlineOrders?: boolean;
+            employees?: boolean;
+            stationeryServices?: boolean;
+            mraPayments?: boolean;
+            storefrontAnalytics?: boolean;
+          };
+        }>(request);
+
+        const scope = input.scope === 'all' ? 'all' : 'range';
+        const isRange = scope === 'range';
+        const startMs = Number(input.startMs || 0);
+        const endMs = Number(input.endMs || Number.MAX_SAFE_INTEGER);
+        if (isRange && (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs)) {
+          return jsonResponse(request, env, { error: 'Invalid date range.' }, 400);
+        }
+
+        const opts = input.options || {};
+        const resolveTs = (data: Record<string, any>): number => {
+          if (typeof data.createdAt === 'number' && data.createdAt > 0) return data.createdAt;
+          if (typeof data.timestamp === 'number' && data.timestamp > 0) return data.timestamp;
+          if (typeof data.updatedAt === 'number' && data.updatedAt > 0) return data.updatedAt;
+          const dateStr = typeof data.date === 'string' && data.date
+            ? data.date
+            : (typeof data.paymentDate === 'string' && data.paymentDate ? data.paymentDate : '');
+          if (dateStr) {
+            const parsed = new Date(`${dateStr}T${data.time || '12:00'}:00`).getTime();
+            if (Number.isFinite(parsed)) return parsed;
+          }
+          return 0;
+        };
+
+        const collectPaths = async (col: string, filterByRange: boolean): Promise<string[]> => {
+          const basePath = `tenants/${caller.tenantId}/${col}`;
+          if (!filterByRange) {
+            return await fsListAllDocPaths(env, basePath);
+          }
+          const docs = await fsListAllDocs<Record<string, any>>(env, basePath, 5000);
+          return docs
+            .filter((d) => {
+              const ts = resolveTs(d);
+              return ts >= startMs && ts <= endMs;
+            })
+            .map((d) => `${basePath}/${d.id}`);
+        };
+
+        const pathsToDelete: string[] = [];
+        const purgedTargets: string[] = [];
+
+        if (opts.sales) {
+          const salesPaths = await collectPaths('sales', isRange);
+          pathsToDelete.push(...salesPaths);
+          purgedTargets.push(`sales (${salesPaths.length})`);
+          if (!isRange) {
+            const tenantUsers = await fsListAllDocs<{ id: string }>(env, `tenants/${caller.tenantId}/users`, 500);
+            for (const u of tenantUsers) {
+              const heldPaths = await fsListAllDocPaths(env, `tenants/${caller.tenantId}/users/${u.id}/heldCarts`);
+              pathsToDelete.push(...heldPaths);
+            }
+          }
+        }
+
+        if (opts.expenses) {
+          const expPaths = await collectPaths('expenses', isRange);
+          pathsToDelete.push(...expPaths);
+          purgedTargets.push(`expenses (${expPaths.length})`);
+        }
+
+        if (opts.onlineOrders) {
+          const orderPaths = await collectPaths('onlineOrders', isRange);
+          pathsToDelete.push(...orderPaths);
+          purgedTargets.push(`onlineOrders (${orderPaths.length})`);
+        }
+
+        if (opts.mraPayments) {
+          const mraPaths = await collectPaths('mraPayments', isRange);
+          pathsToDelete.push(...mraPaths);
+          purgedTargets.push(`mraPayments (${mraPaths.length})`);
+        }
+
+        if (opts.inventory && !isRange) {
+          const [prodPaths, movementPaths] = await Promise.all([
+            collectPaths('products', false),
+            collectPaths('inventoryMovements', false),
+          ]);
+          pathsToDelete.push(...prodPaths, ...movementPaths);
+          purgedTargets.push(`products (${prodPaths.length})`);
+        } else if (opts.sales && isRange) {
+          const movementPaths = await collectPaths('inventoryMovements', true);
+          pathsToDelete.push(...movementPaths);
+        }
+
+        if (opts.stationeryServices && !isRange) {
+          const statPaths = await collectPaths('stationeryServices', false);
+          pathsToDelete.push(...statPaths);
+          purgedTargets.push(`stationeryServices (${statPaths.length})`);
+        }
+
+        if (opts.storefrontAnalytics && !isRange) {
+          const analyticsPaths = await collectPaths('storefrontAnalytics', false);
+          pathsToDelete.push(...analyticsPaths);
+          purgedTargets.push(`storefrontAnalytics (${analyticsPaths.length})`);
+        }
+
+        if (opts.employees && !isRange) {
+          const empDocs = await fsListAllDocs<{ id: string }>(env, `tenants/${caller.tenantId}/employees`, 1000);
+          for (const emp of empDocs) {
+            const [advPaths, salPaths] = await Promise.all([
+              fsListAllDocPaths(env, `tenants/${caller.tenantId}/employees/${emp.id}/advanceHistory`),
+              fsListAllDocPaths(env, `tenants/${caller.tenantId}/employees/${emp.id}/salaryHistory`),
+            ]);
+            pathsToDelete.push(...advPaths, ...salPaths);
+          }
+          const empPaths = empDocs.map((emp) => `tenants/${caller.tenantId}/employees/${emp.id}`);
+          pathsToDelete.push(...empPaths);
+          purgedTargets.push(`employees (${empPaths.length})`);
+        }
+
+        if (opts.auditLogs) {
+          const logPaths = await collectPaths('auditLogs', isRange);
+          pathsToDelete.push(...logPaths);
+          purgedTargets.push(`auditLogs (${logPaths.length})`);
+        }
+
+        const uniquePaths = Array.from(new Set(pathsToDelete));
+        const deletedCount = await fsBatchDelete(env, uniquePaths);
+
+        const nowMs = Date.now();
+        if (opts.inventory && !isRange) {
+          await fsSetDoc(env, `tenants/${caller.tenantId}`, {
+            productCount: 0,
+            updatedAt: nowMs,
+          }).catch(() => {});
+        }
+        await fsSetDoc(env, `tenants/${caller.tenantId}/settings/global`, {
+          lastDataClearDate: nowMs,
+        }).catch(() => {});
+
+        if (!opts.auditLogs) {
+          await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
+            action: 'DATA_PURGED',
+            details: `Permanently deleted [${purgedTargets.join(', ')}] (${isRange ? new Date(startMs).toISOString() + ' to ' + new Date(endMs).toISOString() : 'ALL TIME'})`,
+            user: caller.email,
+            userId: caller.uid,
+            timestamp: nowMs,
+          }, false).catch(() => {});
+        }
+
+        return jsonResponse(request, env, {
+          ok: true,
+          deletedCount,
+          purgedTargets,
+        });
+      }
+
       // ── 4. Self-Serve Tenant Registration & Provisioning ────────────────────
       if (url.pathname === '/v1/auth/register-tenant' && request.method === 'POST') {
         if (!checkRateLimit(`ip:reg_tenant:${clientIp}`, 5, 300)) {

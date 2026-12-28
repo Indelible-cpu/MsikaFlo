@@ -912,7 +912,7 @@ export default function Layout() {
 
   if (isSystemLocked) {
     return (
-      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-4">
+      <div className="min-h-screen min-h-[100dvh] bg-slate-900 flex flex-col items-center justify-center p-4 pt-[max(env(safe-area-inset-top),1rem)] pb-[max(env(safe-area-inset-bottom),1rem)]">
         <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-8 text-center border-t-8 border-primary relative overflow-hidden">
           <div className="absolute top-0 left-0 right-0 h-32 bg-primary/10 -mt-16 rounded-[100%] scale-150 pointer-events-none"></div>
           
@@ -959,14 +959,14 @@ export default function Layout() {
 
   return (
     <div 
-      className="flex h-screen bg-background overflow-hidden relative"
+      className="flex flex-col md:flex-row h-screen h-[100dvh] bg-background overflow-hidden relative"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
     >
-      <div className={`md:hidden absolute top-0 left-0 right-0 h-24 bg-[#004bb4] text-white flex items-start justify-between gap-2 px-3 sm:px-4 pt-4 ${showNotifications ? 'z-[70]' : 'z-30'}`}>
-        <div className="flex items-start min-w-0 flex-1 overflow-hidden">
-          <div className="flex flex-col mt-0.5 min-w-0 w-full">
+      <header className={`md:hidden shrink-0 w-full bg-[#004bb4] text-white flex items-center justify-between gap-2 px-3 sm:px-4 pt-[calc(env(safe-area-inset-top,0px)+0.65rem)] pb-3 shadow-sm ${showNotifications ? 'relative z-[70]' : 'relative z-30'}`}>
+        <div className="flex items-center min-w-0 flex-1 overflow-hidden">
+          <div className="flex flex-col min-w-0 w-full">
             <div className="flex items-center gap-2 min-w-0">
               <h1 className="font-bold text-xl leading-tight truncate">MsikaFlo</h1>
               {isOnline ? (
@@ -998,7 +998,7 @@ export default function Layout() {
              <button
                onClick={() => handleManualSync()}
                disabled={isSyncing}
-               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold backdrop-blur-sm transition active:scale-95 cursor-pointer ${
+               className={`!min-h-[32px] flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold backdrop-blur-sm transition active:scale-95 cursor-pointer ${
                  pendingCount > 0 || (isOnline && cloudReadError)
                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40 hover:bg-amber-500/35 animate-pulse'
                    : isOnline
@@ -1037,14 +1037,14 @@ export default function Layout() {
            )}
 
            <div className="relative shrink-0" ref={mobileNotifRef}>
-             <button onClick={() => setShowNotifications(!showNotifications)} className="relative cursor-pointer p-1">
-               <Bell size={24} />
+             <button onClick={() => setShowNotifications(!showNotifications)} className="relative cursor-pointer p-1.5 !min-h-[36px] flex items-center justify-center">
+               <Bell size={22} />
                {notificationCount > 0 && (
-                 <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-bold w-[18px] h-[18px] rounded-full flex items-center justify-center border-2 border-[#004bb4]">{notificationCount}</span>
+                 <span className="absolute -top-0.5 -right-0.5 bg-red-500 text-white text-[10px] font-bold w-[18px] h-[18px] rounded-full flex items-center justify-center border-2 border-[#004bb4]">{notificationCount}</span>
                )}
              </button>
              {showNotifications && (
-               <div className="absolute top-10 -right-12 sm:right-0 w-[90vw] max-w-[288px] sm:max-w-none sm:w-80 bg-white text-black shadow-xl rounded-lg border p-2 z-[100] text-sm max-h-80 overflow-y-auto">
+               <div className="absolute top-11 -right-11 sm:right-0 w-[min(92vw,320px)] sm:w-80 bg-white text-black shadow-xl rounded-lg border p-2 z-[100] text-sm max-h-80 overflow-y-auto">
                  <h3 className="font-bold border-b pb-2 mb-2 px-2">Notifications</h3>
                  {isPlatformAdminOnly ? (
                    <>
@@ -1188,7 +1188,7 @@ export default function Layout() {
            <button
               type="button"
               onClick={() => setShowProfilePhotoModal(true)}
-              className="w-9 h-9 bg-white rounded-full flex items-center justify-center text-[#004bb4] overflow-hidden shadow-sm hover:ring-2 hover:ring-white/80 active:scale-95 transition cursor-pointer shrink-0"
+              className="w-9 h-9 !min-h-[36px] bg-white rounded-full flex items-center justify-center text-[#004bb4] overflow-hidden shadow-sm hover:ring-2 hover:ring-white/80 active:scale-95 transition cursor-pointer shrink-0"
               title="Click to view or change profile photo"
             >
              {user?.profilePic ? (
@@ -1198,7 +1198,7 @@ export default function Layout() {
              )}
            </button>
         </div>
-      </div>
+      </header>
 
       {/* Backdrop overlay for mobile menu */}
       {mobileMenuOpen && (
@@ -1213,7 +1213,7 @@ export default function Layout() {
         mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
       }`}>
         {/* Branding Area */}
-        <div className="p-5 border-b border-blue-700/50 flex flex-col items-center pt-8 md:pt-5 relative">
+        <div className="p-5 border-b border-blue-700/50 flex flex-col items-center pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] md:pt-5 relative">
             <div className="hidden md:block absolute top-4 right-4" ref={desktopNotifRef}>
               <button onClick={() => setShowNotifications(!showNotifications)} className="text-blue-200 hover:text-white transition relative p-1.5 rounded-lg hover:bg-white/10 cursor-pointer">
                 <Bell size={18} />
@@ -1665,7 +1665,7 @@ export default function Layout() {
         </div>
       </aside>
       
-      <main className={`flex-1 overflow-auto bg-gray-50 pt-24 md:pt-0 ${hideShopBottomNav ? 'pb-4' : 'pb-16'} md:pb-0 h-full w-full`}>
+      <main className={`flex-1 min-h-0 overflow-auto bg-gray-50 pt-0 ${hideShopBottomNav ? 'pb-[calc(1rem+env(safe-area-inset-bottom,0px))]' : 'pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]'} md:pb-0 h-full w-full`}>
         {IS_SAAS_ENABLED && needsOnlineReauth && !isPlatformAdminOnly && (
           <div className="px-4 py-2.5 text-xs font-bold flex items-center justify-between gap-2 bg-amber-600 text-white">
             <span className="truncate">
@@ -1674,7 +1674,7 @@ export default function Layout() {
             <button
               type="button"
               onClick={handleLogout}
-              className="px-3 py-1 rounded-lg bg-white text-amber-800 hover:bg-amber-50 shrink-0 font-bold transition cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-white text-amber-800 hover:bg-amber-50 shrink-0 font-bold transition cursor-pointer inline-flex items-center justify-center !min-h-[32px]"
             >
               Sign In to Sync
             </button>
@@ -1691,7 +1691,7 @@ export default function Layout() {
               <button
                 type="button"
                 onClick={handleManualSync}
-                className="px-3 py-1 rounded-lg bg-white text-red-700 hover:bg-red-50 font-bold transition cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-white text-red-700 hover:bg-red-50 font-bold transition cursor-pointer inline-flex items-center justify-center !min-h-[32px]"
               >
                 Reconnect
               </button>
@@ -1699,7 +1699,7 @@ export default function Layout() {
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="px-3 py-1 rounded-lg bg-red-900/60 hover:bg-red-900 text-white font-bold transition cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-red-900/60 hover:bg-red-900 text-white font-bold transition cursor-pointer inline-flex items-center justify-center !min-h-[32px]"
                 >
                   Sign Out
                 </button>
@@ -1722,7 +1722,7 @@ export default function Layout() {
             </span>
             <Link
               to="/billing"
-              className={`px-3 py-1 rounded-lg shrink-0 font-bold transition ${
+              className={`px-3 py-1.5 rounded-lg shrink-0 font-bold transition inline-flex items-center justify-center !min-h-[32px] leading-none ${
                 subBanner.isGrace || (subBanner.isTrial && subBanner.daysRemaining <= 1)
                   ? 'bg-white text-rose-700 hover:bg-rose-50'
                   : 'bg-amber-900 text-white hover:bg-amber-950'

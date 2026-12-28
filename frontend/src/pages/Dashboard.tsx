@@ -254,7 +254,7 @@ export default function Dashboard() {
     .slice(0, 5);
 
   return (
-    <div className="p-1.5 sm:p-3 md:p-6 md:pt-6 relative -mt-4 md:mt-0">
+    <div className="p-2 sm:p-3 md:p-6 relative">
 
       {/* Greeting (Desktop Only) */}
       <div className="hidden md:block mb-4 md:mb-6 relative h-12">
