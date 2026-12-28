@@ -1,34 +1,38 @@
 # MsikaFlo Refund and Cancellation Policy
 
-**Status: DRAFT — LEGAL/COMMERCIAL APPROVAL REQUIRED BEFORE PUBLICATION**  
+**Status: LEGAL REVIEW REQUIRED — NOT YET APPROVED FOR CUSTOMER ACCEPTANCE**  
 **Provider:** Indelible Technologies  
-**Version:** 0.1-draft  
-**Effective date:** To be set after approval  
+**Version:** 1.0-review  
+**Effective date:** To be inserted after approval  
 **Contact:** indelibletechnologiesmw@gmail.com
 
-## 1. Scope
-This Policy explains how cancellation and refund requests for MsikaFlo subscriptions and Lifetime Hosted Licences are handled. It must be read with the Terms of Service, Subscription and Billing Policy, purchase summary and any mandatory consumer rights under Malawi law.
+## 1. Scope and statutory rights
+This Policy applies to monthly subscriptions, annual subscriptions and the Lifetime Hosted Licence. It must be read with the Terms of Service, Subscription and Billing Policy, order summary and mandatory Malawi law. Nothing in this Policy removes a statutory withdrawal, cancellation, refund or other right that cannot lawfully be excluded.
 
-## 2. Cancellation of recurring subscriptions
-A customer may request cancellation using the cancellation method shown in the account or by contacting **indelibletechnologiesmw@gmail.com**. The final published version must specify whether cancellation takes effect immediately or at the end of the prepaid period, the required notice deadline and how renewal is stopped. Until those operational rules are approved and implemented, do not represent cancellation as self-service or automatic.
+## 2. Electronic consumer contracts
+Where a customer is a consumer and the contract is concluded electronically, the Electronic Transactions and Cyber Security Act, 2016 may provide a seven-day withdrawal period for services, subject to the statutory exceptions. The Act also contains rules concerning reimbursement and exceptions, including specified software contracts and services commenced with the consumer's consent before the end of the withdrawal period. The application of these provisions to each MsikaFlo plan, including a hosted SaaS service and immediate activation, must be confirmed by a Malawi-qualified lawyer. The company must not assume that every lifetime or software-related purchase is automatically non-refundable.
 
-## 3. Refund requests
-Customers may submit a refund request with their business/account name, plan, payment date, amount, transaction reference and reason. Requests will be reviewed individually under the purchase terms and applicable law. The company will communicate its decision and, if approved, the method and expected processing time. No statement in this Policy removes a right that cannot lawfully be excluded.
+Where a statutory withdrawal applies, the company must follow the applicable statutory process and deadlines, including the legally required reimbursement period and payment method. Any exception must be relied upon only after legal review and appropriate customer disclosure.
 
-## 4. Duplicate or mistaken payments
-Where a customer appears to have made a duplicate payment or paid an incorrect amount, they should contact support promptly and provide both transaction references and available evidence. Verified duplicate or mistaken payments will be investigated and handled in accordance with applicable law and the final approved refund procedure.
+## 3. Recurring-plan cancellation
+Customers may request cancellation using the in-account method if implemented, or by emailing indelibletechnologiesmw@gmail.com. Before purchase, the order must state whether cancellation stops a future renewal only or ends access immediately, the deadline for stopping renewal, whether prepaid fees are refundable, and when confirmation will be sent. The company must implement the disclosed process and must not claim that a self-service cancellation feature exists unless it is live and tested.
 
-## 5. Service failure or non-delivery
-If a paid plan is not activated after payment has been verified, the customer should contact support with the payment reference. We will investigate and either correct the activation or provide an appropriate remedy in accordance with the agreement and applicable law.
+## 4. Refund requests and non-delivery
+A customer may submit a refund request with the account/tenant name, plan, payment date, amount, transaction reference and reason. If payment is verified but the paid plan is not activated, the company must investigate promptly and either correct the activation or provide the remedy required by the contract and law. Where the company cannot or will not provide the paid service, it must apply the remedies and refund deadlines required by applicable law.
+
+## 5. Duplicate or mistaken payments
+Customers should report suspected duplicate or mistaken payments promptly and provide the relevant references and evidence. The company will verify the transactions and arrange an appropriate correction or refund where the duplicate or mistaken payment is confirmed and a refund is due.
 
 ## 6. Lifetime Hosted Licence
-Refund and cancellation requests for a Lifetime Hosted Licence must be assessed under the separately accepted Lifetime Licence Agreement and applicable law. The final policy must clearly state any applicable cooling-off, withdrawal, remedy or refund rules only after legal review. Do not assume that a lifetime purchase is automatically non-refundable.
+A Lifetime Hosted Licence is a one-time purchase and does not renew monthly or annually. Cancellation of future renewal is therefore not applicable. A refund or withdrawal request must be assessed under the statutory rights that apply, the accepted Lifetime Hosted Licence Agreement and the facts of the case. It is not automatically non-refundable merely because it is described as “lifetime”.
 
-## 7. Exclusions and statutory rights
-Any exclusions, deadlines or conditions must be consistent with mandatory consumer-protection and other applicable laws. Nothing in this Policy limits a statutory right that cannot legally be limited or waived.
+If the provider fails to activate the licence after verified payment, materially fails to provide the contracted hosted entitlement, or discontinues the product contrary to the final agreement, the customer may seek the correction, refund or other remedy available under the agreement and applicable law.
 
-## 8. How to contact us
-Email **indelibletechnologiesmw@gmail.com** with the subject “MsikaFlo Refund or Cancellation Request”. We may request reasonable information to verify the account and payment. We will not request mobile-money PINs, passwords or one-time security codes.
+## 7. How to submit a request
+Email indelibletechnologiesmw@gmail.com with the subject “MsikaFlo Refund or Cancellation Request”. Include the tenant/account name, plan, payment date, amount, transaction reference and reason. We may request reasonable information to verify the account and payment. We will never ask for a mobile-money PIN, password or one-time security code.
+
+## 8. Decisions and payment processing
+The company will communicate the decision and, if a refund is approved or legally required, the amount, payment method and expected processing steps. The final customer-facing policy must state operational response and processing targets that the company can reliably meet. Internal payment records must show the request, review, decision, reason, approval and completed refund transaction.
 
 ---
-**Before publication:** Company must approve clear refund eligibility, cancellation timing, renewal-stop process, response and processing timelines, payment reversal fees (if lawful), lifetime-purchase remedies and complaint escalation. Obtain Malawi legal review.
+**Approval gate:** A Malawi-qualified lawyer must determine how the statutory electronic-contract withdrawal provisions apply to consumer and business customers, SaaS activation, and the software exception; approve the refund and cancellation rules and statutory timelines. Company management must approve recurring-plan cancellation mechanics, response targets, refund authorisation and payment-reversal procedures before publication.
