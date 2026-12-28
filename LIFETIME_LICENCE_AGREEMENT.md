@@ -1,44 +1,69 @@
 # MsikaFlo Lifetime Hosted Licence Agreement
 
-**Status: DRAFT — DO NOT SELL OR PUBLISH UNTIL LEGAL AND COMMERCIAL APPROVAL**  
-**Licensor:** Indelible Technologies  
+**Status: LEGAL REVIEW REQUIRED — NOT YET APPROVED FOR CUSTOMER ACCEPTANCE**  
+**Provider:** Indelible Technologies  
 **Product:** MsikaFlo hosted SaaS  
-**Version:** 0.1-draft  
-**Effective date:** To be set after approval  
+**Version:** 1.0-review  
+**Effective date:** To be inserted after approval  
 **Contact:** indelibletechnologiesmw@gmail.com
 
-## 1. What is purchased
-After payment is received and verified, Indelible Technologies grants the purchasing customer a non-exclusive, non-transferable right to access and use the hosted MsikaFlo service for the lifetime of the MsikaFlo product/service, subject to this Agreement. This is a hosted-service licence, not a sale of the software or its source code.
+## 1. Grant and nature of the licence
+Once the purchase price has been received and verified, Indelible Technologies grants the purchasing customer a non-exclusive, non-transferable (except as expressly agreed in writing) right to access and use the hosted MsikaFlo service for the lifetime of the MsikaFlo product/service, subject to this Agreement and the applicable Terms of Service. This is a lifetime hosted-service entitlement. It is not a transfer or sale of the software.
 
-## 2. What is not transferred
-The purchase does not transfer ownership of source code, intellectual property, trademarks, software designs, platform infrastructure, Firebase or other cloud accounts, domains, deployment pipelines, or the rights to copy, resell, sublicense or independently operate the software. A private deployment, source-code transfer or full system ownership requires a separate written agreement.
+The customer pays a one-time licence price. No monthly or annual MsikaFlo licence subscription fee is payable to maintain this Lifetime Hosted Licence. Any separate charge must be optional or separately disclosed before purchase and must not be a disguised recurring fee for the same lifetime entitlement.
 
-## 3. Activation
-The customer submits the required payment through an approved channel and provides the transaction reference and any requested evidence. Submission is not approval. The Lifetime Licence becomes active only after Indelible Technologies verifies the payment and records activation against the correct tenant. The customer receives an in-app confirmation showing the licence type, purchase amount, reference and activation date.
+## 2. What is included
+The entitlement is to hosted access to the standard MsikaFlo service and **standard technical support at no additional support subscription charge** for as long as the Lifetime Hosted Licence remains active and the service continues to operate. Support is provided through the published support channel, currently indelibletechnologiesmw@gmail.com.
 
-## 4. Meaning and limits of “lifetime”
-“Lifetime” means for the lifetime of the MsikaFlo hosted product/service, not the lifetime of an individual, business, device or company. The final commercial offer must expressly state the included users, branches, storage, transaction volumes, modules, integrations, support, maintenance, data export and any fair-use limits. No recurring licence subscription fee is charged for the lifetime entitlement. Any separately chargeable third-party services, optional add-ons, payment processing, custom development, hardware, data migration or professional services must be disclosed before purchase and must not be disguised as a recurring licence fee.
+Included support covers assistance with access, ordinary use of existing standard features, and investigation of reproducible defects in the standard service. Support does not mean a guarantee of immediate resolution, 24/7 staffing, a particular response or resolution time, or unlimited on-site assistance unless a separate written SLA expressly provides it.
 
-## 5. Hosting, maintenance and changes
-The service is hosted and operated by Indelible Technologies. We may maintain, secure, update and improve it. We will use reasonable efforts to preserve the core functionality purchased. Any material change, service retirement, migration or discontinuation process, including notice and data-export arrangements, must be described in the final approved agreement. Do not promise perpetual operation of third-party infrastructure or features outside our control.
+Before accepting payment, the order summary must identify the modules, number of users, branches, storage, usage limits, and any other plan limits included in the customer's purchase. These commercial entitlements are not to be inferred from the word “lifetime”.
 
-## 6. Customer data
-The customer retains rights in its business data. Indelible Technologies processes that data to provide and support the service in accordance with the Privacy Policy and any applicable data-processing agreement. The customer remains responsible for lawful collection and entry of its data. Data export, backup, retention and deletion arrangements must be stated in the final service terms.
+## 3. Not included / no transfer of ownership
+The licence does not transfer or grant:
+- source code, source-code access, software copyright, intellectual property, trademarks, designs or proprietary know-how;
+- ownership or administrative control of Indelible Technologies, MsikaFlo, Firebase, Cloudflare, hosting, domains, cloud accounts, deployment pipelines, repositories, payment systems or infrastructure;
+- Super Admin privileges or access to other tenants' data;
+- a right to copy, modify, reverse engineer, resell, sublicense, distribute, independently host or create competing products from MsikaFlo.
 
-## 7. Customer obligations
-The customer must protect account credentials, use the service lawfully, respect user and branch limits in the purchase order, avoid unauthorised access or resale, and pay any separately disclosed charges for optional services. The customer must not attempt to obtain source code or access another tenant’s data.
+A private deployment, source-code licence, assignment of intellectual property or full system ownership requires a separate signed agreement and separate price.
 
-## 8. Suspension and termination
-A Lifetime Licence does not prevent suspension for fraud, security threats, unlawful use, unauthorised resale, material breach or legal requirement. Except where immediate action is reasonably necessary, the customer will receive notice and an opportunity to remedy a breach. Revocation of a paid Lifetime Licence must be handled under the final approved agreement and applicable law, with reasons and an audit record. The final agreement must specify remedies where the provider materially breaches its obligations or discontinues the service.
+## 4. Payment, verification and activation
+The customer must pay through a payment channel authorised by Indelible Technologies and submit the required transaction reference and evidence. Submission of a reference or receipt is not confirmation of payment. The licence activates only after an authorised reviewer verifies receipt and records the entitlement against the correct customer/tenant. The customer should receive an in-app confirmation stating the plan, amount and currency, verified payment reference, tenant, and activation date. Duplicate payment references or approvals must not create duplicate entitlements.
 
-## 9. Support and service levels
-Support, uptime commitments, maintenance windows and service credits apply only if expressly included in the customer’s order or an applicable SLA. The company must specify which SLA, if any, is included in the one-time purchase. Do not assume an existing internal SLA applies to every Lifetime customer.
+## 5. Product lifetime and service continuity
+“Lifetime” means the lifetime of the MsikaFlo hosted product/service, not the lifetime of the customer, its owner, a device or a particular business. It does not promise that a particular third-party hosting provider, technology, feature or infrastructure will exist forever.
 
-## 10. Intellectual property and restrictions
-All MsikaFlo software and platform intellectual property remain with Indelible Technologies or its licensors. The customer may use the hosted service only within the scope of this Agreement and may not copy, reverse engineer, redistribute, sublicense or commercially exploit the software itself.
+Indelible Technologies will use reasonable efforts to continue the hosted service and preserve the core standard functionality. If the provider proposes to discontinue MsikaFlo or materially change the hosting arrangement in a way that affects the customer's entitlement, it must give reasonable advance notice where practicable and provide a reasonable data-export opportunity, subject to law and technical feasibility. The final discontinuation period, migration assistance and any remedy for early retirement must be expressly approved and inserted before sale. This clause does not authorise arbitrary cancellation of a paid entitlement.
 
-## 11. Governing law and contact
-This Agreement is intended to be governed by the laws of the Republic of Malawi, subject to mandatory applicable law. Questions and complaints may be sent to **indelibletechnologiesmw@gmail.com**.
+## 6. Support and maintenance
+Standard technical support is included in the one-time Lifetime Hosted Licence price. No recurring support subscription fee is charged for that standard support. Support is delivered remotely through the published support channel and during support hours that Indelible Technologies publishes and maintains.
+
+Unless expressly stated in the order or a signed SLA, included support excludes custom feature development, bespoke reports, third-party integrations, data entry, hardware repairs, internet/mobile-network costs, payment-provider fees, on-site visits, extensive staff training, and services required because of customer-modified systems or misuse. Such work may be quoted separately and requires the customer's approval before charges are incurred.
+
+The existing internal SLA must not automatically be treated as the customer-facing SLA for this licence. Any uptime target, response time, resolution target, service credit, emergency hotline or 24/7 commitment applies only if a current customer-facing SLA is specifically incorporated into the order.
+
+## 7. Customer data and privacy
+The customer retains its rights in its business data. The parties' data-protection roles depend on the processing activity: the customer will generally determine the purposes for its own staff and customer records, while Indelible Technologies processes such information to provide the hosted service; Indelible Technologies may separately determine purposes for its own account, billing, security and support records. The Privacy Policy and, where appropriate, a data-processing agreement govern processing.
+
+The final contract must specify data export format, request procedure, backup arrangements, retention and deletion after termination or service retirement. The customer remains responsible for the lawfulness and accuracy of data it enters and for providing required notices to its staff and customers.
+
+## 8. Customer obligations and suspension
+The customer must protect its credentials, use the service lawfully, comply with the limits in its order, and not compromise security, attempt access to another tenant, or resell or share the licence without permission.
+
+Indelible Technologies may temporarily suspend access where reasonably necessary to address a serious security risk, suspected fraud, unlawful use, a legal requirement or a material breach. Except where urgent action is reasonably necessary, the provider will give notice and a reasonable opportunity to remedy the issue. Suspension and termination must be proportionate, documented and consistent with mandatory law. A paid Lifetime Hosted Licence must not be treated as an ordinary monthly or annual subscription that simply expires at a recurring renewal date.
+
+## 9. Transfer, sale or closure of customer business
+The licence is issued to the customer and tenant named in the order. It may not be sold, transferred or moved to another legal person or tenant without written approval. The final commercial policy must specify treatment of business restructuring, sale, death of a sole proprietor, insolvency and tenant migration before this licence is offered.
+
+## 10. Refunds and remedies
+The Refund and Cancellation Policy and mandatory Malawi law apply. Nothing in this Agreement waives a statutory withdrawal, refund, remedy or other right that cannot lawfully be excluded. If the provider fails to activate the licence after verified payment, the customer may request correction or an applicable refund/remedy. Lifetime purchases are not automatically non-refundable.
+
+## 11. Intellectual property, liability and disputes
+All platform intellectual property remains with Indelible Technologies or its licensors. Nothing here excludes liability or consumer rights that cannot lawfully be excluded. The final liability, indemnity and dispute provisions must be reviewed and completed by a Malawi-qualified lawyer. This Agreement is intended to be governed by Malawi law, subject to mandatory law and the competent courts.
+
+## 12. Customer order details
+The customer must receive and retain an order summary recording: legal customer name; tenant identifier; plan and included modules; user/branch/storage/usage limits; one-time price and currency; taxes; payment channel and reference; support scope; any incorporated SLA; acceptance timestamp; and the exact Agreement version accepted.
 
 ---
-**Commercial and legal decisions required before sale:** Define service lifetime/retirement and continuity commitments; included modules, branches, users and usage limits; support and SLA; backups and export; third-party charges; treatment of business transfer/change of ownership; death or insolvency; refunds and remedies; suspension and revocation; and any recurring non-licence fees. Obtain review by a Malawi-qualified lawyer.
+**Approval gate:** This is a commercially aligned review draft, not a final legal opinion. Do not publish or sell until the company approves service-lifetime/retirement and continuity terms, plan limits, transfer rules, support hours and channel, SLA position, data export/backup/retention, third-party charges, refund remedies, liability wording and contracting-entity details, and a Malawi-qualified lawyer approves the final agreement.
