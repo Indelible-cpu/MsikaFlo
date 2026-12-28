@@ -3,7 +3,19 @@ import type { StateStorage } from 'zustand/middleware';
 
 export type SubscriptionStatus = 'trial' | 'active' | 'grace' | 'suspended';
 export type PackageId = 'basic' | 'professional' | 'enterprise';
-export type BillingCycle = 'monthly' | 'annual';
+export type BillingCycle = 'monthly' | 'annual' | 'lifetime';
+export type LicenceType = 'trial' | 'monthly' | 'annual' | 'lifetime';
+export type PurchaseType = 'MONTHLY' | 'ANNUAL' | 'LIFETIME_LICENCE' | 'OTHER';
+
+export interface LifetimeLicenceConfig {
+  enabled: boolean;
+  price: number;
+  currency: string;
+  packageId: PackageId;
+  paymentInstructions: string;
+  updatedAt?: number;
+  updatedBy?: string;
+}
 
 export interface PackageEntitlements {
   maxBranches: number;
@@ -26,11 +38,21 @@ export interface TenantSessionContext {
   slug: string;
   packageId: PackageId;
   billingCycle: BillingCycle;
+  licenceType?: LicenceType;
+  isLifetime?: boolean;
   subscriptionStatus: SubscriptionStatus;
   suspensionReason?: string;
   trialEndsAt: number;
   currentPeriodEnd: number;
   graceEndsAt: number;
+  lifetimeActivatedAt?: number;
+  lifetimePaymentRef?: string;
+  lifetimeGatewayRef?: string;
+  lifetimeAmountPaid?: number;
+  lifetimeCurrency?: string;
+  lifetimeChannel?: string;
+  lifetimeVerifiedBy?: string;
+  lifetimeVerifiedAt?: number;
   entitlements: PackageEntitlements;
   isSuperAdmin: boolean;
   offlineLeaseToken?: string;
@@ -38,8 +60,8 @@ export interface TenantSessionContext {
   lastServerSyncAt?: number;
 }
 
-export const IS_SAAS_ENABLED = import.meta.env.VITE_SAAS_ENABLED === 'true';
-export const SAAS_API_URL = (import.meta.env.VITE_SAAS_API_URL || '').replace(/\/$/, '');
+export const IS_SAAS_ENABLED = import.meta.env?.VITE_SAAS_ENABLED === 'true';
+export const SAAS_API_URL = (import.meta.env?.VITE_SAAS_API_URL || '').replace(/\/$/, '');
 
 const TENANT_STORAGE_KEY = 'msikaflo_tenant_context';
 const MAX_CLOCK_KEY = 'msikaflo_monotonic_clock';

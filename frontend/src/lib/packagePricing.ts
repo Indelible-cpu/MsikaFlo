@@ -1,4 +1,29 @@
-import type { PackageId } from './tenantContext';
+import type { LifetimeLicenceConfig, PackageId } from './tenantContext';
+
+export const DEFAULT_LIFETIME_LICENCE_CONFIG: LifetimeLicenceConfig = {
+  enabled: true,
+  price: 1500000,
+  currency: 'MWK',
+  packageId: 'enterprise',
+  paymentInstructions:
+    'Send the exact one-time Lifetime Licence payment to any Indelible Technologies channel below, enter the transaction reference, and upload clear proof of payment for verification.',
+};
+
+export function normalizeLifetimeLicenceConfig(raw?: Partial<LifetimeLicenceConfig> | null): LifetimeLicenceConfig {
+  const pkgId = raw?.packageId && ['basic', 'professional', 'enterprise'].includes(raw.packageId)
+    ? raw.packageId
+    : DEFAULT_LIFETIME_LICENCE_CONFIG.packageId;
+  const price = Number(raw?.price);
+  return {
+    enabled: raw?.enabled !== false,
+    price: Number.isFinite(price) && price > 0 ? price : DEFAULT_LIFETIME_LICENCE_CONFIG.price,
+    currency: String(raw?.currency || DEFAULT_LIFETIME_LICENCE_CONFIG.currency).trim().toUpperCase() || 'MWK',
+    packageId: pkgId,
+    paymentInstructions: String(raw?.paymentInstructions ?? DEFAULT_LIFETIME_LICENCE_CONFIG.paymentInstructions).trim(),
+    updatedAt: Number(raw?.updatedAt || 0) || undefined,
+    updatedBy: typeof raw?.updatedBy === 'string' ? raw.updatedBy : undefined,
+  };
+}
 
 export interface PackagePromotion {
   enabled: boolean;

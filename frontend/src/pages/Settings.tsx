@@ -2500,12 +2500,18 @@ export default function Settings() {
                       <span>Billing, Plan &amp; Subscription</span>
                     </div>
                     <p className="text-xs text-gray-500 mt-0.5 leading-normal">
-                      {tenantCtx.packageId.toUpperCase()} Plan &bull; Status: {tenantCtx.subscriptionStatus.toUpperCase()}
-                      {subBanner.daysRemaining > 0 && subBanner.daysRemaining < 900 ? ` (${subBanner.daysRemaining}d remaining)` : ''}
+                      {subBanner.isLifetime && !subBanner.isBlocked
+                        ? 'Lifetime Licence • Status: ACTIVE • No renewal required'
+                        : (
+                          <>
+                            {tenantCtx.packageId.toUpperCase()} Plan &bull; Status: {tenantCtx.subscriptionStatus.toUpperCase()}
+                            {subBanner.daysRemaining > 0 && subBanner.daysRemaining < 900 ? ` (${subBanner.daysRemaining}d remaining)` : ''}
+                          </>
+                        )}
                     </p>
                   </div>
                   <span className="text-[11px] px-2.5 py-0.5 rounded-full font-bold shrink-0 hidden sm:inline-block bg-emerald-50 text-emerald-700 border border-emerald-200 capitalize">
-                    {tenantCtx.packageId}
+                    {subBanner.isLifetime && !subBanner.isBlocked ? 'Lifetime' : tenantCtx.packageId}
                   </span>
                   <ChevronRight size={18} className="text-gray-400 shrink-0 group-hover:text-primary group-hover:translate-x-0.5 transition" />
                 </button>

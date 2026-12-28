@@ -255,13 +255,38 @@ service cloud.firestore {
       }
     }
 
-    // Platform-only collections (payments, trialPhones, provisioningLogs, supportTickets, platformAuditLogs)
+    // Platform-only collections (payments, paymentReferences, platformConfig, provisioningLogs, supportTickets, platformAuditLogs)
     match /payments/{txRef} {
       allow read: if isSuperAdmin() || (
         isAuthenticated() &&
         resource.data.get('tenantId', '') == request.auth.token.get('tenantId', '__none__') &&
         isTenantAdmin(resource.data.get('tenantId', '__none__'))
       );
+      allow write: if false;
+    }
+
+    match /paymentReferences/{refId} {
+      allow read: if isSuperAdmin();
+      allow write: if false; // Transactional reference lock owned exclusively by saas-worker
+    }
+
+    match /platformConfig/{docId} {
+      allow read: if isSuperAdmin() || docId == 'lifetimeLicence';
+      allow write: if false;
+    }
+
+    match /platformAuditLogs/{logId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /platformNotifications/{notifId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /provisioningLogs/{logId} {
+      allow read: if isSuperAdmin();
       allow write: if false;
     }
 

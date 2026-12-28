@@ -1,8 +1,9 @@
-import { ShoppingCart, TrendingUp, Package, CreditCard, AlertTriangle, Printer, Wrench, Search, Download, Grip, Users, Gem, Store, PiggyBank, Share2 } from 'lucide-react';
+import { ShoppingCart, TrendingUp, Package, CreditCard, AlertTriangle, Printer, Wrench, Search, Download, Grip, Users, Gem, Store, PiggyBank, Share2, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { Link } from 'react-router-dom';
 import { safeOnSnapshot, tenantDoc } from '../lib/firebase';
-import { IS_SAAS_ENABLED, getActiveTenantId } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, getActiveTenantId, useTenantContext } from '../lib/tenantContext';
+import { getSubscriptionBannerState } from '../lib/entitlements';
 import { useSaleStore, useCreditStore, useEmployeeStore, useExpenseStore, getLocalDateString } from '../store/dataStore';
 import { useProductStore } from '../store/cartStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -72,6 +73,8 @@ export default function Dashboard() {
   const { products } = useProductStore();
   const settings = useSettingsStore();
   const { user } = useAuthStore();
+  const tenantCtx = useTenantContext();
+  const subBanner = getSubscriptionBannerState(tenantCtx);
   const systemUserCount = useAuthStore(s => Math.max(1, (s.users || []).length));
   const [showCustomize, setShowCustomize] = useState(false);
   const [tempActions, setTempActions] = useState<string[]>(settings.quickActions);
@@ -263,6 +266,31 @@ export default function Dashboard() {
         </div>
         <LiveClockBadge />
       </div>
+
+      {/* Permanent Lifetime Licence Active Indicator */}
+      {IS_SAAS_ENABLED && subBanner.isLifetime && !subBanner.isBlocked && (
+        <div className="mb-4 rounded-2xl bg-gradient-to-r from-emerald-900 via-teal-800 to-emerald-900 text-white px-4 py-3 sm:px-5 sm:py-3.5 shadow-sm border border-emerald-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-emerald-400/20 border border-emerald-400/40 flex items-center justify-center shrink-0 text-emerald-300">
+              <ShieldCheck size={19} />
+            </div>
+            <div>
+              <div className="text-xs sm:text-sm font-extrabold tracking-tight text-white">Lifetime Licence Active</div>
+              <div className="text-[11px] sm:text-xs text-emerald-100/90 leading-snug">
+                You have purchased MsikaFlo permanently. No recurring subscription payment is required for your licence.
+              </div>
+            </div>
+          </div>
+          {isAdmin && (
+            <Link
+              to="/billing"
+              className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold self-start sm:self-center shrink-0 transition"
+            >
+              View Licence
+            </Link>
+          )}
+        </div>
+      )}
 
 
       {/* Executive Daily Savings & Realized Profit Banner (Admin Only) */}

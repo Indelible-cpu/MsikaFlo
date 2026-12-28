@@ -162,17 +162,31 @@ async function syncTenantSessionFromFirebaseUser(firebaseUser: import('firebase/
         const t = data.tenant;
         const leasePayload = data.leasePayload;
         if (t && t.id === tenantId) {
+          const isLifetime = t.isLifetime === true || t.licenceType === 'lifetime' || t.billingCycle === 'lifetime';
+          const resolvedLicenceType = isLifetime
+            ? 'lifetime'
+            : (t.licenceType || (t.subscriptionStatus === 'trial' ? 'trial' : t.billingCycle === 'annual' ? 'annual' : 'monthly'));
           tenantCtx = {
             tenantId: t.id,
             businessName: t.businessName,
             slug: t.slug,
             packageId: t.packageId,
             billingCycle: t.billingCycle,
+            licenceType: resolvedLicenceType,
+            isLifetime,
             subscriptionStatus: t.subscriptionStatus,
             suspensionReason: typeof t.suspensionReason === 'string' ? t.suspensionReason : '',
             trialEndsAt: Number(t.trialEndsAt || 0),
             currentPeriodEnd: Number(t.currentPeriodEnd || 0),
             graceEndsAt: Number(t.graceEndsAt || 0),
+            lifetimeActivatedAt: Number(t.lifetimeActivatedAt || 0) || undefined,
+            lifetimePaymentRef: typeof t.lifetimePaymentRef === 'string' ? t.lifetimePaymentRef : undefined,
+            lifetimeGatewayRef: typeof t.lifetimeGatewayRef === 'string' ? t.lifetimeGatewayRef : undefined,
+            lifetimeAmountPaid: Number(t.lifetimeAmountPaid || 0) || undefined,
+            lifetimeCurrency: typeof t.lifetimeCurrency === 'string' ? t.lifetimeCurrency : undefined,
+            lifetimeChannel: typeof t.lifetimeChannel === 'string' ? t.lifetimeChannel : undefined,
+            lifetimeVerifiedBy: typeof t.lifetimeVerifiedBy === 'string' ? t.lifetimeVerifiedBy : undefined,
+            lifetimeVerifiedAt: Number(t.lifetimeVerifiedAt || 0) || undefined,
             entitlements: t.entitlements,
             isSuperAdmin,
             offlineLeaseToken: data.offlineLease,
@@ -196,17 +210,31 @@ async function syncTenantSessionFromFirebaseUser(firebaseUser: import('firebase/
 
     if (snap?.exists()) {
       const t = snap.data() as any;
+      const isLifetime = t.isLifetime === true || t.licenceType === 'lifetime' || t.billingCycle === 'lifetime';
+      const resolvedLicenceType = isLifetime
+        ? 'lifetime'
+        : (t.licenceType || (t.subscriptionStatus === 'trial' ? 'trial' : t.billingCycle === 'annual' ? 'annual' : 'monthly'));
       tenantCtx = {
         tenantId,
         businessName: t.businessName || 'MsikaFlo Business',
         slug: t.slug || tenantId,
         packageId: t.packageId || 'basic',
         billingCycle: t.billingCycle || 'monthly',
+        licenceType: resolvedLicenceType,
+        isLifetime,
         subscriptionStatus: t.subscriptionStatus || 'trial',
         suspensionReason: typeof t.suspensionReason === 'string' ? t.suspensionReason : '',
         trialEndsAt: Number(t.trialEndsAt || 0),
         currentPeriodEnd: Number(t.currentPeriodEnd || 0),
         graceEndsAt: Number(t.graceEndsAt || 0),
+        lifetimeActivatedAt: Number(t.lifetimeActivatedAt || 0) || undefined,
+        lifetimePaymentRef: typeof t.lifetimePaymentRef === 'string' ? t.lifetimePaymentRef : undefined,
+        lifetimeGatewayRef: typeof t.lifetimeGatewayRef === 'string' ? t.lifetimeGatewayRef : undefined,
+        lifetimeAmountPaid: Number(t.lifetimeAmountPaid || 0) || undefined,
+        lifetimeCurrency: typeof t.lifetimeCurrency === 'string' ? t.lifetimeCurrency : undefined,
+        lifetimeChannel: typeof t.lifetimeChannel === 'string' ? t.lifetimeChannel : undefined,
+        lifetimeVerifiedBy: typeof t.lifetimeVerifiedBy === 'string' ? t.lifetimeVerifiedBy : undefined,
+        lifetimeVerifiedAt: Number(t.lifetimeVerifiedAt || 0) || undefined,
         entitlements: t.entitlements,
         isSuperAdmin,
         lastServerSyncAt: Date.now(),
@@ -811,9 +839,14 @@ export const useAuthStore = create<AuthState>()(
             const nextReason = typeof t.suspensionReason === 'string' ? t.suspensionReason : '';
             const nextPkg = t.packageId || prevCtx.packageId;
             const nextCycle = t.billingCycle || prevCtx.billingCycle;
+            const nextIsLifetime = t.isLifetime === true || t.licenceType === 'lifetime' || nextCycle === 'lifetime';
+            const nextLicenceType = nextIsLifetime
+              ? 'lifetime'
+              : (t.licenceType || (nextStatus === 'trial' ? 'trial' : nextCycle === 'annual' ? 'annual' : 'monthly'));
             const nextTrialEnd = Number(t.trialEndsAt ?? prevCtx.trialEndsAt);
             const nextPeriodEnd = Number(t.currentPeriodEnd ?? prevCtx.currentPeriodEnd);
             const nextGraceEnd = Number(t.graceEndsAt ?? prevCtx.graceEndsAt);
+            const nextLifetimeActivatedAt = Number(t.lifetimeActivatedAt || 0) || undefined;
             const nextEntitlements = t.entitlements || prevCtx.entitlements;
 
             const changed =
@@ -821,9 +854,12 @@ export const useAuthStore = create<AuthState>()(
               (prevCtx.suspensionReason || '') !== nextReason ||
               prevCtx.packageId !== nextPkg ||
               prevCtx.billingCycle !== nextCycle ||
+              Boolean(prevCtx.isLifetime) !== nextIsLifetime ||
+              prevCtx.licenceType !== nextLicenceType ||
               prevCtx.trialEndsAt !== nextTrialEnd ||
               prevCtx.currentPeriodEnd !== nextPeriodEnd ||
               prevCtx.graceEndsAt !== nextGraceEnd ||
+              prevCtx.lifetimeActivatedAt !== nextLifetimeActivatedAt ||
               JSON.stringify(prevCtx.entitlements) !== JSON.stringify(nextEntitlements);
 
             if (changed) {
@@ -831,11 +867,21 @@ export const useAuthStore = create<AuthState>()(
                 ...prevCtx,
                 packageId: nextPkg,
                 billingCycle: nextCycle,
+                licenceType: nextLicenceType,
+                isLifetime: nextIsLifetime,
                 subscriptionStatus: nextStatus,
                 suspensionReason: nextReason,
                 trialEndsAt: nextTrialEnd,
                 currentPeriodEnd: nextPeriodEnd,
                 graceEndsAt: nextGraceEnd,
+                lifetimeActivatedAt: nextLifetimeActivatedAt,
+                lifetimePaymentRef: typeof t.lifetimePaymentRef === 'string' ? t.lifetimePaymentRef : undefined,
+                lifetimeGatewayRef: typeof t.lifetimeGatewayRef === 'string' ? t.lifetimeGatewayRef : undefined,
+                lifetimeAmountPaid: Number(t.lifetimeAmountPaid || 0) || undefined,
+                lifetimeCurrency: typeof t.lifetimeCurrency === 'string' ? t.lifetimeCurrency : undefined,
+                lifetimeChannel: typeof t.lifetimeChannel === 'string' ? t.lifetimeChannel : undefined,
+                lifetimeVerifiedBy: typeof t.lifetimeVerifiedBy === 'string' ? t.lifetimeVerifiedBy : undefined,
+                lifetimeVerifiedAt: Number(t.lifetimeVerifiedAt || 0) || undefined,
                 entitlements: nextEntitlements,
                 lastServerSyncAt: Date.now(),
               });
@@ -847,6 +893,11 @@ export const useAuthStore = create<AuthState>()(
               } else if (prevCtx.subscriptionStatus === 'suspended' && nextStatus !== 'suspended') {
                 toast.success('Workspace Unlocked', {
                   description: 'Full workspace access has been restored.',
+                });
+                void get().refreshTenantSession();
+              } else if (!prevCtx.isLifetime && nextIsLifetime) {
+                toast.success('Lifetime Licence Active', {
+                  description: 'You have purchased MsikaFlo permanently. No recurring subscription payment is required.',
                 });
                 void get().refreshTenantSession();
               }

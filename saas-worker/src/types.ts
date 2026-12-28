@@ -1,8 +1,20 @@
 export type PackageId = 'basic' | 'professional' | 'enterprise';
-export type BillingCycle = 'monthly' | 'annual';
+export type BillingCycle = 'monthly' | 'annual' | 'lifetime';
+export type LicenceType = 'trial' | 'monthly' | 'annual' | 'lifetime';
+export type PurchaseType = 'MONTHLY' | 'ANNUAL' | 'LIFETIME_LICENCE' | 'OTHER';
 export type SubscriptionStatus = 'trial' | 'active' | 'grace' | 'suspended';
 export type UserRole = 'ADMIN' | 'MANAGER' | 'CASHIER';
 export type ExternalPaymentChannel = 'AIRTEL_MONEY' | 'TNM_MPAMBA' | 'NBS_BANK' | 'NBM_BANK';
+
+export interface LifetimeLicenceConfig {
+  enabled: boolean;
+  price: number;
+  currency: string;
+  packageId: PackageId;
+  paymentInstructions: string;
+  updatedAt?: number;
+  updatedBy?: string;
+}
 
 export interface PackageEntitlements {
   maxBranches: number;
@@ -61,6 +73,8 @@ export interface TenantRecord {
   ownerEmail: string;
   packageId: PackageId;
   billingCycle: BillingCycle;
+  licenceType?: LicenceType;
+  isLifetime?: boolean;
   subscriptionStatus: SubscriptionStatus;
   suspensionReason?: string;
   suspendedAt?: number | null;
@@ -69,6 +83,18 @@ export interface TenantRecord {
   currentPeriodEnd: number;
   graceEndsAt: number;
   entitlements: PackageEntitlements;
+  lifetimeActivatedAt?: number | null;
+  lifetimePaymentRef?: string;
+  lifetimeGatewayRef?: string;
+  lifetimeAmountPaid?: number;
+  lifetimeCurrency?: string;
+  lifetimeChannel?: string;
+  lifetimeVerifiedBy?: string;
+  lifetimeVerifiedAt?: number | null;
+  lifetimeManualReason?: string;
+  lifetimeRevokedAt?: number | null;
+  lifetimeRevokedBy?: string;
+  lifetimeRevokeReason?: string;
   userCount: number;
   branchCount: number;
   productCount: number;

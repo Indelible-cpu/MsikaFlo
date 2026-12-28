@@ -3,8 +3,12 @@ import type {
   BillingCycle,
   Env,
   ExternalPaymentChannel,
+  LicenceType,
+  LifetimeLicenceConfig,
   PackageId,
+  PurchaseType,
   SubscriptionPackage,
+  TenantRecord,
 } from './types';
 
 export const EXTERNAL_PAYMENT_CHANNELS: ExternalPaymentChannel[] = [
@@ -13,6 +17,74 @@ export const EXTERNAL_PAYMENT_CHANNELS: ExternalPaymentChannel[] = [
   'NBS_BANK',
   'NBM_BANK',
 ];
+
+export const DEFAULT_LIFETIME_LICENCE_CONFIG: LifetimeLicenceConfig = {
+  enabled: true,
+  price: 500000,
+  currency: 'MWK',
+  packageId: 'enterprise',
+  paymentInstructions:
+    'Make a one-time payment of the exact Lifetime Licence amount via Airtel Money, TNM Mpamba, NBS Bank, or National Bank (NBM / Mo626), then submit your transaction reference and proof screenshot for verification.',
+};
+
+export function normalizeLifetimeLicenceConfig(
+  doc?: Partial<LifetimeLicenceConfig> | null,
+): LifetimeLicenceConfig {
+  const pkgId: PackageId =
+    doc?.packageId && (['basic', 'professional', 'enterprise'] as const).includes(doc.packageId)
+      ? doc.packageId
+      : DEFAULT_LIFETIME_LICENCE_CONFIG.packageId;
+  const rawPrice = Number(doc?.price);
+  const price = Number.isFinite(rawPrice) && rawPrice >= 100 ? Math.round(rawPrice) : DEFAULT_LIFETIME_LICENCE_CONFIG.price;
+  const rawCurrency = String(doc?.currency || DEFAULT_LIFETIME_LICENCE_CONFIG.currency)
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '')
+    .slice(0, 6);
+  return {
+    enabled: doc?.enabled !== undefined ? Boolean(doc.enabled) : DEFAULT_LIFETIME_LICENCE_CONFIG.enabled,
+    price,
+    currency: rawCurrency || DEFAULT_LIFETIME_LICENCE_CONFIG.currency,
+    packageId: pkgId,
+    paymentInstructions: String(doc?.paymentInstructions ?? DEFAULT_LIFETIME_LICENCE_CONFIG.paymentInstructions).trim(),
+    ...(doc?.updatedAt ? { updatedAt: Number(doc.updatedAt) } : {}),
+    ...(doc?.updatedBy ? { updatedBy: String(doc.updatedBy) } : {}),
+  };
+}
+
+export function isLifetimeTenant(
+  tenant?: Partial<Pick<TenantRecord, 'isLifetime' | 'licenceType' | 'billingCycle'>> | null,
+): boolean {
+  if (!tenant) return false;
+  return (
+    tenant.isLifetime === true ||
+    tenant.licenceType === 'lifetime' ||
+    tenant.billingCycle === 'lifetime'
+  );
+}
+
+export function resolveTenantLicenceType(
+  tenant?: Partial<Pick<TenantRecord, 'isLifetime' | 'licenceType' | 'billingCycle' | 'subscriptionStatus'>> | null,
+): LicenceType {
+  if (isLifetimeTenant(tenant)) return 'lifetime';
+  if (tenant?.subscriptionStatus === 'trial') return 'trial';
+  if (tenant?.licenceType === 'annual' || tenant?.billingCycle === 'annual') return 'annual';
+  return 'monthly';
+}
+
+export function resolvePaymentPurchaseType(
+  payment?: Partial<{ purchaseType?: string; billingCycle?: string }> | null,
+): PurchaseType {
+  const raw = String(payment?.purchaseType || '').trim().toUpperCase();
+  if (raw === 'LIFETIME_LICENCE' || raw === 'MONTHLY' || raw === 'ANNUAL' || raw === 'OTHER') {
+    return raw;
+  }
+  const cycle = String(payment?.billingCycle || '').trim().toLowerCase();
+  if (cycle === 'lifetime') return 'LIFETIME_LICENCE';
+  if (cycle === 'annual') return 'ANNUAL';
+  if (cycle === 'monthly') return 'MONTHLY';
+  return 'OTHER';
+}
 
 export interface ExternalApprovalResult {
   verified: boolean;
@@ -65,6 +137,9 @@ export function computeNewPeriodEnd(
   cycle: BillingCycle,
   nowMs: number,
 ): { startMs: number; endMs: number; graceEndsAt: number } {
+  if (cycle === 'lifetime') {
+    return { startMs: nowMs, endMs: 0, graceEndsAt: 0 };
+  }
   const base = Math.max(nowMs, currentPeriodEnd || 0);
   const days = cycle === 'annual' ? 365 : 30;
   const endMs = base + days * 24 * 60 * 60 * 1000;

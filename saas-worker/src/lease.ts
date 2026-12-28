@@ -1,9 +1,12 @@
 import { SignJWT, jwtVerify } from 'jose';
-import type { Env, PackageEntitlements, PackageId, SubscriptionStatus } from './types';
+import type { BillingCycle, Env, LicenceType, PackageEntitlements, PackageId, SubscriptionStatus } from './types';
 
 export interface OfflineLeasePayload {
   tenantId: string;
   packageId: PackageId;
+  billingCycle?: BillingCycle;
+  licenceType?: LicenceType;
+  isLifetime?: boolean;
   subscriptionStatus: SubscriptionStatus;
   entitlements: PackageEntitlements;
   serverNow: number;
@@ -26,6 +29,9 @@ export async function signOfflineLease(
   input: {
     tenantId: string;
     packageId: PackageId;
+    billingCycle?: BillingCycle;
+    licenceType?: LicenceType;
+    isLifetime?: boolean;
     subscriptionStatus: SubscriptionStatus;
     entitlements: PackageEntitlements;
     graceEndsAt: number;
@@ -34,11 +40,16 @@ export async function signOfflineLease(
   const nowMs = Date.now();
   const maxAllowed = input.subscriptionStatus === 'suspended'
     ? nowMs
-    : Math.min(nowMs + OFFLINE_MAX_WINDOW_MS, Math.max(nowMs + 24 * 60 * 60 * 1000, input.graceEndsAt));
+    : input.isLifetime
+      ? nowMs + OFFLINE_MAX_WINDOW_MS
+      : Math.min(nowMs + OFFLINE_MAX_WINDOW_MS, Math.max(nowMs + 24 * 60 * 60 * 1000, input.graceEndsAt));
 
   const payload: OfflineLeasePayload = {
     tenantId: input.tenantId,
     packageId: input.packageId,
+    ...(input.billingCycle ? { billingCycle: input.billingCycle } : {}),
+    ...(input.licenceType ? { licenceType: input.licenceType } : {}),
+    isLifetime: Boolean(input.isLifetime),
     subscriptionStatus: input.subscriptionStatus,
     entitlements: input.entitlements,
     serverNow: nowMs,

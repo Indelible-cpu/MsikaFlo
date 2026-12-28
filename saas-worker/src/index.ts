@@ -31,11 +31,17 @@ import {
   expectedPackageAmountMwk,
   EXTERNAL_PAYMENT_CHANNELS,
   getEffectivePackagePrices,
+  isLifetimeTenant,
+  normalizeLifetimeLicenceConfig,
+  resolvePaymentPurchaseType,
+  resolveTenantLicenceType,
 } from './payments';
 import type {
   BillingCycle,
   Env,
+  LifetimeLicenceConfig,
   PackageId,
+  PurchaseType,
   SubscriptionPackage,
   SubscriptionStatus,
   TenantRecord,
@@ -335,6 +341,11 @@ async function getAllPackages(env: Env): Promise<SubscriptionPackage[]> {
   );
 }
 
+async function getLifetimeLicenceConfig(env: Env): Promise<LifetimeLicenceConfig> {
+  const doc = await fsGetDoc<Partial<LifetimeLicenceConfig>>(env, 'platformConfig/lifetimeLicence').catch(() => null);
+  return normalizeLifetimeLicenceConfig(doc);
+}
+
 async function sendEmailIfConfigured(env: Env, to: string, subject: string, html: string): Promise<void> {
   if (!env.RESEND_API_KEY || !to) return;
   try {
@@ -491,13 +502,18 @@ async function applyVerifiedPayment(
     currency: string;
     channel?: string;
     gatewayReference?: string;
+    verifiedBy?: string;
   },
-): Promise<{ activated: boolean; alreadyProcessed?: boolean; reason?: string }> {
-  const paymentDoc = await fsGetDoc<any>(env, `payments/${txRef}`);
-  if (!paymentDoc) return { activated: false, reason: 'Payment reference not found.' };
+): Promise<{ activated: boolean; alreadyProcessed?: boolean; reason?: string; purchaseType?: PurchaseType }> {
+  const prePaymentDoc = await fsGetDoc<any>(env, `payments/${txRef}`);
+  if (!prePaymentDoc) return { activated: false, reason: 'Payment reference not found.' };
 
-  if (paymentDoc.status === 'VERIFIED') {
-    return { activated: true, alreadyProcessed: true };
+  if (prePaymentDoc.status === 'VERIFIED') {
+    return {
+      activated: true,
+      alreadyProcessed: true,
+      purchaseType: resolvePaymentPurchaseType(prePaymentDoc),
+    };
   }
 
   if (!verifyResult.verified) {
@@ -509,66 +525,279 @@ async function applyVerifiedPayment(
     return { activated: false, reason: `Gateway status: ${verifyResult.status}` };
   }
 
-  const expectedAmount = Number(paymentDoc.expectedAmountMwk || 0);
-  if (verifyResult.currency !== 'MWK' || verifyResult.amount < expectedAmount) {
-    await fsSetDoc(env, `payments/${txRef}`, {
-      status: 'AMOUNT_MISMATCH',
-      paidAmount: verifyResult.amount,
-      paidCurrency: verifyResult.currency,
-      updatedAt: Date.now(),
-    });
-    return { activated: false, reason: 'Payment currency or amount mismatch.' };
+  const verifiedBy = String(verifyResult.verifiedBy || 'Super Admin').trim() || 'Super Admin';
+  const rawGatewayRef = String(verifyResult.gatewayReference || prePaymentDoc.gatewayReference || txRef).trim();
+  const refUpper = rawGatewayRef.toUpperCase();
+  const refLockId = `ref_${await sha256Hex(refUpper)}`;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const tx = await fsBeginTransaction(env);
+    try {
+      const [paymentDoc, tenant, existingRefLock, lifetimeConfigDoc] = await Promise.all([
+        fsGetDocTx<any>(env, `payments/${txRef}`, tx),
+        fsGetDocTx<TenantRecord>(env, `tenants/${prePaymentDoc.tenantId}`, tx),
+        fsGetDocTx<any>(env, `paymentReferences/${refLockId}`, tx),
+        fsGetDocTx<Partial<LifetimeLicenceConfig>>(env, 'platformConfig/lifetimeLicence', tx),
+      ]);
+
+      if (!paymentDoc) {
+        await fsRollbackTx(env, tx);
+        return { activated: false, reason: 'Payment reference not found.' };
+      }
+
+      const purchaseType = resolvePaymentPurchaseType(paymentDoc);
+
+      if (paymentDoc.status === 'VERIFIED') {
+        await fsRollbackTx(env, tx);
+        return { activated: true, alreadyProcessed: true, purchaseType };
+      }
+      if (paymentDoc.status === 'REJECTED' || paymentDoc.status === 'FAILED') {
+        await fsRollbackTx(env, tx);
+        return { activated: false, reason: `Cannot approve payment with status ${paymentDoc.status}.` };
+      }
+
+      if (!tenant || tenant.deletedAt) {
+        await fsRollbackTx(env, tx);
+        return { activated: false, reason: 'Associated tenant record not found or deleted.' };
+      }
+      if (paymentDoc.tenantId !== tenant.id) {
+        await fsRollbackTx(env, tx);
+        return { activated: false, reason: 'Payment tenant mismatch.' };
+      }
+
+      if (existingRefLock) {
+        await fsRollbackTx(env, tx);
+        return {
+          activated: false,
+          reason: `Transaction reference "${rawGatewayRef}" has already been used to verify payment ${existingRefLock.txRef || ''}.`,
+        };
+      }
+
+      const nowMs = Date.now();
+      const lifetimeConfig = normalizeLifetimeLicenceConfig(lifetimeConfigDoc);
+      const isLifetimePurchase = purchaseType === 'LIFETIME_LICENCE' || paymentDoc.billingCycle === 'lifetime';
+      const expectedCurrency = String(
+        paymentDoc.currency || (isLifetimePurchase ? lifetimeConfig.currency : 'MWK') || 'MWK',
+      ).toUpperCase();
+      const requiredAmount = isLifetimePurchase
+        ? Math.max(Number(paymentDoc.expectedAmountMwk || 0), Number(lifetimeConfig.price || 0))
+        : Number(paymentDoc.expectedAmountMwk || 0);
+      const verifiedAmount = Number(verifyResult.amount || 0);
+      const verifiedCurrency = String(verifyResult.currency || expectedCurrency).toUpperCase();
+
+      if (isLifetimePurchase && Number(paymentDoc.expectedAmountMwk || 0) !== Number(lifetimeConfig.price || 0)) {
+        // If configured price changed after submission, ensure paid amount satisfies current configured price
+        if (verifiedAmount < Number(lifetimeConfig.price || 0)) {
+          await fsRollbackTx(env, tx);
+          await fsSetDoc(env, `payments/${txRef}`, {
+            status: 'AMOUNT_MISMATCH',
+            paidAmount: verifiedAmount,
+            paidCurrency: verifiedCurrency,
+            reviewNote: `Submitted amount (${verifiedCurrency} ${verifiedAmount.toLocaleString()}) is below configured Lifetime Licence price (${lifetimeConfig.currency} ${lifetimeConfig.price.toLocaleString()}).`,
+            updatedAt: nowMs,
+          });
+          return {
+            activated: false,
+            reason: `Amount (${verifiedCurrency} ${verifiedAmount.toLocaleString()}) does not match configured Lifetime Licence price (${lifetimeConfig.currency} ${lifetimeConfig.price.toLocaleString()}).`,
+          };
+        }
+      }
+
+      if (verifiedCurrency !== expectedCurrency || !Number.isFinite(verifiedAmount) || verifiedAmount < requiredAmount) {
+        await fsRollbackTx(env, tx);
+        await fsSetDoc(env, `payments/${txRef}`, {
+          status: 'AMOUNT_MISMATCH',
+          paidAmount: verifiedAmount,
+          paidCurrency: verifiedCurrency,
+          updatedAt: nowMs,
+        });
+        return { activated: false, reason: 'Payment currency or amount mismatch.' };
+      }
+
+      const targetPackageId = (
+        isLifetimePurchase
+          ? (['basic', 'professional', 'enterprise'].includes(paymentDoc.packageId) ? paymentDoc.packageId : lifetimeConfig.packageId)
+          : (['basic', 'professional', 'enterprise'].includes(paymentDoc.packageId) ? paymentDoc.packageId : tenant.packageId)
+      ) as PackageId;
+      const pkg = await getPackageConfig(env, targetPackageId);
+      const finalChannel = String(verifyResult.channel || paymentDoc.channel || paymentDoc.provider || 'AIRTEL_MONEY');
+
+      const tenantUpdates: Record<string, unknown> = isLifetimePurchase
+        ? {
+            packageId: pkg.id,
+            billingCycle: 'lifetime',
+            licenceType: 'lifetime',
+            isLifetime: true,
+            subscriptionStatus: 'active',
+            suspensionReason: '',
+            suspendedAt: null,
+            currentPeriodStart: nowMs,
+            currentPeriodEnd: 0,
+            graceEndsAt: 0,
+            entitlements: pkg.entitlements,
+            lastReminderDays: null,
+            lifetimeActivatedAt: nowMs,
+            lifetimePaymentRef: txRef,
+            lifetimeGatewayRef: rawGatewayRef,
+            lifetimeAmountPaid: verifiedAmount,
+            lifetimeCurrency: verifiedCurrency,
+            lifetimeChannel: finalChannel,
+            lifetimeVerifiedBy: verifiedBy,
+            lifetimeVerifiedAt: nowMs,
+            lifetimeRevokedAt: null,
+            lifetimeRevokedBy: '',
+            lifetimeRevokeReason: '',
+            updatedAt: nowMs,
+          }
+        : (() => {
+            const cycle: BillingCycle = paymentDoc.billingCycle === 'annual' ? 'annual' : 'monthly';
+            const { startMs, endMs, graceEndsAt } = computeNewPeriodEnd(
+              isLifetimeTenant(tenant) ? 0 : (tenant.currentPeriodEnd || 0),
+              cycle,
+              nowMs,
+            );
+            return {
+              packageId: pkg.id,
+              billingCycle: cycle,
+              licenceType: cycle,
+              isLifetime: false,
+              subscriptionStatus: 'active',
+              suspensionReason: '',
+              suspendedAt: null,
+              currentPeriodStart: startMs,
+              currentPeriodEnd: endMs,
+              graceEndsAt,
+              entitlements: pkg.entitlements,
+              lastReminderDays: null,
+              updatedAt: nowMs,
+            };
+          })();
+
+      const txWrites: Array<{
+        docPath: string;
+        data: Record<string, unknown>;
+        createOnly?: boolean;
+        updateTime?: string;
+        updateMaskFields?: string[];
+      }> = [
+        {
+          docPath: `paymentReferences/${refLockId}`,
+          data: {
+            refLockId,
+            txRef,
+            tenantId: tenant.id,
+            businessName: tenant.businessName,
+            purchaseType,
+            channel: finalChannel,
+            gatewayReference: rawGatewayRef,
+            gatewayReferenceUpper: refUpper,
+            verifiedAmount,
+            currency: verifiedCurrency,
+            verifiedBy,
+            verifiedAt: nowMs,
+          },
+          createOnly: true,
+        },
+        {
+          docPath: `payments/${txRef}`,
+          data: {
+            status: 'VERIFIED',
+            purchaseType,
+            currency: verifiedCurrency,
+            paidAmountMwk: verifiedAmount,
+            channel: finalChannel,
+            gatewayReference: rawGatewayRef,
+            gatewayReferenceUpper: refUpper,
+            reviewedBy: verifiedBy,
+            verifiedBy,
+            verifiedAt: nowMs,
+            updatedAt: nowMs,
+          },
+          updateTime: paymentDoc._updateTime,
+          updateMaskFields: [
+            'status',
+            'purchaseType',
+            'currency',
+            'paidAmountMwk',
+            'channel',
+            'gatewayReference',
+            'gatewayReferenceUpper',
+            'reviewedBy',
+            'verifiedBy',
+            'verifiedAt',
+            'updatedAt',
+          ],
+        },
+        {
+          docPath: `tenants/${tenant.id}`,
+          data: tenantUpdates,
+          updateTime: tenant._updateTime,
+          updateMaskFields: Object.keys(tenantUpdates),
+        },
+        {
+          docPath: `platformAuditLogs/${crypto.randomUUID()}`,
+          data: {
+            actor: verifiedBy,
+            action: isLifetimePurchase ? 'LIFETIME_LICENCE_ACTIVATED' : 'ADMIN_PAYMENT_APPROVED',
+            txRef,
+            tenantId: tenant.id,
+            businessName: tenant.businessName,
+            purchaseType,
+            amount: verifiedAmount,
+            currency: verifiedCurrency,
+            channel: finalChannel,
+            gatewayReference: rawGatewayRef,
+            timestamp: nowMs,
+          },
+          createOnly: true,
+        },
+        {
+          docPath: `tenants/${tenant.id}/auditLogs/${crypto.randomUUID()}`,
+          data: {
+            action: isLifetimePurchase ? 'LIFETIME_LICENCE_ACTIVATED' : 'SUBSCRIPTION_ACTIVATED',
+            details: isLifetimePurchase
+              ? `Lifetime Licence activated via ${finalChannel} (${verifiedCurrency} ${verifiedAmount.toLocaleString()}, Ref: ${rawGatewayRef}). Approved by ${verifiedBy}.`
+              : `${pkg.name} (${paymentDoc.billingCycle}) subscription activated (${verifiedCurrency} ${verifiedAmount.toLocaleString()}, Ref: ${rawGatewayRef}). Approved by ${verifiedBy}.`,
+            user: verifiedBy,
+            timestamp: nowMs,
+          },
+          createOnly: true,
+        },
+      ];
+
+      await fsCommitTx(env, tx, txWrites);
+
+      if (isLifetimePurchase) {
+        await sendEmailIfConfigured(
+          env,
+          tenant.ownerEmail,
+          `MsikaFlo Lifetime Licence Activated — ${tenant.businessName}`,
+          `<p>Hello ${tenant.ownerName},</p><p>Your one-time payment of <strong>${verifiedCurrency} ${verifiedAmount.toLocaleString()}</strong> (Ref: <code>${rawGatewayRef}</code>) has been verified.</p><p>Your <strong>Lifetime Licence</strong> for <strong>${tenant.businessName}</strong> is now permanently active with no monthly or annual renewals required.</p>`,
+        );
+      } else {
+        const endDateLabel = new Date(Number(tenantUpdates.currentPeriodEnd || nowMs)).toDateString();
+        await sendEmailIfConfigured(
+          env,
+          tenant.ownerEmail,
+          `MsikaFlo Subscription Activated — ${pkg.name}`,
+          `<p>Hello ${tenant.ownerName},</p><p>Your payment of <strong>${verifiedCurrency} ${verifiedAmount.toLocaleString()}</strong> (Ref: <code>${rawGatewayRef}</code>) has been verified. Your <strong>${pkg.name}</strong> plan for <strong>${tenant.businessName}</strong> is active until <strong>${endDateLabel}</strong>.</p>`,
+        );
+      }
+
+      return { activated: true, purchaseType };
+    } catch (err) {
+      await fsRollbackTx(env, tx);
+      if (err instanceof FsTxConflictError && attempt < 2) {
+        continue;
+      }
+      if (err instanceof FsTxConflictError) {
+        return { activated: false, reason: 'Concurrent modification or duplicate reference conflict detected. Please retry.' };
+      }
+      throw err;
+    }
   }
 
-  const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${paymentDoc.tenantId}`);
-  if (!tenant) return { activated: false, reason: 'Tenant record not found.' };
-
-  const pkg = await getPackageConfig(env, paymentDoc.packageId as PackageId);
-  const nowMs = Date.now();
-  const { startMs, endMs, graceEndsAt } = computeNewPeriodEnd(
-    tenant.currentPeriodEnd || 0,
-    paymentDoc.billingCycle as BillingCycle,
-    nowMs,
-  );
-
-  await fsBatchWrite(env, [
-    {
-      docPath: `payments/${txRef}`,
-      data: {
-        status: 'VERIFIED',
-        paidAmountMwk: verifyResult.amount,
-        channel: verifyResult.channel || paymentDoc.provider,
-        gatewayReference: verifyResult.gatewayReference || txRef,
-        verifiedAt: nowMs,
-        updatedAt: nowMs,
-      },
-    },
-    {
-      docPath: `tenants/${tenant.id}`,
-      data: {
-        packageId: pkg.id,
-        billingCycle: paymentDoc.billingCycle,
-        subscriptionStatus: 'active',
-        suspensionReason: '',
-        suspendedAt: null,
-        currentPeriodStart: startMs,
-        currentPeriodEnd: endMs,
-        graceEndsAt,
-        entitlements: pkg.entitlements,
-        lastReminderDays: null,
-        updatedAt: nowMs,
-      },
-    },
-  ]);
-
-  await sendEmailIfConfigured(
-    env,
-    tenant.ownerEmail,
-    `MsikaFlo Subscription Activated — ${pkg.name}`,
-    `<p>Hello ${tenant.ownerName},</p><p>Your payment of <strong>MWK ${verifyResult.amount.toLocaleString()}</strong> (Ref: <code>${txRef}</code>) has been verified. Your <strong>${pkg.name}</strong> plan for <strong>${tenant.businessName}</strong> is active until <strong>${new Date(endMs).toDateString()}</strong>.</p>`,
-  );
-
-  return { activated: true };
+  return { activated: false, reason: 'Could not verify payment after retries.' };
 }
 
 export async function runDailySubscriptionLifecycle(env: Env): Promise<{
@@ -588,6 +817,8 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
 
   for (const tenant of tenants) {
     if (tenant.subscriptionStatus === 'suspended' || tenant.deletedAt) continue;
+    // Lifetime licences never expire and must never be suspended or reminded by recurring billing jobs
+    if (isLifetimeTenant(tenant)) continue;
 
     // 14-day free trial: auto-lock / auto-suspend immediately on Day 14 (nowMs >= trialEndsAt)
     if (tenant.subscriptionStatus === 'trial') {
@@ -764,13 +995,15 @@ export default {
       }
 
       if (url.pathname === '/v1/packages' && request.method === 'GET') {
-        const [packages, brandingDoc] = await Promise.all([
+        const [packages, brandingDoc, lifetimeConfig] = await Promise.all([
           getAllPackages(env),
           fsGetDoc<{ logoUrl?: string }>(env, 'platformConfig/branding').catch(() => null),
+          getLifetimeLicenceConfig(env),
         ]);
         return jsonResponse(request, env, {
           packages: packages.filter((p) => p.isActive),
           platformLogoUrl: String(brandingDoc?.logoUrl || ''),
+          lifetimeConfig,
         });
       }
 
@@ -1535,6 +1768,8 @@ export default {
             ownerEmail,
             packageId,
             billingCycle,
+            licenceType: 'trial',
+            isLifetime: false,
             subscriptionStatus: 'trial',
             trialEndsAt,
             currentPeriodStart: nowMs,
@@ -1632,6 +1867,9 @@ export default {
           const lease = await signOfflineLease(env, {
             tenantId,
             packageId,
+            billingCycle,
+            licenceType: 'trial',
+            isLifetime: false,
             subscriptionStatus: 'trial',
             entitlements: trialEntitlements,
             graceEndsAt,
@@ -1678,33 +1916,44 @@ export default {
         }
 
         const nowMs = Date.now();
-        if (tenant.subscriptionStatus === 'trial' && tenant.trialEndsAt > 0 && nowMs >= tenant.trialEndsAt) {
-          tenant = await autoSuspendExpiredTenant(
-            env,
-            tenant,
-            nowMs,
-            'Your 14-day free trial has ended. Please pay and upload your payment proof to continue using MsikaFlo.',
-            'TRIAL_EXPIRED',
-          );
-        } else if (tenant.subscriptionStatus === 'grace' && tenant.graceEndsAt > 0 && nowMs >= tenant.graceEndsAt) {
-          tenant = await autoSuspendExpiredTenant(
-            env,
-            tenant,
-            nowMs,
-            'Your subscription period has ended. Please pay and upload your payment proof to continue using MsikaFlo.',
-            'GRACE_EXPIRED',
-          );
+        const tenantIsLifetime = isLifetimeTenant(tenant);
+        if (!tenantIsLifetime) {
+          if (tenant.subscriptionStatus === 'trial' && tenant.trialEndsAt > 0 && nowMs >= tenant.trialEndsAt) {
+            tenant = await autoSuspendExpiredTenant(
+              env,
+              tenant,
+              nowMs,
+              'Your 14-day free trial has ended. Please pay and upload your payment proof to continue using MsikaFlo.',
+              'TRIAL_EXPIRED',
+            );
+          } else if (tenant.subscriptionStatus === 'grace' && tenant.graceEndsAt > 0 && nowMs >= tenant.graceEndsAt) {
+            tenant = await autoSuspendExpiredTenant(
+              env,
+              tenant,
+              nowMs,
+              'Your subscription period has ended. Please pay and upload your payment proof to continue using MsikaFlo.',
+              'GRACE_EXPIRED',
+            );
+          }
         }
 
+        const licenceType = resolveTenantLicenceType(tenant);
         const lease = await signOfflineLease(env, {
           tenantId: tenant.id,
           packageId: tenant.packageId,
+          billingCycle: tenant.billingCycle,
+          licenceType,
+          isLifetime: tenantIsLifetime,
           subscriptionStatus: tenant.subscriptionStatus,
           entitlements: tenant.entitlements,
-          graceEndsAt: tenant.graceEndsAt,
+          graceEndsAt: tenantIsLifetime ? 0 : tenant.graceEndsAt,
         });
         return jsonResponse(request, env, {
-          tenant,
+          tenant: {
+            ...tenant,
+            licenceType,
+            isLifetime: tenantIsLifetime,
+          },
           offlineLease: lease.token,
           leasePayload: lease.payload,
         });
@@ -2362,9 +2611,13 @@ export default {
         if (!caller.tenantId && !caller.isSuperAdmin) {
           return jsonResponse(request, env, { error: 'Tenant required.' }, 403);
         }
-        const configDoc = await fsGetDoc<Record<string, any>>(env, 'platformConfig/billingAccounts').catch(() => null);
+        const [configDoc, lifetimeConfig] = await Promise.all([
+          fsGetDoc<Record<string, any>>(env, 'platformConfig/billingAccounts').catch(() => null),
+          getLifetimeLicenceConfig(env),
+        ]);
         return jsonResponse(request, env, {
           accounts: buildBillingAccountsList(env, configDoc),
+          lifetimeConfig,
         });
       }
 
@@ -2375,11 +2628,48 @@ export default {
         }
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
+        if (tenant.deletedAt) {
+          return jsonResponse(request, env, { error: 'This workspace is deactivated.' }, 403);
+        }
+
         const input = await readJsonBody<any>(request);
-        const packageId = (['basic', 'professional', 'enterprise'].includes(input.packageId) ? input.packageId : tenant.packageId) as PackageId;
-        const billingCycle = (input.billingCycle === 'annual' ? 'annual' : 'monthly') as BillingCycle;
-        const pkg = await getPackageConfig(env, packageId);
-        const expectedAmountMwk = expectedPackageAmountMwk(pkg, billingCycle, packageId);
+        const requestedCycle = String(input.billingCycle || 'monthly').trim().toLowerCase();
+        const isLifetimePurchase = requestedCycle === 'lifetime' || input.purchaseType === 'LIFETIME_LICENCE';
+        const billingCycle: BillingCycle = isLifetimePurchase
+          ? 'lifetime'
+          : (requestedCycle === 'annual' ? 'annual' : 'monthly');
+        const purchaseType: PurchaseType = isLifetimePurchase
+          ? 'LIFETIME_LICENCE'
+          : (billingCycle === 'annual' ? 'ANNUAL' : 'MONTHLY');
+
+        let packageId: PackageId = (['basic', 'professional', 'enterprise'].includes(input.packageId)
+          ? input.packageId
+          : tenant.packageId) as PackageId;
+        let expectedAmountMwk = 0;
+        let currency = 'MWK';
+
+        if (isLifetimePurchase) {
+          const lifetimeConfig = await getLifetimeLicenceConfig(env);
+          if (!lifetimeConfig.enabled) {
+            return jsonResponse(request, env, { error: 'Lifetime Licence purchasing is currently unavailable.' }, 400);
+          }
+          if (isLifetimeTenant(tenant) && tenant.subscriptionStatus !== 'suspended') {
+            return jsonResponse(request, env, {
+              error: 'Your business already holds an active Lifetime Licence.',
+            }, 409);
+          }
+          packageId = lifetimeConfig.packageId;
+          expectedAmountMwk = lifetimeConfig.price;
+          currency = lifetimeConfig.currency || 'MWK';
+        } else {
+          const pkg = await getPackageConfig(env, packageId);
+          expectedAmountMwk = expectedPackageAmountMwk(pkg, billingCycle, packageId);
+        }
+
+        if (!Number.isFinite(expectedAmountMwk) || expectedAmountMwk <= 0) {
+          return jsonResponse(request, env, { error: 'Invalid configured plan amount.' }, 400);
+        }
+
         const reference = String(input.reference || '').trim();
         const rawChannel = String(input.channel || 'AIRTEL_MONEY').trim().toUpperCase();
         const channel = EXTERNAL_PAYMENT_CHANNELS.includes(rawChannel as any) ? rawChannel : 'NBM_BANK';
@@ -2387,25 +2677,15 @@ export default {
           return jsonResponse(request, env, { error: 'Valid Airtel Money, Mpamba, NBS, or NBM transaction reference is required.' }, 400);
         }
 
-        const refUpper = reference.toUpperCase();
-        const [upperMatches, exactMatches] = await Promise.all([
-          fsQueryEquals<any>(env, 'payments', [{ field: 'gatewayReferenceUpper', value: refUpper }], 20),
-          fsQueryEquals<any>(env, 'payments', [{ field: 'gatewayReference', value: reference }], 20),
-        ]);
-        const duplicateRef = [...upperMatches, ...exactMatches].find(
-          (p) =>
-            p.channel === channel &&
-            String(p.gatewayReference || '').trim().toUpperCase() === refUpper &&
-            (p.status === 'PENDING_MANUAL' || p.status === 'VERIFIED'),
-        );
-        if (duplicateRef) {
-          return jsonResponse(request, env, {
-            error: 'This transaction reference has already been submitted.',
-          }, 409);
+        if (isLifetimePurchase && input.confirmed !== true) {
+          return jsonResponse(request, env, { error: 'Please confirm that your submitted payment details are accurate.' }, 400);
         }
 
         const rawProofImage = typeof input.proofImage === 'string' ? input.proofImage.trim() : '';
         let proofImage = '';
+        if (isLifetimePurchase && !rawProofImage) {
+          return jsonResponse(request, env, { error: 'Payment evidence screenshot is required for Lifetime Licence purchases.' }, 400);
+        }
         if (rawProofImage) {
           if (!rawProofImage.startsWith('data:image/')) {
             return jsonResponse(request, env, { error: 'Payment proof must be an image file.' }, 400);
@@ -2416,15 +2696,57 @@ export default {
           proofImage = rawProofImage;
         }
 
-        const txRef = `EXT-${tenant.id.slice(-6).toUpperCase()}-${Date.now()}`;
+        const refUpper = reference.toUpperCase();
+        const refLockId = `ref_${await sha256Hex(refUpper)}`;
+
+        const [existingRefLock, upperMatches, exactMatches, tenantPayments] = await Promise.all([
+          fsGetDoc<any>(env, `paymentReferences/${refLockId}`).catch(() => null),
+          fsQueryEquals<any>(env, 'payments', [{ field: 'gatewayReferenceUpper', value: refUpper }], 20),
+          fsQueryEquals<any>(env, 'payments', [{ field: 'gatewayReference', value: reference }], 20),
+          fsQueryEquals<any>(env, 'payments', [{ field: 'tenantId', value: tenant.id }], 50),
+        ]);
+
+        if (existingRefLock) {
+          return jsonResponse(request, env, {
+            error: 'This transaction reference has already been verified for a previous purchase.',
+          }, 409);
+        }
+
+        const duplicateRef = [...upperMatches, ...exactMatches].find(
+          (p) =>
+            String(p.gatewayReference || '').trim().toUpperCase() === refUpper &&
+            (p.status === 'PENDING_MANUAL' || p.status === 'VERIFIED'),
+        );
+        if (duplicateRef) {
+          return jsonResponse(request, env, {
+            error: 'This transaction reference has already been submitted.',
+          }, 409);
+        }
+
+        if (isLifetimePurchase) {
+          const pendingLifetime = tenantPayments.find(
+            (p) =>
+              p.status === 'PENDING_MANUAL' &&
+              (p.purchaseType === 'LIFETIME_LICENCE' || p.billingCycle === 'lifetime'),
+          );
+          if (pendingLifetime) {
+            return jsonResponse(request, env, {
+              error: `You already have a Lifetime Licence purchase (${pendingLifetime.txRef}) awaiting verification.`,
+            }, 409);
+          }
+        }
+
+        const nowMs = Date.now();
+        const txRef = `EXT-${tenant.id.slice(-6).toUpperCase()}-${nowMs}`;
         await fsSetDoc(env, `payments/${txRef}`, {
           txRef,
           tenantId: tenant.id,
           businessName: tenant.businessName,
           packageId,
           billingCycle,
+          purchaseType,
           expectedAmountMwk,
-          currency: 'MWK',
+          currency,
           provider: 'external_manual',
           channel,
           gatewayReference: reference,
@@ -2432,13 +2754,46 @@ export default {
           senderName: String(input.senderName || tenant.ownerName || '').slice(0, 120),
           senderPhone: String(input.senderPhone || tenant.phone || '').slice(0, 40),
           notes: String(input.notes || '').slice(0, 300),
+          confirmedByTenant: Boolean(input.confirmed),
+          submittedByUid: caller.uid,
+          submittedByEmail: caller.email,
           ...(proofImage ? { proofImage } : {}),
           status: 'PENDING_MANUAL',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
+          createdAt: nowMs,
+          updatedAt: nowMs,
         }, false);
 
-        return jsonResponse(request, env, { ok: true, txRef, status: 'PENDING_MANUAL' }, 201);
+        await Promise.all([
+          fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: isLifetimePurchase ? 'LIFETIME_PURCHASE_SUBMITTED' : 'PAYMENT_SUBMITTED',
+            txRef,
+            tenantId: tenant.id,
+            businessName: tenant.businessName,
+            purchaseType,
+            expectedAmountMwk,
+            currency,
+            channel,
+            gatewayReference: reference,
+            timestamp: nowMs,
+          }, false).catch(() => {}),
+          fsSetDoc(env, `tenants/${tenant.id}/auditLogs/${crypto.randomUUID()}`, {
+            action: isLifetimePurchase ? 'LIFETIME_PURCHASE_INITIATED' : 'PAYMENT_SUBMITTED',
+            details: `Submitted ${purchaseType.replace('_', ' ')} payment proof (${currency} ${expectedAmountMwk.toLocaleString()} via ${channel}, Ref: ${reference}). Status: Pending Verification.`,
+            user: caller.email,
+            userId: caller.uid,
+            timestamp: nowMs,
+          }, false).catch(() => {}),
+        ]);
+
+        return jsonResponse(request, env, {
+          ok: true,
+          txRef,
+          status: 'PENDING_MANUAL',
+          purchaseType,
+          expectedAmountMwk,
+          currency,
+        }, 201);
       }
 
       if (url.pathname === '/v1/billing/history' && request.method === 'GET') {
@@ -2561,27 +2916,38 @@ export default {
         }
 
         if (url.pathname === '/v1/admin/overview' && request.method === 'GET') {
-          const [allTenants, payments, provLogs, tickets, packages, accountsDoc, brandingDoc, profileDoc, rawNotifications, dailyBackupDoc] = await Promise.all([
+          const [allTenants, payments, provLogs, tickets, packages, accountsDoc, lifetimeDoc, brandingDoc, profileDoc, rawNotifications, dailyBackupDoc] = await Promise.all([
             fsListAllDocs<TenantRecord>(env, 'tenants'),
             fsListAllDocs<any>(env, 'payments'),
             fsListAllDocs<any>(env, 'provisioningLogs', 500),
             fsListAllDocs<any>(env, 'supportTickets', 500),
             getAllPackages(env),
             fsGetDoc<Record<string, any>>(env, 'platformConfig/billingAccounts').catch(() => null),
+            fsGetDoc<Partial<LifetimeLicenceConfig>>(env, 'platformConfig/lifetimeLicence').catch(() => null),
             fsGetDoc<{ logoUrl?: string; updatedAt?: number }>(env, 'platformConfig/branding').catch(() => null),
             fsGetDoc<{ name?: string; profilePic?: string; updatedAt?: number }>(env, `platformConfig/adminProfile_${caller.uid}`).catch(() => null),
             fsListAllDocs<any>(env, 'platformNotifications', 200).catch(() => []),
             fsGetDoc<Record<string, any>>(env, 'platformConfig/lastDailyBackup').catch(() => null),
           ]);
 
-          const tenants = allTenants.filter((t) => !t.deletedAt);
+          const lifetimeConfig = normalizeLifetimeLicenceConfig(lifetimeDoc);
+          const tenants = allTenants.filter((t) => !t.deletedAt).map((t) => ({
+            ...t,
+            licenceType: resolveTenantLicenceType(t),
+            isLifetime: isLifetimeTenant(t),
+          }));
           const deletedTenants = allTenants.filter((t) => Boolean(t.deletedAt));
 
           const pkgMap = new Map(packages.map((p) => [p.id, p]));
           let mrrMwk = 0;
+          let lifetimeTenantsCount = 0;
           const statusCounts = { trial: 0, active: 0, grace: 0, suspended: 0 };
           for (const t of tenants) {
             statusCounts[t.subscriptionStatus] = (statusCounts[t.subscriptionStatus] || 0) + 1;
+            if (isLifetimeTenant(t)) {
+              lifetimeTenantsCount += 1;
+              continue; // Lifetime licences are one-time purchases, excluded from recurring MRR
+            }
             if (t.subscriptionStatus === 'active' || t.subscriptionStatus === 'grace') {
               const pkg = pkgMap.get(t.packageId);
               if (pkg) {
@@ -2594,6 +2960,9 @@ export default {
           const verifiedRevenueMwk = payments
             .filter((p) => p.status === 'VERIFIED')
             .reduce((sum, p) => sum + Number(p.paidAmountMwk || p.expectedAmountMwk || 0), 0);
+          const lifetimeRevenueMwk = payments
+            .filter((p) => p.status === 'VERIFIED' && resolvePaymentPurchaseType(p) === 'LIFETIME_LICENCE')
+            .reduce((sum, p) => sum + Number(p.paidAmountMwk || p.expectedAmountMwk || 0), 0);
 
           const sortedNotifications = rawNotifications
             .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
@@ -2604,10 +2973,15 @@ export default {
               totalTenants: tenants.length,
               deletedTenants: deletedTenants.length,
               ...statusCounts,
+              lifetimeTenants: lifetimeTenantsCount,
               mrrMwk,
               arrMwk: mrrMwk * 12,
               verifiedRevenueMwk,
+              lifetimeRevenueMwk,
               pendingManualPayments: payments.filter((p) => p.status === 'PENDING_MANUAL').length,
+              pendingLifetimePayments: payments.filter(
+                (p) => p.status === 'PENDING_MANUAL' && resolvePaymentPurchaseType(p) === 'LIFETIME_LICENCE',
+              ).length,
               failedProvisions: provLogs.filter((l) => l.status === 'FAILED').length,
               openSupportTickets: tickets.filter((t) => t.status !== 'RESOLVED').length,
               unreadNotifications: sortedNotifications.filter((n) => n.read !== true).length,
@@ -2617,11 +2991,14 @@ export default {
             deletedTenants: deletedTenants.sort((a, b) => Number(b.deletedAt || 0) - Number(a.deletedAt || 0)),
             payments: payments
               .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-              .slice(0, 100)
+              .slice(0, 200)
               .map(({ proofImage, ...rest }) => ({
                 ...rest,
+                purchaseType: resolvePaymentPurchaseType(rest),
+                currency: String(rest.currency || 'MWK'),
                 hasProofImage: Boolean(proofImage),
               })),
+            lifetimeConfig,
             provisioningLogs: provLogs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 50),
             supportTickets: tickets.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 100),
             packages,
@@ -2733,6 +3110,7 @@ export default {
 
           const input = await readJsonBody<any>(request);
           const updates: Record<string, unknown> = { updatedAt: Date.now() };
+          const tenantIsLifetime = isLifetimeTenant(tenant);
           if (['trial', 'active', 'grace', 'suspended'].includes(input.subscriptionStatus)) {
             updates.subscriptionStatus = input.subscriptionStatus;
           }
@@ -2741,7 +3119,7 @@ export default {
             updates.packageId = pkg.id;
             updates.entitlements = pkg.entitlements;
           }
-          if (typeof input.extendDays === 'number' && input.extendDays > 0) {
+          if (typeof input.extendDays === 'number' && input.extendDays > 0 && !tenantIsLifetime) {
             const addMs = input.extendDays * 24 * 60 * 60 * 1000;
             const currentBase = Math.max(Date.now(), tenant.currentPeriodEnd || tenant.trialEndsAt || 0);
             const nextEnd = currentBase + addMs;
@@ -2755,7 +3133,10 @@ export default {
           if (updates.subscriptionStatus === 'suspended') {
             const customReason = typeof input.suspensionReason === 'string' ? input.suspensionReason.trim().slice(0, 300) : '';
             updates.suspensionReason =
-              customReason || 'Your subscription period has ended. Please pay and upload your payment proof to continue using MsikaFlo.';
+              customReason ||
+              (tenantIsLifetime
+                ? 'This Lifetime workspace was suspended by an administrator.'
+                : 'Your subscription period has ended. Please pay and upload your payment proof to continue using MsikaFlo.');
             updates.suspendedAt = Date.now();
           } else if (
             updates.subscriptionStatus === 'active' ||
@@ -2764,6 +3145,17 @@ export default {
           ) {
             updates.suspensionReason = '';
             updates.suspendedAt = null;
+            if (tenantIsLifetime && updates.subscriptionStatus !== 'active') {
+              // Preserve lifetime activation when unlocking a suspended lifetime tenant
+              updates.subscriptionStatus = 'active';
+            }
+            if (tenantIsLifetime) {
+              updates.licenceType = 'lifetime';
+              updates.isLifetime = true;
+              updates.billingCycle = 'lifetime';
+              updates.currentPeriodEnd = 0;
+              updates.graceEndsAt = 0;
+            }
           }
 
           await fsSetDoc(env, `tenants/${tenantId}`, updates);
@@ -2777,13 +3169,156 @@ export default {
           }
           await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
             actor: caller.email,
-            action: 'ADMIN_TENANT_UPDATE',
+            action: tenantIsLifetime && updates.subscriptionStatus === 'suspended'
+              ? 'LIFETIME_LICENCE_SUSPENDED'
+              : 'ADMIN_TENANT_UPDATE',
             tenantId,
             updates,
             timestamp: Date.now(),
           }, false);
+          if (tenantIsLifetime && updates.subscriptionStatus === 'suspended') {
+            await fsSetDoc(env, `tenants/${tenantId}/auditLogs/${crypto.randomUUID()}`, {
+              action: 'LIFETIME_LICENCE_SUSPENDED',
+              details: `Workspace suspended by administrator ${caller.email}: ${updates.suspensionReason}`,
+              user: caller.email,
+              timestamp: Date.now(),
+            }, false);
+          }
 
           return jsonResponse(request, env, { ok: true });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/tenants\/[^/]+\/lifetime\/grant$/) && request.method === 'POST') {
+          const tenantId = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+          const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${tenantId}`);
+          if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
+          if (tenant.deletedAt) {
+            return jsonResponse(request, env, { error: 'Restore this business from Trash before granting a Lifetime Licence.' }, 400);
+          }
+
+          const input = await readJsonBody<{ reason?: string; packageId?: PackageId; paymentRef?: string; amountPaid?: number; currency?: string }>(request);
+          const reason = String(input.reason || '').trim().slice(0, 500);
+          if (reason.length < 5) {
+            return jsonResponse(request, env, { error: 'A clear administrative reason (at least 5 characters) is required to grant a Lifetime Licence.' }, 400);
+          }
+
+          const lifetimeConfig = await getLifetimeLicenceConfig(env);
+          const targetPkgId: PackageId = ['basic', 'professional', 'enterprise'].includes(String(input.packageId || ''))
+            ? (input.packageId as PackageId)
+            : lifetimeConfig.packageId;
+          const pkg = await getPackageConfig(env, targetPkgId);
+          const nowMs = Date.now();
+          const manualRef = String(input.paymentRef || `MANUAL-LT-${nowMs}`).trim().slice(0, 80);
+          const verifiedAmount = Number(input.amountPaid ?? 0);
+          const currency = String(input.currency || lifetimeConfig.currency || 'MWK').trim().toUpperCase().slice(0, 8);
+
+          await fsSetDoc(env, `tenants/${tenantId}`, {
+            packageId: pkg.id,
+            billingCycle: 'lifetime',
+            licenceType: 'lifetime',
+            isLifetime: true,
+            subscriptionStatus: 'active',
+            suspensionReason: '',
+            suspendedAt: null,
+            currentPeriodEnd: 0,
+            graceEndsAt: 0,
+            entitlements: pkg.entitlements,
+            lifetimeActivatedAt: nowMs,
+            lifetimePaymentRef: manualRef,
+            lifetimeGatewayRef: manualRef,
+            lifetimeAmountPaid: verifiedAmount,
+            lifetimeCurrency: currency,
+            lifetimeChannel: 'MANUAL_ADMIN_GRANT',
+            lifetimeVerifiedBy: caller.email,
+            lifetimeVerifiedAt: nowMs,
+            lifetimeManualReason: reason,
+            lifetimeRevokedAt: null,
+            lifetimeRevokedBy: '',
+            lifetimeRevokeReason: '',
+            updatedAt: nowMs,
+          });
+
+          await Promise.all([
+            fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+              actor: caller.email,
+              action: 'MANUAL_LIFETIME_LICENCE_GRANTED',
+              tenantId,
+              businessName: tenant.businessName,
+              packageId: pkg.id,
+              reason,
+              paymentRef: manualRef,
+              amountPaid: verifiedAmount,
+              currency,
+              timestamp: nowMs,
+            }, false),
+            fsSetDoc(env, `tenants/${tenantId}/auditLogs/${crypto.randomUUID()}`, {
+              action: 'MANUAL_LIFETIME_LICENCE_GRANTED',
+              details: `Lifetime Licence manually granted by ${caller.email}. Reason: ${reason}`,
+              user: caller.email,
+              timestamp: nowMs,
+            }, false),
+          ]);
+
+          return jsonResponse(request, env, { ok: true, tenantId, licenceType: 'lifetime', lifetimeActivatedAt: nowMs });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/tenants\/[^/]+\/lifetime\/revoke$/) && request.method === 'POST') {
+          const tenantId = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+          const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${tenantId}`);
+          if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
+          if (!isLifetimeTenant(tenant)) {
+            return jsonResponse(request, env, { error: 'This tenant does not hold an active Lifetime Licence.' }, 400);
+          }
+
+          const input = await readJsonBody<{ reason?: string; confirmKeyword?: string; nextStatus?: 'suspended' | 'trial'; trialDays?: number }>(request);
+          const reason = String(input.reason || '').trim().slice(0, 500);
+          if (reason.length < 5) {
+            return jsonResponse(request, env, { error: 'A clear reason (at least 5 characters) is required to revoke a Lifetime Licence.' }, 400);
+          }
+          if (String(input.confirmKeyword || '').trim().toUpperCase() !== 'REVOKE') {
+            return jsonResponse(request, env, { error: 'Type REVOKE to confirm revoking this Lifetime Licence.' }, 400);
+          }
+
+          const nowMs = Date.now();
+          const nextStatus: SubscriptionStatus = input.nextStatus === 'trial' ? 'trial' : 'suspended';
+          const trialDays = Math.min(90, Math.max(1, Number(input.trialDays || 7)));
+          const nextTrialEnd = nextStatus === 'trial' ? nowMs + trialDays * 24 * 60 * 60 * 1000 : 0;
+
+          await fsSetDoc(env, `tenants/${tenantId}`, {
+            isLifetime: false,
+            licenceType: nextStatus === 'trial' ? 'trial' : 'monthly',
+            billingCycle: 'monthly',
+            subscriptionStatus: nextStatus,
+            suspensionReason: nextStatus === 'suspended' ? `Lifetime Licence revoked: ${reason}` : '',
+            suspendedAt: nextStatus === 'suspended' ? nowMs : null,
+            trialEndsAt: nextTrialEnd || tenant.trialEndsAt || nowMs,
+            currentPeriodEnd: nextTrialEnd,
+            graceEndsAt: nextTrialEnd,
+            lifetimeRevokedAt: nowMs,
+            lifetimeRevokedBy: caller.email,
+            lifetimeRevokeReason: reason,
+            updatedAt: nowMs,
+          });
+
+          await Promise.all([
+            fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+              actor: caller.email,
+              action: 'LIFETIME_LICENCE_REVOKED',
+              tenantId,
+              businessName: tenant.businessName,
+              reason,
+              nextStatus,
+              timestamp: nowMs,
+            }, false),
+            fsSetDoc(env, `tenants/${tenantId}/auditLogs/${crypto.randomUUID()}`, {
+              action: 'LIFETIME_LICENCE_REVOKED',
+              details: `Lifetime Licence revoked by ${caller.email}. Reason: ${reason}`,
+              user: caller.email,
+              timestamp: nowMs,
+            }, false),
+          ]);
+
+          return jsonResponse(request, env, { ok: true, tenantId, nextStatus });
         }
 
         if (url.pathname.match(/^\/v1\/admin\/tenants\/[^/]+\/export$/) && request.method === 'GET') {
@@ -3261,37 +3796,102 @@ export default {
 
         if (url.pathname.match(/^\/v1\/admin\/payments\/[^/]+\/review$/) && request.method === 'POST') {
           const txRef = decodeURIComponent(url.pathname.split('/')[4] || '');
-          const input = await readJsonBody<{ approve: boolean; reason?: string }>(request);
+          const input = await readJsonBody<{ approve: boolean; reason?: string; verifiedAmount?: number }>(request);
           const paymentDoc = await fsGetDoc<any>(env, `payments/${txRef}`);
           if (!paymentDoc) return jsonResponse(request, env, { error: 'Payment not found.' }, 404);
 
+          if (paymentDoc.status === 'VERIFIED') {
+            return jsonResponse(request, env, { error: 'This payment has already been verified and activated.' }, 409);
+          }
+
           if (!input.approve) {
+            const reason = String(input.reason || '').trim().slice(0, 400);
+            if (reason.length < 3) {
+              return jsonResponse(request, env, { error: 'Please provide a rejection reason (at least 3 characters).' }, 400);
+            }
+            const nowMs = Date.now();
             await fsSetDoc(env, `payments/${txRef}`, {
               status: 'REJECTED',
               reviewedBy: caller.email,
-              reviewNote: String(input.reason || 'Rejected by admin'),
-              updatedAt: Date.now(),
+              reviewedAt: nowMs,
+              reviewNote: reason,
+              updatedAt: nowMs,
             });
-            return jsonResponse(request, env, { ok: true, status: 'REJECTED' });
+            await Promise.all([
+              fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+                actor: caller.email,
+                action: 'ADMIN_PAYMENT_REJECTED',
+                txRef,
+                tenantId: paymentDoc.tenantId,
+                purchaseType: resolvePaymentPurchaseType(paymentDoc),
+                reason,
+                timestamp: nowMs,
+              }, false),
+              paymentDoc.tenantId
+                ? fsSetDoc(env, `tenants/${paymentDoc.tenantId}/auditLogs/${crypto.randomUUID()}`, {
+                    action: 'PAYMENT_REJECTED',
+                    details: `Payment submission (${txRef}) rejected by ${caller.email}: ${reason}`,
+                    user: caller.email,
+                    timestamp: nowMs,
+                  }, false)
+                : Promise.resolve(),
+            ]);
+            return jsonResponse(request, env, { ok: true, status: 'REJECTED', reason });
           }
+
+          const amountToVerify =
+            typeof input.verifiedAmount === 'number' && Number.isFinite(input.verifiedAmount) && input.verifiedAmount > 0
+              ? input.verifiedAmount
+              : Number(paymentDoc.paidAmountMwk || paymentDoc.expectedAmountMwk || 0);
 
           const res = await applyVerifiedPayment(env, txRef, {
             verified: true,
             provider: 'external_manual',
             status: 'success',
-            amount: Number(paymentDoc.expectedAmountMwk || 0),
-            currency: 'MWK',
+            amount: amountToVerify,
+            currency: String(paymentDoc.currency || 'MWK'),
             channel: paymentDoc.channel || 'AIRTEL_MONEY',
             gatewayReference: paymentDoc.gatewayReference || txRef,
+            verifiedBy: caller.email,
           });
+          if (!res.activated) {
+            return jsonResponse(request, env, { error: res.reason || 'Payment verification failed.' }, 409);
+          }
+          return jsonResponse(request, env, { ok: true, ...res });
+        }
+
+        if (url.pathname === '/v1/admin/lifetime-config' && request.method === 'PUT') {
+          const input = await readJsonBody<Partial<LifetimeLicenceConfig>>(request);
+          const price = Number(input.price);
+          if (!Number.isFinite(price) || price <= 0) {
+            return jsonResponse(request, env, { error: 'Lifetime Licence price must be a positive number.' }, 400);
+          }
+          const currency = String(input.currency || 'MWK').trim().toUpperCase().slice(0, 8) || 'MWK';
+          const packageId: PackageId = ['basic', 'professional', 'enterprise'].includes(String(input.packageId || ''))
+            ? (input.packageId as PackageId)
+            : 'enterprise';
+          const paymentInstructions = String(input.paymentInstructions || '').trim().slice(0, 1200);
+          const updatedAt = Date.now();
+
+          const savedConfig: LifetimeLicenceConfig = {
+            enabled: input.enabled !== false,
+            price: Math.round(price),
+            currency,
+            packageId,
+            paymentInstructions,
+            updatedBy: caller.email,
+            updatedAt,
+          };
+
+          await fsSetDoc(env, 'platformConfig/lifetimeLicence', { ...savedConfig }, false);
           await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
             actor: caller.email,
-            action: 'ADMIN_MANUAL_PAYMENT_APPROVED',
-            txRef,
-            tenantId: paymentDoc.tenantId,
-            timestamp: Date.now(),
+            action: 'ADMIN_LIFETIME_CONFIG_UPDATED',
+            config: savedConfig,
+            timestamp: updatedAt,
           }, false);
-          return jsonResponse(request, env, { ok: true, ...res });
+
+          return jsonResponse(request, env, { ok: true, lifetimeConfig: savedConfig });
         }
 
         if (url.pathname === '/v1/admin/billing-accounts' && request.method === 'PUT') {

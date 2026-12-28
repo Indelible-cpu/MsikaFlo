@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
+  Award,
   Bell,
   Building2,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
   Download,
   Edit3,
   Eye,
+  Filter,
   Image as ImageIcon,
   LayoutDashboard,
   LifeBuoy,
@@ -20,6 +22,8 @@ import {
   RefreshCw,
   RotateCcw,
   Settings as SettingsIcon,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
@@ -40,9 +44,18 @@ import {
 } from 'recharts';
 import { toast } from 'sonner';
 import { auth } from '../../lib/firebase';
-import { SAAS_API_URL, type PackageId, type SubscriptionStatus } from '../../lib/tenantContext';
 import {
+  SAAS_API_URL,
+  type LicenceType,
+  type LifetimeLicenceConfig,
+  type PackageId,
+  type PurchaseType,
+  type SubscriptionStatus,
+} from '../../lib/tenantContext';
+import {
+  DEFAULT_LIFETIME_LICENCE_CONFIG,
   getPackageEffectivePricing,
+  normalizeLifetimeLicenceConfig,
   type PackagePromotion,
   type SubscriptionPackageItem,
 } from '../../lib/packagePricing';
@@ -66,10 +79,13 @@ interface OverviewResponse {
     active: number;
     grace: number;
     suspended: number;
+    lifetimeTenants?: number;
     mrrMwk: number;
     arrMwk: number;
     verifiedRevenueMwk: number;
+    lifetimeRevenueMwk?: number;
     pendingManualPayments: number;
+    pendingLifetimePayments?: number;
     failedProvisions: number;
     openSupportTickets: number;
     unreadNotifications?: number;
@@ -83,10 +99,22 @@ interface OverviewResponse {
     phone: string;
     ownerEmail: string;
     packageId: PackageId;
-    billingCycle: 'monthly' | 'annual';
+    billingCycle: 'monthly' | 'annual' | 'lifetime';
+    licenceType?: LicenceType;
+    isLifetime?: boolean;
     subscriptionStatus: SubscriptionStatus;
     suspensionReason?: string;
+    trialEndsAt?: number;
     currentPeriodEnd: number;
+    lifetimeActivatedAt?: number;
+    lifetimePaymentRef?: string;
+    lifetimeGatewayRef?: string;
+    lifetimeAmountPaid?: number;
+    lifetimeCurrency?: string;
+    lifetimeChannel?: string;
+    lifetimeVerifiedBy?: string;
+    lifetimeVerifiedAt?: number;
+    lifetimeManualReason?: string;
     userCount?: number;
     productCount?: number;
     createdAt: number;
@@ -99,7 +127,9 @@ interface OverviewResponse {
     phone: string;
     ownerEmail: string;
     packageId: PackageId;
-    billingCycle: 'monthly' | 'annual';
+    billingCycle: 'monthly' | 'annual' | 'lifetime';
+    licenceType?: LicenceType;
+    isLifetime?: boolean;
     subscriptionStatus: SubscriptionStatus;
     previousSubscriptionStatus?: SubscriptionStatus | null;
     deletedAt?: number | null;
@@ -116,8 +146,10 @@ interface OverviewResponse {
     businessName: string;
     packageId: PackageId;
     billingCycle: string;
+    purchaseType?: PurchaseType;
     expectedAmountMwk: number;
     paidAmountMwk?: number;
+    currency?: string;
     provider: string;
     channel?: string;
     gatewayReference?: string;
@@ -126,9 +158,14 @@ interface OverviewResponse {
     notes?: string;
     proofImage?: string;
     hasProofImage?: boolean;
+    reviewedBy?: string;
+    reviewedAt?: number;
+    reviewNote?: string;
+    verifiedAt?: number;
     status: string;
     createdAt: number;
   }>;
+  lifetimeConfig?: LifetimeLicenceConfig;
   billingAccountsConfig?: {
     airtelNumber: string;
     airtelName: string;
@@ -353,6 +390,23 @@ export default function SuperAdminDashboard() {
     nbmAccountNumber: '',
     nbmAccountName: 'Indelible Technologies',
   });
+  const [lifetimeForm, setLifetimeForm] = useState<LifetimeLicenceConfig>(DEFAULT_LIFETIME_LICENCE_CONFIG);
+  const [paymentFilter, setPaymentFilter] = useState<'ALL' | 'PENDING' | 'VERIFIED' | 'REJECTED' | 'LIFETIME'>('ALL');
+  const [paymentSearch, setPaymentSearch] = useState('');
+  const [approveTarget, setApproveTarget] = useState<OverviewResponse['payments'][number] | null>(null);
+  const [approveConfirmed, setApproveConfirmed] = useState(false);
+  const [rejectTarget, setRejectTarget] = useState<OverviewResponse['payments'][number] | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [tenantDetailsTarget, setTenantDetailsTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
+  const [grantLifetimeTarget, setGrantLifetimeTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
+  const [grantReason, setGrantReason] = useState('');
+  const [grantPackageId, setGrantPackageId] = useState<PackageId>('enterprise');
+  const [grantPaymentRef, setGrantPaymentRef] = useState('');
+  const [grantAmountPaid, setGrantAmountPaid] = useState('');
+  const [revokeLifetimeTarget, setRevokeLifetimeTarget] = useState<OverviewResponse['tenants'][number] | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
+  const [revokeConfirmKeyword, setRevokeConfirmKeyword] = useState('');
+  const [revokeNextStatus, setRevokeNextStatus] = useState<'suspended' | 'trial'>('suspended');
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -420,6 +474,9 @@ export default function SuperAdminDashboard() {
         setAdminNotifications(Array.isArray(json.notifications) ? json.notifications : []);
         if (json.billingAccountsConfig) {
           setAccountsForm((prev) => ({ ...prev, ...json.billingAccountsConfig }));
+        }
+        if (json.lifetimeConfig) {
+          setLifetimeForm(normalizeLifetimeLicenceConfig(json.lifetimeConfig));
         }
         if (json.branding && typeof json.branding.logoUrl === 'string') {
           setLogoDraft(json.branding.logoUrl);
@@ -766,8 +823,12 @@ export default function SuperAdminDashboard() {
     }
   };
 
-  const reviewPayment = async (txRef: string, approve: boolean) => {
+  const reviewPayment = async (txRef: string, approve: boolean, explicitReason?: string) => {
     if (!auth.currentUser) return;
+    if (!approve && (!explicitReason || explicitReason.trim().length < 3)) {
+      toast.error('Please enter a rejection reason (at least 3 characters).');
+      return;
+    }
     setBusyKey(txRef);
     try {
       const token = await auth.currentUser.getIdToken();
@@ -777,15 +838,147 @@ export default function SuperAdminDashboard() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ approve, reason: approve ? undefined : 'Reference could not be matched.' }),
+        body: JSON.stringify({ approve, ...(approve ? {} : { reason: explicitReason?.trim() }) }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Payment review failed.');
-      toast.success(approve ? 'Manual payment approved and subscription activated.' : 'Payment rejected.');
+      toast.success(
+        approve
+          ? json.purchaseType === 'LIFETIME_LICENCE'
+            ? 'Payment verified and Lifetime Licence permanently activated!'
+            : 'Payment verified and subscription activated.'
+          : 'Payment rejected and audit trail recorded.',
+      );
       setProofModal(null);
+      setApproveTarget(null);
+      setApproveConfirmed(false);
+      setRejectTarget(null);
+      setRejectReason('');
       await fetchOverview();
     } catch (err: any) {
       toast.error(err?.message || 'Action failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const saveLifetimeConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!auth.currentUser) return;
+    if (!Number.isFinite(Number(lifetimeForm.price)) || Number(lifetimeForm.price) <= 0) {
+      toast.error('Lifetime Licence price must be greater than zero.');
+      return;
+    }
+    setBusyKey('lifetime-config');
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/lifetime-config`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          enabled: lifetimeForm.enabled,
+          price: Number(lifetimeForm.price),
+          currency: lifetimeForm.currency.trim().toUpperCase() || 'MWK',
+          packageId: lifetimeForm.packageId,
+          paymentInstructions: lifetimeForm.paymentInstructions.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Failed to save Lifetime Licence settings.');
+      if (json.lifetimeConfig) setLifetimeForm(normalizeLifetimeLicenceConfig(json.lifetimeConfig));
+      toast.success('Lifetime Licence configuration saved.');
+      await fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to save configuration.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleGrantLifetime = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!auth.currentUser || !grantLifetimeTarget) return;
+    if (grantReason.trim().length < 5) {
+      toast.error('Please enter a valid administrative reason (at least 5 characters).');
+      return;
+    }
+    setBusyKey(`grant-lt:${grantLifetimeTarget.id}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(
+        `${SAAS_API_URL}/v1/admin/tenants/${encodeURIComponent(grantLifetimeTarget.id)}/lifetime/grant`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            reason: grantReason.trim(),
+            packageId: grantPackageId,
+            ...(grantPaymentRef.trim() ? { paymentRef: grantPaymentRef.trim() } : {}),
+            ...(grantAmountPaid.trim() ? { amountPaid: Number(grantAmountPaid) || 0 } : {}),
+          }),
+        },
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Failed to grant Lifetime Licence.');
+      toast.success(`Lifetime Licence granted to "${grantLifetimeTarget.businessName}".`);
+      setGrantLifetimeTarget(null);
+      setGrantReason('');
+      setGrantPaymentRef('');
+      setGrantAmountPaid('');
+      setTenantDetailsTarget(null);
+      await fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Grant failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRevokeLifetime = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!auth.currentUser || !revokeLifetimeTarget) return;
+    if (revokeReason.trim().length < 5) {
+      toast.error('Please enter a reason (at least 5 characters).');
+      return;
+    }
+    if (revokeConfirmKeyword.trim().toUpperCase() !== 'REVOKE') {
+      toast.error('Type REVOKE to confirm revoking this Lifetime Licence.');
+      return;
+    }
+    setBusyKey(`revoke-lt:${revokeLifetimeTarget.id}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(
+        `${SAAS_API_URL}/v1/admin/tenants/${encodeURIComponent(revokeLifetimeTarget.id)}/lifetime/revoke`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            reason: revokeReason.trim(),
+            confirmKeyword: revokeConfirmKeyword.trim(),
+            nextStatus: revokeNextStatus,
+          }),
+        },
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Failed to revoke Lifetime Licence.');
+      toast.success(`Lifetime Licence revoked for "${revokeLifetimeTarget.businessName}".`);
+      setRevokeLifetimeTarget(null);
+      setRevokeReason('');
+      setRevokeConfirmKeyword('');
+      setTenantDetailsTarget(null);
+      await fetchOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Revoke failed.');
     } finally {
       setBusyKey(null);
     }
@@ -1296,8 +1489,9 @@ export default function SuperAdminDashboard() {
                     </span>
                   </div>
                   <p className="text-2xl font-black text-slate-900 mt-2 tabular-nums">{data.kpis.totalTenants}</p>
-                  <div className="mt-2 pt-2 border-t border-blue-100/80 flex items-center gap-2 text-[11px] text-slate-600 font-medium">
+                  <div className="mt-2 pt-2 border-t border-blue-100/80 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-600 font-medium">
                     <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> {data.kpis.active} Active</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-teal-600" /> {data.kpis.lifetimeTenants ?? 0} Lifetime</span>
                     <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-blue-500" /> {data.kpis.trial} Trial</span>
                     <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-500" /> {data.kpis.suspended} Locked</span>
                   </div>
@@ -1519,18 +1713,31 @@ export default function SuperAdminDashboard() {
                         {paginatedTenants.map((t) => {
                           const tenantPayments = (data?.payments || []).filter((p) => p.tenantId === t.id);
                           const pendingCountForTenant = tenantPayments.filter((p) => p.status === 'PENDING_MANUAL').length;
+                          const tenantIsLifetime = Boolean(t.isLifetime || t.licenceType === 'lifetime' || t.billingCycle === 'lifetime');
                           return (
                           <tr key={t.id} className="hover:bg-slate-50">
                             <td className="p-3">
-                              <div className="font-bold text-slate-900">{t.businessName}</div>
-                              <div className="text-[11px] font-mono text-slate-400">/s/{t.slug}</div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-bold text-slate-900">{t.businessName}</span>
+                                {tenantIsLifetime && (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-black uppercase inline-flex items-center gap-0.5">
+                                    <Award size={9} /> Lifetime
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-400">
+                                /s/{t.slug} &bull; {t.id}
+                              </div>
                             </td>
                             <td className="p-3">
                               <div className="text-slate-800">{t.ownerEmail}</div>
                               <div className="text-[11px] text-slate-500">{t.city} &bull; {t.phone}</div>
                             </td>
                             <td className="p-3 capitalize font-semibold">
-                              {t.packageId} ({t.billingCycle})
+                              <div>{t.packageId} ({tenantIsLifetime ? 'lifetime' : t.billingCycle})</div>
+                              <div className="text-[10px] text-slate-500 uppercase">
+                                {tenantIsLifetime ? 'Permanent Licence' : (t.licenceType || t.subscriptionStatus)}
+                              </div>
                             </td>
                             <td className="p-3">
                               <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
@@ -1540,7 +1747,7 @@ export default function SuperAdminDashboard() {
                                     ? 'bg-blue-100 text-blue-800'
                                     : 'bg-amber-100 text-amber-800'
                               }`}>
-                                {t.subscriptionStatus === 'suspended' ? 'locked' : t.subscriptionStatus}
+                                {t.subscriptionStatus === 'suspended' ? 'suspended' : t.subscriptionStatus}
                               </span>
                               {t.subscriptionStatus === 'suspended' && t.suspensionReason && (
                                 <div className="text-[10px] text-slate-600 mt-1 max-w-[180px] line-clamp-2" title={t.suspensionReason}>
@@ -1549,10 +1756,22 @@ export default function SuperAdminDashboard() {
                               )}
                             </td>
                             <td className="p-3 text-slate-600">
-                              {new Date(t.currentPeriodEnd).toLocaleDateString()}
+                              {tenantIsLifetime ? (
+                                <span className="font-bold text-emerald-700">None (Lifetime)</span>
+                              ) : (
+                                new Date(t.currentPeriodEnd || t.trialEndsAt || 0).toLocaleDateString()
+                              )}
                             </td>
                             <td className="p-3">
                               <div className="flex flex-wrap gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setTenantDetailsTarget(t)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <ShieldCheck size={12} />
+                                  <span>Details</span>
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => openBusinessProofs(t.id, t.businessName)}
@@ -1563,21 +1782,23 @@ export default function SuperAdminDashboard() {
                                   }`}
                                 >
                                   <Eye size={12} />
-                                  <span>View Payment Proof</span>
+                                  <span>Proofs</span>
                                   {pendingCountForTenant > 0 && (
                                     <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-600 text-white text-[9px]">
                                       {pendingCountForTenant}
                                     </span>
                                   )}
                                 </button>
-                                <button
-                                  type="button"
-                                  disabled={busyKey === t.id}
-                                  onClick={() => mutateTenant(t.id, { subscriptionStatus: 'active', extendDays: 30 })}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold cursor-pointer"
-                                >
-                                  +30d Active
-                                </button>
+                                {!tenantIsLifetime && (
+                                  <button
+                                    type="button"
+                                    disabled={busyKey === t.id}
+                                    onClick={() => mutateTenant(t.id, { subscriptionStatus: 'active', extendDays: 30 })}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold cursor-pointer"
+                                  >
+                                    +30d Active
+                                  </button>
+                                )}
                                 {t.subscriptionStatus !== 'suspended' ? (
                                   <button
                                     type="button"
@@ -1746,96 +1967,427 @@ export default function SuperAdminDashboard() {
           )}
 
           {/* Payments Tab */}
-          {activeTab === 'payments' && (
-            <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-xs">
-              <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
-                <span className="font-black text-xs text-slate-800">Payment Submissions ({data.payments.length})</span>
-                <span className="text-[11px] font-semibold text-amber-700">
-                  {data.kpis.pendingManualPayments} pending verification
-                </span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
-                    <tr>
-                      <th className="p-3">Ref</th>
-                      <th className="p-3">Business</th>
-                      <th className="p-3">Plan</th>
-                      <th className="p-3">Amount</th>
-                      <th className="p-3">Channel / Proof</th>
-                      <th className="p-3">Status</th>
-                      <th className="p-3">Review</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {data.payments.map((p) => (
-                      <tr key={p.txRef} className="hover:bg-slate-50">
-                        <td className="p-3 font-mono font-bold">{p.txRef}</td>
-                        <td className="p-3 font-semibold text-slate-900">{p.businessName}</td>
-                        <td className="p-3 capitalize">{p.packageId} ({p.billingCycle})</td>
-                        <td className="p-3 font-bold tabular-nums">MK {Number(p.paidAmountMwk || p.expectedAmountMwk || 0).toLocaleString()}</td>
-                        <td className="p-3">
-                          <div>{p.channel || p.provider}</div>
-                          {p.gatewayReference && <div className="text-[11px] font-mono text-slate-600">{p.gatewayReference}</div>}
-                          {(p.senderName || p.senderPhone) && (
-                            <div className="text-[10px] text-slate-400">
-                              {[p.senderName, p.senderPhone].filter(Boolean).join(' • ')}
+          {activeTab === 'payments' && (() => {
+            const getPurchaseType = (p: OverviewResponse['payments'][number]): PurchaseType => {
+              if (p.purchaseType === 'LIFETIME_LICENCE' || p.billingCycle === 'lifetime') return 'LIFETIME_LICENCE';
+              if (p.purchaseType === 'ANNUAL' || p.billingCycle === 'annual') return 'ANNUAL';
+              if (p.purchaseType === 'MONTHLY' || p.billingCycle === 'monthly') return 'MONTHLY';
+              return 'OTHER';
+            };
+            const formatPurchaseLabel = (pt: PurchaseType) =>
+              pt === 'LIFETIME_LICENCE'
+                ? 'Lifetime Licence'
+                : pt === 'ANNUAL'
+                  ? 'Annual Subscription'
+                  : pt === 'MONTHLY'
+                    ? 'Monthly Subscription'
+                    : 'Other';
+            const q = paymentSearch.trim().toLowerCase();
+            const filteredPayments = data.payments.filter((p) => {
+              const pt = getPurchaseType(p);
+              if (paymentFilter === 'PENDING' && p.status !== 'PENDING_MANUAL' && p.status !== 'PENDING') return false;
+              if (paymentFilter === 'VERIFIED' && p.status !== 'VERIFIED') return false;
+              if (paymentFilter === 'REJECTED' && p.status !== 'REJECTED') return false;
+              if (paymentFilter === 'LIFETIME' && pt !== 'LIFETIME_LICENCE') return false;
+              if (!q) return true;
+              return (
+                p.txRef.toLowerCase().includes(q) ||
+                String(p.gatewayReference || '').toLowerCase().includes(q) ||
+                String(p.businessName || '').toLowerCase().includes(q) ||
+                String(p.tenantId || '').toLowerCase().includes(q) ||
+                String(p.channel || '').toLowerCase().includes(q)
+              );
+            });
+            const openTenantFromPayment = (tenantId: string) => {
+              const matched = data.tenants.find((t) => t.id === tenantId);
+              if (matched) {
+                setTenantDetailsTarget(matched);
+              } else {
+                toast.info('Tenant not found in active businesses list (may be in Trash).');
+              }
+            };
+            const lifetimeCount = data.payments.filter((p) => getPurchaseType(p) === 'LIFETIME_LICENCE').length;
+            const pendingCount = data.payments.filter((p) => p.status === 'PENDING_MANUAL' || p.status === 'PENDING').length;
+            const verifiedCount = data.payments.filter((p) => p.status === 'VERIFIED').length;
+            const rejectedCount = data.payments.filter((p) => p.status === 'REJECTED').length;
+
+            return (
+              <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-xs">
+                <div className="px-4 sm:px-5 py-4 border-b border-slate-100 bg-slate-50/70 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="font-black text-sm text-slate-900">
+                        Payment Submissions ({filteredPayments.length} / {data.payments.length})
+                      </span>
+                      <div className="text-[11px] text-amber-700 font-semibold">
+                        {pendingCount} pending verification
+                        {(data.kpis.pendingLifetimePayments ?? 0) > 0 && ` • ${data.kpis.pendingLifetimePayments} Lifetime pending`}
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      value={paymentSearch}
+                      onChange={(e) => setPaymentSearch(e.target.value)}
+                      placeholder="Search ref, business, tenant ID..."
+                      className="px-3 py-1.5 border border-slate-200 rounded-xl text-xs bg-white w-full sm:w-64"
+                    />
+                  </div>
+
+                  {/* Filter Pills */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                    <span className="inline-flex items-center gap-1 text-slate-500 mr-1">
+                      <Filter size={12} /> Filter:
+                    </span>
+                    {[
+                      { id: 'ALL' as const, label: `All Payments (${data.payments.length})` },
+                      { id: 'PENDING' as const, label: `Pending Verification (${pendingCount})` },
+                      { id: 'VERIFIED' as const, label: `Verified (${verifiedCount})` },
+                      { id: 'REJECTED' as const, label: `Rejected (${rejectedCount})` },
+                      { id: 'LIFETIME' as const, label: `Lifetime Purchases (${lifetimeCount})` },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setPaymentFilter(f.id)}
+                        className={`px-3 py-1 rounded-full border transition cursor-pointer ${
+                          paymentFilter === f.id
+                            ? 'bg-slate-900 border-slate-900 text-white'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Mobile Cards */}
+                <div className="lg:hidden divide-y divide-slate-100">
+                  {filteredPayments.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-slate-400">No payments match the selected filter.</div>
+                  ) : (
+                    filteredPayments.map((p) => {
+                      const pt = getPurchaseType(p);
+                      const isPending = p.status === 'PENDING_MANUAL' || p.status === 'PENDING';
+                      return (
+                        <div key={p.txRef} className="p-4 space-y-2.5 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-black text-slate-900 truncate">{p.businessName}</div>
+                              <div className="font-mono text-[10px] text-slate-500 truncate">Tenant: {p.tenantId}</div>
+                              <div className="font-mono text-[11px] font-bold text-slate-700 mt-0.5">
+                                {p.gatewayReference || p.txRef}
+                              </div>
                             </div>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                              p.status === 'VERIFIED'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : isPending
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-rose-100 text-rose-800'
+                            }`}>
+                              {p.status}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 text-[11px]">
+                            <div>
+                              <span className="text-slate-400 block">Purchase Type</span>
+                              <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                pt === 'LIFETIME_LICENCE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
+                              }`}>
+                                {formatPurchaseLabel(pt)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block">Amount</span>
+                              <strong className="text-slate-900">{p.currency || 'MWK'} {Number(p.paidAmountMwk || p.expectedAmountMwk || 0).toLocaleString()}</strong>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block">Channel &amp; Proof</span>
+                              <span>{p.channel || p.provider} &bull; {p.hasProofImage ? 'Evidence Attached' : 'No Image'}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block">Submitted</span>
+                              <span>{new Date(p.createdAt).toLocaleString()}</span>
+                            </div>
+                          </div>
+                          {p.reviewNote && (
+                            <div className="text-[11px] text-rose-700 bg-rose-50 px-2.5 py-1.5 rounded-lg">{p.reviewNote}</div>
                           )}
-                        </td>
-                        <td className="p-3">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            p.status === 'VERIFIED'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : p.status === 'PENDING_MANUAL' || p.status === 'PENDING'
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-rose-100 text-rose-800'
-                          }`}>
-                            {p.status}
-                          </span>
-                        </td>
-                        <td className="p-3">
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="flex flex-wrap gap-1.5 pt-1">
                             <button
                               type="button"
                               onClick={() => openPaymentProofModal(p.businessName, [p], 0)}
-                              className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold flex items-center gap-1 cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <Eye size={12} /> View Proof
+                              <Eye size={12} /> VIEW PROOF
                             </button>
-                            {p.status === 'PENDING_MANUAL' && (
+                            <button
+                              type="button"
+                              onClick={() => openTenantFromPayment(p.tenantId)}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Building2 size={12} /> VIEW TENANT
+                            </button>
+                            {isPending && (
                               <>
                                 <button
                                   type="button"
                                   disabled={busyKey === p.txRef}
-                                  onClick={() => reviewPayment(p.txRef, true)}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1 cursor-pointer"
+                                  onClick={() => {
+                                    setApproveTarget(p);
+                                    setApproveConfirmed(false);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  <CheckCircle2 size={12} /> Approve
+                                  <CheckCircle2 size={12} /> APPROVE PAYMENT
                                 </button>
                                 <button
                                   type="button"
                                   disabled={busyKey === p.txRef}
-                                  onClick={() => reviewPayment(p.txRef, false)}
-                                  className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold flex items-center gap-1 cursor-pointer"
+                                  onClick={() => {
+                                    setRejectTarget(p);
+                                    setRejectReason('');
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  <XCircle size={12} /> Reject
+                                  <XCircle size={12} /> REJECT PAYMENT
                                 </button>
                               </>
                             )}
                           </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
 
-          {/* Settings Tab (Receiving Accounts + MsikaFlo Logo & Super Admin Profile) */}
+                {/* Desktop Table */}
+                <div className="hidden lg:block overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
+                      <tr>
+                        <th className="p-3">Reference</th>
+                        <th className="p-3">Business / Tenant ID</th>
+                        <th className="p-3">Purchase Type</th>
+                        <th className="p-3">Amount</th>
+                        <th className="p-3">Channel &amp; Proof</th>
+                        <th className="p-3">Submitted</th>
+                        <th className="p-3">Status</th>
+                        <th className="p-3">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredPayments.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="p-8 text-center text-slate-400">
+                            No payments match the selected filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredPayments.map((p) => {
+                          const pt = getPurchaseType(p);
+                          const isPending = p.status === 'PENDING_MANUAL' || p.status === 'PENDING';
+                          return (
+                            <tr key={p.txRef} className="hover:bg-slate-50">
+                              <td className="p-3">
+                                <div className="font-mono font-bold text-slate-900">{p.gatewayReference || p.txRef}</div>
+                                <div className="font-mono text-[10px] text-slate-400">{p.txRef}</div>
+                              </td>
+                              <td className="p-3">
+                                <div className="font-bold text-slate-900">{p.businessName}</div>
+                                <div className="font-mono text-[10px] text-slate-400">{p.tenantId}</div>
+                              </td>
+                              <td className="p-3">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  pt === 'LIFETIME_LICENCE'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : pt === 'ANNUAL'
+                                      ? 'bg-indigo-100 text-indigo-800'
+                                      : 'bg-blue-50 text-blue-800'
+                                }`}>
+                                  {formatPurchaseLabel(pt)}
+                                </span>
+                                <div className="text-[10px] text-slate-500 capitalize mt-0.5">{p.packageId}</div>
+                              </td>
+                              <td className="p-3 font-bold tabular-nums">
+                                {p.currency || 'MWK'} {Number(p.paidAmountMwk || p.expectedAmountMwk || 0).toLocaleString()}
+                              </td>
+                              <td className="p-3">
+                                <div className="font-medium text-slate-800">{p.channel || p.provider}</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {p.hasProofImage ? 'Evidence Attached' : 'Ref ID Only'}
+                                </div>
+                                {(p.senderName || p.senderPhone) && (
+                                  <div className="text-[10px] text-slate-400">
+                                    {[p.senderName, p.senderPhone].filter(Boolean).join(' • ')}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-3 text-slate-600 text-[11px]">
+                                <div>{new Date(p.createdAt).toLocaleDateString()}</div>
+                                <div className="text-[10px] text-slate-400">{new Date(p.createdAt).toLocaleTimeString()}</div>
+                              </td>
+                              <td className="p-3">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  p.status === 'VERIFIED'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : isPending
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                }`}>
+                                  {p.status}
+                                </span>
+                                {p.reviewedBy && (
+                                  <div className="text-[10px] text-slate-500 mt-0.5 truncate max-w-[140px]">By: {p.reviewedBy}</div>
+                                )}
+                                {p.reviewNote && (
+                                  <div className="text-[10px] text-rose-600 mt-0.5 max-w-[160px] line-clamp-2" title={p.reviewNote}>{p.reviewNote}</div>
+                                )}
+                              </td>
+                              <td className="p-3">
+                                <div className="flex flex-wrap gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openPaymentProofModal(p.businessName, [p], 0)}
+                                    className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold flex items-center gap-1 cursor-pointer text-[11px]"
+                                  >
+                                    <Eye size={12} /> VIEW PROOF
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openTenantFromPayment(p.tenantId)}
+                                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold flex items-center gap-1 cursor-pointer text-[11px]"
+                                  >
+                                    <Building2 size={12} /> VIEW TENANT
+                                  </button>
+                                  {isPending && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={busyKey === p.txRef}
+                                        onClick={() => {
+                                          setApproveTarget(p);
+                                          setApproveConfirmed(false);
+                                        }}
+                                        className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1 cursor-pointer text-[11px]"
+                                      >
+                                        <CheckCircle2 size={12} /> APPROVE PAYMENT
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busyKey === p.txRef}
+                                        onClick={() => {
+                                          setRejectTarget(p);
+                                          setRejectReason('');
+                                        }}
+                                        className="px-2 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold flex items-center gap-1 cursor-pointer text-[11px]"
+                                      >
+                                        <XCircle size={12} /> REJECT PAYMENT
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Settings Tab (Lifetime Config + Receiving Accounts + MsikaFlo Logo & Super Admin Profile) */}
           {activeTab === 'settings' && (
             <div className="space-y-6">
+              {/* Lifetime Licence Configuration */}
+              <form onSubmit={saveLifetimeConfig} className="bg-white rounded-2xl border border-emerald-200 p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-black text-slate-900 text-sm flex items-center gap-2">
+                      <Award size={17} className="text-emerald-600" /> Lifetime Licence Configuration
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Configure the one-time purchase price, currency, included plan tier, and payment instructions shown on Tenant Billing. Never hardcoded.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={lifetimeForm.enabled}
+                      onChange={(e) => setLifetimeForm((f) => ({ ...f, enabled: e.target.checked }))}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Enable Lifetime Purchases</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Lifetime Purchase Price *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      required
+                      value={lifetimeForm.price}
+                      onChange={(e) => setLifetimeForm((f) => ({ ...f, price: Number(e.target.value) || 0 }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Currency *</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={8}
+                      value={lifetimeForm.currency}
+                      onChange={(e) => setLifetimeForm((f) => ({ ...f, currency: e.target.value.toUpperCase() }))}
+                      placeholder="MWK"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Included Hosted Entitlement Tier</label>
+                    <select
+                      value={lifetimeForm.packageId}
+                      onChange={(e) => setLifetimeForm((f) => ({ ...f, packageId: e.target.value as PackageId }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white font-semibold"
+                    >
+                      <option value="basic">Basic Tier</option>
+                      <option value="professional">Professional Tier</option>
+                      <option value="enterprise">Enterprise Tier (Full Features)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="text-xs">
+                  <label className="block font-bold text-slate-700 mb-1">Lifetime Payment Instructions</label>
+                  <textarea
+                    rows={2}
+                    value={lifetimeForm.paymentInstructions}
+                    onChange={(e) => setLifetimeForm((f) => ({ ...f, paymentInstructions: e.target.value }))}
+                    placeholder="Instructions displayed when a tenant clicks BUY LIFETIME LICENCE..."
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">
+                    {lifetimeForm.updatedAt ? `Last updated ${new Date(lifetimeForm.updatedAt).toLocaleString()} by ${lifetimeForm.updatedBy || 'Admin'}` : ''}
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={busyKey === 'lifetime-config'}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {busyKey === 'lifetime-config' ? 'Saving...' : 'Save Lifetime Licence Settings'}
+                  </button>
+                </div>
+              </form>
               <form onSubmit={saveAccountsConfig} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
                 <div>
                   <h3 className="font-black text-slate-900 text-sm">Indelible Technologies Receiving Accounts</h3>
@@ -2434,7 +2986,10 @@ export default function SuperAdminDashboard() {
                       <button
                         type="button"
                         disabled={busyKey === current.txRef}
-                        onClick={() => reviewPayment(current.txRef, false)}
+                        onClick={() => {
+                          setRejectTarget(current);
+                          setRejectReason('');
+                        }}
                         className="px-4 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <XCircle size={14} /> Reject Payment
@@ -2442,7 +2997,10 @@ export default function SuperAdminDashboard() {
                       <button
                         type="button"
                         disabled={busyKey === current.txRef}
-                        onClick={() => reviewPayment(current.txRef, true)}
+                        onClick={() => {
+                          setApproveTarget(current);
+                          setApproveConfirmed(false);
+                        }}
                         className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <CheckCircle2 size={14} /> Approve &amp; Activate
@@ -3188,6 +3746,530 @@ export default function SuperAdminDashboard() {
                 </>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Approve Payment Confirmation Modal */}
+      {approveTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!busyKey) setApproveTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-emerald-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-emerald-100 bg-emerald-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-emerald-900">
+                <CheckCircle2 size={18} />
+                <h3 className="font-black text-sm">Approve Payment &amp; Activate</h3>
+              </div>
+              <button
+                type="button"
+                disabled={!!busyKey}
+                onClick={() => setApproveTarget(null)}
+                className="p-1 rounded-lg hover:bg-emerald-100 text-emerald-800 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                <div>Business: <strong>{approveTarget.businessName}</strong></div>
+                <div>Purchase Type: <strong className="uppercase">{approveTarget.purchaseType || approveTarget.billingCycle}</strong></div>
+                <div>Amount: <strong>{approveTarget.currency || 'MWK'} {Number(approveTarget.paidAmountMwk || approveTarget.expectedAmountMwk || 0).toLocaleString()}</strong></div>
+                <div>Channel / Ref: <strong className="font-mono">{approveTarget.channel} / {approveTarget.gatewayReference || approveTarget.txRef}</strong></div>
+              </div>
+              {(approveTarget.purchaseType === 'LIFETIME_LICENCE' || approveTarget.billingCycle === 'lifetime') && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
+                  Approving this payment will atomically lock reference <code className="font-mono">{approveTarget.gatewayReference || approveTarget.txRef}</code> and permanently grant a <strong>Lifetime Licence</strong> (hosted MsikaFlo access, no expiry).
+                </div>
+              )}
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={approveConfirmed}
+                  onChange={(e) => setApproveConfirmed(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-emerald-600"
+                />
+                <span className="text-slate-700 font-medium">
+                  I have verified that the payment receipt and amount match our receiving statement for this business.
+                </span>
+              </label>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={!!busyKey}
+                  onClick={() => setApproveTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!approveConfirmed || busyKey === approveTarget.txRef}
+                  onClick={() => void reviewPayment(approveTarget.txRef, true)}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {busyKey === approveTarget.txRef ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                  <span>Confirm Approval</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reject Payment Modal (Reason Required) */}
+      {rejectTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!busyKey) setRejectTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-rose-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-rose-100 bg-rose-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-rose-900">
+                <XCircle size={18} />
+                <h3 className="font-black text-sm">Reject Payment — {rejectTarget.businessName}</h3>
+              </div>
+              <button
+                type="button"
+                disabled={!!busyKey}
+                onClick={() => setRejectTarget(null)}
+                className="p-1 rounded-lg hover:bg-rose-100 text-rose-800 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void reviewPayment(rejectTarget.txRef, false, rejectReason);
+              }}
+              className="p-5 space-y-4 text-xs"
+            >
+              <p className="text-slate-600">
+                Provide a clear rejection reason for reference <strong className="font-mono">{rejectTarget.gatewayReference || rejectTarget.txRef}</strong>. This will be recorded in the audit log and shown to the tenant without activating any licence.
+              </p>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Rejection Reason *</label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={3}
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="e.g. Transaction reference not found on Airtel Money statement / Underpayment..."
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={!!busyKey}
+                  onClick={() => setRejectTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyKey === rejectTarget.txRef || rejectReason.trim().length < 3}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {busyKey === rejectTarget.txRef ? <Loader2 size={14} className="animate-spin" /> : <XCircle size={14} />}
+                  <span>Reject Payment</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Tenant Details & Licence Management Modal */}
+      {tenantDetailsTarget && (() => {
+        const t = data?.tenants.find((x) => x.id === tenantDetailsTarget.id) || tenantDetailsTarget;
+        const tenantIsLifetime = Boolean(t.isLifetime || t.licenceType === 'lifetime' || t.billingCycle === 'lifetime');
+        const history = (data?.payments || []).filter((p) => p.tenantId === t.id);
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            onClick={() => setTenantDetailsTarget(null)}
+          >
+            <div
+              className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-3xl w-full overflow-hidden my-auto max-h-[92vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-black text-base">{t.businessName}</h3>
+                    {tenantIsLifetime && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500 text-white text-[10px] font-black uppercase inline-flex items-center gap-1">
+                        <Award size={11} /> Lifetime Licence
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-300 mt-0.5">
+                    ID: {t.id} &bull; /s/{t.slug} &bull; {t.ownerEmail}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTenantDetailsTarget(null)}
+                  className="p-1.5 rounded-lg hover:bg-white/10 text-white cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-6 overflow-y-auto space-y-5 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Current Plan</div>
+                    <div className="font-black text-slate-900 capitalize mt-0.5">{t.packageId}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Licence Type</div>
+                    <div className="font-black text-slate-900 uppercase mt-0.5">
+                      {tenantIsLifetime ? 'Lifetime (Hosted SaaS)' : (t.licenceType || t.billingCycle)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Workspace Status</div>
+                    <div className={`font-black uppercase mt-0.5 ${t.subscriptionStatus === 'suspended' ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      {t.subscriptionStatus}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Purchase / Activation Date</div>
+                    <div className="font-semibold text-slate-800 mt-0.5">
+                      {t.lifetimeActivatedAt
+                        ? new Date(t.lifetimeActivatedAt).toLocaleString()
+                        : new Date(t.createdAt).toLocaleDateString()}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Expiry Date</div>
+                    <div className="font-bold text-slate-900 mt-0.5">
+                      {tenantIsLifetime ? 'None (Permanent)' : new Date(t.currentPeriodEnd || t.trialEndsAt || 0).toLocaleDateString()}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">City / Phone</div>
+                    <div className="font-semibold text-slate-800 mt-0.5">{t.city} &bull; {t.phone}</div>
+                  </div>
+                </div>
+
+                {tenantIsLifetime && (
+                  <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-1.5">
+                    <div className="font-black text-emerald-950 flex items-center gap-1.5">
+                      <ShieldCheck size={15} className="text-emerald-700" /> Verified Lifetime Entitlement Details
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-emerald-900">
+                      <div>Payment Reference: <strong className="font-mono">{t.lifetimeGatewayRef || t.lifetimePaymentRef || '-'}</strong></div>
+                      <div>Channel: <strong>{t.lifetimeChannel || '-'}</strong></div>
+                      <div>Verified Amount: <strong>{t.lifetimeCurrency || 'MWK'} {Number(t.lifetimeAmountPaid || 0).toLocaleString()}</strong></div>
+                      <div>Approved By: <strong>{t.lifetimeVerifiedBy || '-'}</strong></div>
+                      {t.lifetimeManualReason && (
+                        <div className="sm:col-span-2">Manual Reason: <strong>{t.lifetimeManualReason}</strong></div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Super Admin Licence Actions */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {!tenantIsLifetime ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGrantLifetimeTarget(t);
+                        setGrantPackageId(t.packageId || 'enterprise');
+                        setGrantReason('');
+                        setGrantPaymentRef('');
+                        setGrantAmountPaid(String(lifetimeForm.price));
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Award size={14} /> Grant Lifetime Licence Manually
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRevokeLifetimeTarget(t);
+                        setRevokeReason('');
+                        setRevokeConfirmKeyword('');
+                        setRevokeNextStatus('suspended');
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ShieldAlert size={14} /> Revoke Lifetime Licence
+                    </button>
+                  )}
+
+                  {t.subscriptionStatus !== 'suspended' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSuspendTarget(t);
+                        setLockConfirmed(false);
+                        setSuspendReason(
+                          tenantIsLifetime
+                            ? 'Workspace suspended by administrator for security/compliance review.'
+                            : 'Your free trial or subscription period has ended. Please pay and upload payment proof to unlock your workspace.',
+                        );
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold cursor-pointer"
+                    >
+                      Suspend Workspace
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void mutateTenant(t.id, { subscriptionStatus: 'active' })}
+                      className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                    >
+                      Restore / Unlock Workspace
+                    </button>
+                  )}
+                </div>
+
+                {/* Payment History */}
+                <div className="space-y-2">
+                  <h4 className="font-black text-slate-900">Tenant Payment History ({history.length})</h4>
+                  {history.length === 0 ? (
+                    <div className="p-4 rounded-xl border border-dashed border-slate-200 text-center text-slate-400">
+                      No payment submissions found for this business.
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-slate-50 text-slate-500 uppercase">
+                          <tr>
+                            <th className="p-2.5">Ref</th>
+                            <th className="p-2.5">Type</th>
+                            <th className="p-2.5">Amount</th>
+                            <th className="p-2.5">Status</th>
+                            <th className="p-2.5">Date</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {history.map((h) => (
+                            <tr key={h.txRef}>
+                              <td className="p-2.5 font-mono font-semibold">{h.gatewayReference || h.txRef}</td>
+                              <td className="p-2.5">{h.purchaseType || h.billingCycle}</td>
+                              <td className="p-2.5 font-bold">{h.currency || 'MWK'} {Number(h.paidAmountMwk || h.expectedAmountMwk || 0).toLocaleString()}</td>
+                              <td className="p-2.5 font-bold">{h.status}</td>
+                              <td className="p-2.5 text-slate-500">{new Date(h.createdAt).toLocaleDateString()}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Manual Lifetime Licence Grant Modal */}
+      {grantLifetimeTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!busyKey) setGrantLifetimeTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-emerald-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-emerald-100 bg-emerald-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-emerald-900">
+                <Award size={18} />
+                <h3 className="font-black text-sm">Grant Lifetime Licence — {grantLifetimeTarget.businessName}</h3>
+              </div>
+              <button
+                type="button"
+                disabled={!!busyKey}
+                onClick={() => setGrantLifetimeTarget(null)}
+                className="p-1 rounded-lg hover:bg-emerald-100 text-emerald-800 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleGrantLifetime} className="p-5 space-y-3.5 text-xs">
+              <p className="text-slate-600">
+                Manual Lifetime Licence activation grants permanent hosted MsikaFlo SaaS access (no expiry). An audit entry with your Super Admin identity will be recorded.
+              </p>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Entitlement Tier *</label>
+                <select
+                  value={grantPackageId}
+                  onChange={(e) => setGrantPackageId(e.target.value as PackageId)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white"
+                >
+                  <option value="basic">Basic</option>
+                  <option value="professional">Professional</option>
+                  <option value="enterprise">Enterprise</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Invoice / Payment Ref (Optional)</label>
+                  <input
+                    type="text"
+                    value={grantPaymentRef}
+                    onChange={(e) => setGrantPaymentRef(e.target.value)}
+                    placeholder="e.g. INV-2026-009"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Amount Paid ({lifetimeForm.currency})</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={grantAmountPaid}
+                    onChange={(e) => setGrantAmountPaid(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Mandatory Audit Reason *</label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={5}
+                  value={grantReason}
+                  onChange={(e) => setGrantReason(e.target.value)}
+                  placeholder="Explain why Lifetime Licence is being manually granted (recorded in permanent audit trail)..."
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={!!busyKey}
+                  onClick={() => setGrantLifetimeTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyKey === `grant-lt:${grantLifetimeTarget.id}` || grantReason.trim().length < 5}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {busyKey === `grant-lt:${grantLifetimeTarget.id}` ? <Loader2 size={14} className="animate-spin" /> : <Award size={14} />}
+                  <span>Activate Lifetime Licence</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Revoke Lifetime Licence Modal */}
+      {revokeLifetimeTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!busyKey) setRevokeLifetimeTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-rose-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-rose-100 bg-rose-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-rose-900">
+                <ShieldAlert size={18} />
+                <h3 className="font-black text-sm">Revoke Lifetime Licence — {revokeLifetimeTarget.businessName}</h3>
+              </div>
+              <button
+                type="button"
+                disabled={!!busyKey}
+                onClick={() => setRevokeLifetimeTarget(null)}
+                className="p-1 rounded-lg hover:bg-rose-100 text-rose-800 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleRevokeLifetime} className="p-5 space-y-3.5 text-xs">
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 font-semibold">
+                Warning: This removes the tenant&apos;s permanent Lifetime entitlement and records an irreversible audit entry.
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Resulting Account State</label>
+                <select
+                  value={revokeNextStatus}
+                  onChange={(e) => setRevokeNextStatus(e.target.value as 'suspended' | 'trial')}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white"
+                >
+                  <option value="suspended">Suspend Workspace Immediately</option>
+                  <option value="trial">Convert to 7-Day Grace/Trial</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Legal / Operational Reason *</label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={5}
+                  value={revokeReason}
+                  onChange={(e) => setRevokeReason(e.target.value)}
+                  placeholder="Enter mandatory reason for revoking Lifetime Licence..."
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Type <code className="font-mono">REVOKE</code> to confirm *</label>
+                <input
+                  type="text"
+                  required
+                  value={revokeConfirmKeyword}
+                  onChange={(e) => setRevokeConfirmKeyword(e.target.value)}
+                  placeholder="REVOKE"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono uppercase"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={!!busyKey}
+                  onClick={() => setRevokeLifetimeTarget(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    busyKey === `revoke-lt:${revokeLifetimeTarget.id}` ||
+                    revokeReason.trim().length < 5 ||
+                    revokeConfirmKeyword.trim().toUpperCase() !== 'REVOKE'
+                  }
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {busyKey === `revoke-lt:${revokeLifetimeTarget.id}` ? <Loader2 size={14} className="animate-spin" /> : <ShieldAlert size={14} />}
+                  <span>Revoke Lifetime Licence</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
