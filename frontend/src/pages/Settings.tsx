@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useBranchStore } from '../store/branchStore';
-import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, Sun, Moon, Laptop, Palette, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer, CreditCard, Landmark } from 'lucide-react';
+import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer, CreditCard, Landmark } from 'lucide-react';
 import { toast } from 'sonner';
 import { db, tenantCollection, auth, clearFirestoreCacheAndReload } from '../lib/firebase';
 import { collection, getDocs, getDocsFromServer, writeBatch } from 'firebase/firestore';
@@ -16,10 +16,7 @@ import ProfilePhotoModal from '../components/ProfilePhotoModal';
 import { useAuditStore } from '../store/auditStore';
 import { clearEmbeddingCache } from '../hooks/useEmbeddingPrewarm';
 import { Sparkles, Fingerprint } from 'lucide-react';
-import { checkForAppUpdates } from '../utils/pwaUpdate';
-import { APP_VERSION, APP_BUILD_DATE } from '../utils/version';
 import { listPasskeys, registerPasskey, removePasskey, passkeysAvailable, getDeviceBiometricInfo } from '../utils/passkeys';
-import { useThemeStore } from '../store/themeStore';
 import {
   requestPushPermission,
   getPushPermissionState,
@@ -37,7 +34,6 @@ export default function Settings() {
   const settings = useSettingsStore();
   const { updateSettings } = settings;
   const { branches, loadBranches } = useBranchStore();
-  const { theme, resolvedTheme, setTheme } = useThemeStore();
   const navigate = useNavigate();
   const tenantCtx = getTenantContext();
   const subBanner = getSubscriptionBannerState();
@@ -54,8 +50,6 @@ export default function Settings() {
     | 'notifications'
     | 'users'
     | 'security'
-    | 'theme'
-    | 'updates'
     | 'data'
     | 'audit';
 
@@ -63,7 +57,7 @@ export default function Settings() {
     const params = new URLSearchParams(window.location.search);
     const sec = params.get('section') as SettingsSectionId | null;
     const valid: SettingsSectionId[] = [
-      'profile', 'branding', 'storefront', 'savings', 'stationery', 'mraTax', 'notifications', 'users', 'security', 'theme', 'updates', 'data', 'audit'
+      'profile', 'branding', 'storefront', 'savings', 'stationery', 'mraTax', 'notifications', 'users', 'security', 'data', 'audit'
     ];
     return sec && valid.includes(sec) ? sec : null;
   });
@@ -1061,24 +1055,6 @@ export default function Settings() {
           iconBg: 'bg-blue-50 text-blue-600 border border-blue-100',
           badge: user?.role,
           badgeColor: 'bg-blue-50 text-blue-700 border border-blue-200',
-          visible: true,
-        },
-        {
-          id: 'theme',
-          title: 'Appearance & Display Theme',
-          description: 'Theme and display preferences',
-          icon: <Palette size={20} className="text-purple-600" />,
-          iconBg: 'bg-purple-50 text-purple-600 border border-purple-100',
-          badge: theme === 'system' ? `System (${resolvedTheme})` : theme,
-          badgeColor: 'bg-purple-50 text-purple-700 border border-purple-200 capitalize',
-          visible: true,
-        },
-        {
-          id: 'updates',
-          title: 'System Updates',
-          description: 'Updates and maintenance',
-          icon: <RefreshCw size={20} className="text-indigo-600" />,
-          iconBg: 'bg-indigo-50 text-indigo-600 border border-indigo-100',
           visible: true,
         },
       ],
@@ -2111,92 +2087,6 @@ export default function Settings() {
           </div>
         );
 
-      case 'theme':
-        return (
-        <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
-          <div className="bg-gray-50 p-4 border-b font-bold text-gray-700 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Palette size={18} /> Appearance &amp; Display Theme
-            </div>
-            <span className="text-xs font-normal text-gray-500 bg-white border px-2.5 py-0.5 rounded-full shadow-2xs">
-              Current: <strong className="capitalize">{theme === 'system' ? `System (${resolvedTheme})` : theme}</strong>
-            </span>
-          </div>
-          <div className="p-6">
-            <p className="text-sm text-gray-500 mb-4">
-              Select your preferred visual theme. Your choice is instantly applied and saved on this device.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              {/* Light Mode Card */}
-              <button
-                type="button"
-                onClick={() => { setTheme('light'); toast.success('Switched to Light mode'); }}
-                className={`flex flex-col items-center justify-center p-5 rounded-xl border-2 text-left transition-all cursor-pointer ${
-                  theme === 'light'
-                    ? 'border-primary bg-blue-50/50 text-primary shadow-sm ring-2 ring-primary/20'
-                    : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50 text-gray-700'
-                }`}
-              >
-                <div className={`w-12 h-12 rounded-full flex items-center justify-center mb-3 transition ${theme === 'light' ? 'bg-primary text-white shadow-md' : 'bg-amber-100 text-amber-600'}`}>
-                  <Sun size={24} />
-                </div>
-                <div className="font-bold text-base mb-1">Light Mode</div>
-                <p className="text-xs text-gray-500 text-center">Crisp, clean high-visibility day display</p>
-                {theme === 'light' && (
-                  <span className="mt-3 text-[11px] font-semibold bg-primary text-white px-2.5 py-0.5 rounded-full flex items-center gap-1 shadow-2xs">
-                    <CheckCircle2 size={12} /> Active
-                  </span>
-                )}
-              </button>
-
-              {/* Dark Mode Card */}
-              <button
-                type="button"
-                onClick={() => { setTheme('dark'); toast.success('Switched to Dark mode'); }}
-                className={`flex flex-col items-center justify-center p-5 rounded-xl border-2 text-left transition-all cursor-pointer ${
-                  theme === 'dark'
-                    ? 'border-primary bg-blue-50/50 text-primary shadow-sm ring-2 ring-primary/20'
-                    : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50 text-gray-700'
-                }`}
-              >
-                <div className={`w-12 h-12 rounded-full flex items-center justify-center mb-3 transition ${theme === 'dark' ? 'bg-primary text-white shadow-md' : 'bg-slate-800 text-indigo-300'}`}>
-                  <Moon size={24} />
-                </div>
-                <div className="font-bold text-base mb-1">Dark Mode</div>
-                <p className="text-xs text-gray-500 text-center">Reduces glare &amp; eye strain in low light</p>
-                {theme === 'dark' && (
-                  <span className="mt-3 text-[11px] font-semibold bg-primary text-white px-2.5 py-0.5 rounded-full flex items-center gap-1 shadow-2xs">
-                    <CheckCircle2 size={12} /> Active
-                  </span>
-                )}
-              </button>
-
-              {/* System Auto Card */}
-              <button
-                type="button"
-                onClick={() => { setTheme('system'); toast.success(`System theme synced (${resolvedTheme})`); }}
-                className={`flex flex-col items-center justify-center p-5 rounded-xl border-2 text-left transition-all cursor-pointer ${
-                  theme === 'system'
-                    ? 'border-primary bg-blue-50/50 text-primary shadow-sm ring-2 ring-primary/20'
-                    : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50 text-gray-700'
-                }`}
-              >
-                <div className={`w-12 h-12 rounded-full flex items-center justify-center mb-3 transition ${theme === 'system' ? 'bg-primary text-white shadow-md' : 'bg-purple-100 text-purple-600'}`}>
-                  <Laptop size={24} />
-                </div>
-                <div className="font-bold text-base mb-1">System Default</div>
-                <p className="text-xs text-gray-500 text-center">Matches your device OS display mode</p>
-                {theme === 'system' && (
-                  <span className="mt-3 text-[11px] font-semibold bg-primary text-white px-2.5 py-0.5 rounded-full flex items-center gap-1 shadow-2xs">
-                    <CheckCircle2 size={12} /> Active ({resolvedTheme})
-                  </span>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      );
-
       case 'users':
         if (!isAdmin) return null;
         return (
@@ -2566,42 +2456,6 @@ export default function Settings() {
               </div>
             </div>
           </div>
-        );
-
-      case 'updates':
-        return (
-        <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
-          <div className="bg-gray-50 p-4 border-b font-bold text-gray-700 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <RefreshCw size={18} /> System Updates
-            </div>
-            <span className="text-xs font-mono font-semibold bg-blue-50 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-full">
-              v{APP_VERSION}
-            </span>
-          </div>
-          <div className="p-6 flex flex-col sm:flex-row items-center gap-4">
-            <div className="w-14 h-14 bg-blue-100 rounded-full flex items-center justify-center shrink-0">
-              <RefreshCw className="text-blue-600" size={26} />
-            </div>
-            <div className="flex-1 text-center sm:text-left">
-              <div className="flex items-center justify-center sm:justify-start gap-2 mb-1">
-                <h4 className="font-bold text-gray-800">MsikaFlo Enterprise</h4>
-                <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">
-                  Stable
-                </span>
-              </div>
-              <p className="text-sm text-gray-600 mb-1">
-                Version <strong className="font-mono text-gray-900">v{APP_VERSION}</strong> • Updated {APP_BUILD_DATE}
-              </p>
-              <p className="text-xs text-gray-400">
-                Offline-First PWA • Service Worker Cache enabled.
-              </p>
-            </div>
-            <button onClick={() => checkForAppUpdates(true)} className="shrink-0 px-6 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-bold hover:bg-blue-700 transition active:scale-95 cursor-pointer shadow-xs">
-              Check for Updates
-            </button>
-          </div>
-        </div>
         );
 
       case 'audit':
