@@ -46,7 +46,6 @@ jobs:
           npx tsx ../frontend/src/utils/stockValidation.test.ts
           npx tsx ../frontend/src/utils/appSessionGuard.test.ts
           npx tsx ../frontend/src/utils/profitUtils.test.ts
-          npx tsx ../frontend/src/lib/entitlements.test.ts
           cd ../frontend
           BUILD_DATE=$(date -u +"%d %B %Y")
           echo "VITE_SAAS_ENABLED=true" > .env.production.local
@@ -63,6 +62,7 @@ jobs:
           echo "VITE_APP_VERSION=3.0.1" >> .env.production.local
           echo "VITE_BUILD_DATE=${BUILD_DATE}" >> .env.production.local
           npm ci --no-audit --no-fund
+          ../saas-worker/node_modules/.bin/tsx src/lib/entitlements.test.ts
           npm run build
 
       - name: Upload Validated Dist Artifact
