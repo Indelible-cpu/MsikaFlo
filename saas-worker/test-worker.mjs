@@ -1957,11 +1957,63 @@ async function runTests() {
       assert.equal(leaseUpgradeJson.tenant.subscriptionStatus, 'active');
       console.log('✓ Test 37 Passed: Existing expired/active trial tenant upgrades cleanly to Lifetime with full data, staff & repeat-safety preserved');
     }
+
+    // 38. Full Shop Data Reset clears all inventory, movements, product media, sales, credits, heldCarts & expenses while preserving account/settings/licence
+    {
+      const resetTargetId = 't_C';
+      setMockDoc(`tenants/${resetTargetId}/products/reset_prod_1`, { name: 'Laptop Stand', stock: 12, sellingPrice: 35000 });
+      setMockDoc(`tenants/${resetTargetId}/inventoryMovements/mov_1`, { productId: 'reset_prod_1', delta: -1 });
+      setMockDoc(`tenants/${resetTargetId}/media/products_reset_prod_1`, { folder: 'products', dataUrl: 'data:image/webp;base64,AAA' });
+      setMockDoc(`tenants/${resetTargetId}/media/logos_company`, { folder: 'logos', dataUrl: 'data:image/webp;base64,BBB' });
+      setMockDoc(`tenants/${resetTargetId}/sales/sale_reset_1`, { total: 35000, isCredit: false, createdAt: Date.now() - 10 * 86400000 });
+      setMockDoc(`tenants/${resetTargetId}/credits/cred_reset_1`, { total: 15000, createdAt: Date.now() });
+      setMockDoc(`tenants/${resetTargetId}/expenses/exp_reset_1`, { amount: 5000, createdAt: Date.now() });
+      setMockDoc(`tenants/${resetTargetId}/settings/global`, { companyName: 'Tenant C Monthly' });
+
+      const resetRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/reset-data', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${adminTokenC}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          scope: 'all',
+          options: {
+            sales: true,
+            expenses: true,
+            inventory: true,
+            auditLogs: true,
+            onlineOrders: true,
+            employees: true,
+            stationeryServices: true,
+            mraPayments: true,
+            storefrontAnalytics: true,
+          },
+        }),
+      }), realEnv);
+      assert.equal(resetRes.status, 200);
+      const resetJson = await resetRes.json();
+      assert.equal(resetJson.ok, true);
+      assert.ok(resetJson.deletedCount >= 7);
+
+      assert.equal(fsDocs.has(`tenants/${resetTargetId}/products/reset_prod_1`), false);
+      assert.equal(fsDocs.has(`tenants/${resetTargetId}/inventoryMovements/mov_1`), false);
+      assert.equal(fsDocs.has(`tenants/${resetTargetId}/media/products_reset_prod_1`), false);
+      assert.equal(fsDocs.has(`tenants/${resetTargetId}/sales/sale_reset_1`), false);
+      assert.equal(fsDocs.has(`tenants/${resetTargetId}/credits/cred_reset_1`), false);
+      assert.equal(fsDocs.has(`tenants/${resetTargetId}/expenses/exp_reset_1`), false);
+      assert.equal(fsDocs.get(`tenants/${resetTargetId}`).data.productCount, 0);
+      assert.equal(fsDocs.get(`tenants/${resetTargetId}`).data.isLifetime, true);
+      assert.equal(fsDocs.has(`tenants/${resetTargetId}/media/logos_company`), true, 'Company logo must remain intact');
+      assert.equal(fsDocs.has(`tenants/${resetTargetId}/settings/global`), true, 'Settings must remain intact');
+      console.log('✓ Test 38 Passed: Full Shop Reset deletes all inventory, product media & transactions while keeping settings, staff & licence');
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (37/37) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (38/38) ---');
 }
 
 runTests().catch((err) => {

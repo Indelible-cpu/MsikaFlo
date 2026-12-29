@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuthStore } from '../store/authStore';
+import { useAuthStore, unsubscribeAllListeners } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useBranchStore } from '../store/branchStore';
 import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer, CreditCard, Landmark } from 'lucide-react';
@@ -9,7 +9,7 @@ import { db, tenantCollection, auth, clearFirestoreCacheAndReload } from '../lib
 import { collection, getDocs, getDocsFromServer, writeBatch } from 'firebase/firestore';
 import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, tenantDocPath, tenantStorageKey } from '../lib/tenantContext';
 import { getSubscriptionBannerState, hasFeature } from '../lib/entitlements';
-import { uploadTenantMedia } from '../services/mediaService';
+import { uploadTenantMedia, clearTenantProductMediaCache } from '../services/mediaService';
 import MediaImage from '../components/MediaImage';
 import AuditLogs from '../components/AuditLogs';
 import ProfilePhotoModal from '../components/ProfilePhotoModal';
@@ -340,7 +340,7 @@ export default function Settings() {
   // Data Reset State
   const todayIso = new Date().toISOString().slice(0, 10);
   const [showResetModal, setShowResetModal] = useState(false);
-  const [resetScope, setResetScope] = useState<'range' | 'all'>('range');
+  const [resetScope, setResetScope] = useState<'range' | 'all'>('all');
   const [resetStartDate, setResetStartDate] = useState(todayIso);
   const [resetStartTime, setResetStartTime] = useState('00:00');
   const [resetEndDate, setResetEndDate] = useState(todayIso);
@@ -350,13 +350,13 @@ export default function Settings() {
   const [resetOptions, setResetOptions] = useState({
     sales: true,
     expenses: true,
-    inventory: false,
-    auditLogs: false,
-    onlineOrders: false,
-    employees: false,
-    stationeryServices: false,
-    mraPayments: false,
-    storefrontAnalytics: false,
+    inventory: true,
+    auditLogs: true,
+    onlineOrders: true,
+    employees: true,
+    stationeryServices: true,
+    mraPayments: true,
+    storefrontAnalytics: true,
   });
   const [isResetting, setIsResetting] = useState(false);
 
@@ -779,6 +779,18 @@ export default function Settings() {
 
   const handleFactoryReset = () => {
     setResetConfirmText('');
+    setResetScope('all');
+    setResetOptions({
+      sales: true,
+      expenses: true,
+      inventory: true,
+      auditLogs: true,
+      onlineOrders: true,
+      employees: true,
+      stationeryServices: true,
+      mraPayments: true,
+      storefrontAnalytics: true,
+    });
     setShowResetModal(true);
   };
 
@@ -813,8 +825,14 @@ export default function Settings() {
       let totalDeleted = 0;
       const purgedTargets: string[] = [];
 
-      if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser && typeof navigator !== 'undefined' && navigator.onLine) {
-        const idToken = await auth.currentUser.getIdToken();
+      if (IS_SAAS_ENABLED && SAAS_API_URL) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          throw new Error('Internet connection is required to permanently reset your cloud shop database.');
+        }
+        if (!auth.currentUser) {
+          throw new Error('Please sign in online before resetting your shop database.');
+        }
+        const idToken = await auth.currentUser.getIdToken(true);
         const res = await fetch(`${SAAS_API_URL}/v1/tenant/reset-data`, {
           method: 'POST',
           headers: {
@@ -869,7 +887,7 @@ export default function Settings() {
         };
 
         if (resetOptions.sales) {
-          const count = await batchDeleteDocs('sales', isRange);
+          const count = (await batchDeleteDocs('sales', isRange)) + (await batchDeleteDocs('credits', isRange));
           totalDeleted += count;
           purgedTargets.push(`sales (${count})`);
           if (!isRange && user?.id) {
@@ -898,7 +916,7 @@ export default function Settings() {
           purgedTargets.push(`mraPayments (${count})`);
         }
         if (resetOptions.inventory && !isRange) {
-          const count = await batchDeleteDocs('products', false);
+          const count = (await batchDeleteDocs('products', false)) + (await batchDeleteDocs('inventoryMovements', false));
           totalDeleted += count;
           purgedTargets.push(`products (${count})`);
         }
@@ -949,13 +967,17 @@ export default function Settings() {
         }
       }
 
+      // Stop all active Firestore snapshot listeners BEFORE wiping local caches & IndexedDB
+      // so no background snapshot or debounced storage write can resurrect deleted records.
+      unsubscribeAllListeners();
+
       // Clear in-memory Zustand stores and all localStorage caches so stale data never reappears after reload
       const [
         { clearLocalSalesCache, useCreditStore, useExpenseStore, useEmployeeStore },
         { useProductStore, useCartStore },
         { useStationeryStore },
         { useMraPaymentStore },
-        { useSyncQueueStore },
+        { useSyncQueueStore, getOfflineOps, removeOfflineOps },
       ] = await Promise.all([
         import('../store/dataStore'),
         import('../store/cartStore'),
@@ -969,18 +991,35 @@ export default function Settings() {
         useCreditStore.setState({ credits: [], isLoading: false });
         if (!isRange) {
           localStorage.removeItem(tenantStorageKey('msikaflo_offline_sales_backup'));
-          localStorage.removeItem(tenantStorageKey('msikaflo_offline_ops_queue'));
           localStorage.removeItem(tenantStorageKey('msikaflo_offline_stock_conflicts'));
           localStorage.removeItem('msikaflo_offline_sales_backup');
-          localStorage.removeItem('msikaflo_offline_ops_queue');
           localStorage.removeItem('msikaflo_offline_stock_conflicts');
+          localStorage.removeItem(tenantStorageKey('jef-data-storage'));
+          localStorage.removeItem('jef-data-storage');
           useCartStore.getState().clearCart();
           useCartStore.setState({ heldCarts: [] });
           useCartStore.persist.clearStorage();
           localStorage.removeItem(tenantStorageKey('jef-cart-storage'));
+          localStorage.removeItem('jef-cart-storage');
           useSyncQueueStore.getState().setPendingSales([]);
-          useSyncQueueStore.getState().recalculatePending();
         }
+      }
+      if (!isRange && (resetOptions.sales || resetOptions.expenses)) {
+        const queuedOps = getOfflineOps();
+        const opIdsToRemove = queuedOps
+          .filter((op) =>
+            (resetOptions.sales && (op.type === 'CREDIT_REPAYMENT' || op.type === 'SALE_STATUS_UPDATE')) ||
+            (resetOptions.expenses && op.type === 'EXPENSE_CREATE'),
+          )
+          .map((op) => op.id);
+        if (opIdsToRemove.length > 0) {
+          removeOfflineOps(opIdsToRemove);
+        }
+        if (resetOptions.sales && resetOptions.expenses) {
+          localStorage.removeItem(tenantStorageKey('msikaflo_offline_ops_queue'));
+          localStorage.removeItem('msikaflo_offline_ops_queue');
+        }
+        useSyncQueueStore.getState().recalculatePending();
       }
       if (resetOptions.expenses) {
         useExpenseStore.setState({ expenses: [], isLoading: false });
@@ -990,12 +1029,16 @@ export default function Settings() {
         useProductStore.persist.clearStorage();
         localStorage.removeItem(tenantStorageKey('msikaflo-products-cache'));
         localStorage.removeItem('msikaflo-products-cache');
-        await clearEmbeddingCache().catch(() => {});
+        await Promise.all([
+          clearEmbeddingCache().catch(() => {}),
+          clearTenantProductMediaCache().catch(() => {}),
+        ]);
       }
       if (resetOptions.stationeryServices && !isRange) {
         useStationeryStore.setState({ services: [] });
         useStationeryStore.persist.clearStorage();
         localStorage.removeItem(tenantStorageKey('msikaflo-stationery-cache'));
+        localStorage.removeItem('msikaflo-stationery-cache');
       }
       if (resetOptions.employees && !isRange) {
         useEmployeeStore.setState({ employees: [], isLoading: false });
@@ -1017,7 +1060,7 @@ export default function Settings() {
       toast.success(`Deleted ${totalDeleted} record(s) successfully. Reloading...`);
       setTimeout(() => {
         void clearFirestoreCacheAndReload().catch(() => window.location.reload());
-      }, 900);
+      }, 250);
     } catch (err: any) {
       console.error(err);
       toast.error(err?.message || 'Failed to delete selected data');
@@ -2468,7 +2511,7 @@ export default function Settings() {
   };
 
   return (
-    <div className="p-1.5 sm:p-3 md:p-6 max-w-5xl mx-auto pb-24">
+    <div className="p-2 sm:p-4 md:p-6 w-full pb-24">
       {activeSection === null ? (
         // â”€â”€ Landing Page: Categories List (NOT cards) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         <div>

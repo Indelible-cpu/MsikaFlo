@@ -95,14 +95,46 @@ async function clearFirestoreCacheAndReload(): Promise<void> {
 
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   try {
-    await Promise.race([terminate(db), wait(1500)]);
+    await Promise.race([terminate(db), wait(2500)]);
   } catch {
     // Ignore terminate errors on poisoned queue
   }
+  let idbCleared = false;
   try {
-    await Promise.race([clearIndexedDbPersistence(db), wait(2000)]);
+    await Promise.race([
+      clearIndexedDbPersistence(db).then(() => {
+        idbCleared = true;
+      }),
+      wait(3000),
+    ]);
   } catch {
     // Ignore clearIndexedDbPersistence errors
+  }
+
+  // Fallback for multi-tab / WebKit persistence locks: explicitly drop firestore* IndexedDB databases
+  if (!idbCleared && typeof indexedDB !== 'undefined' && typeof (indexedDB as any).databases === 'function') {
+    try {
+      const dbs = await (indexedDB as any).databases();
+      const fsDbs = Array.isArray(dbs)
+        ? dbs.filter((d: any) => typeof d?.name === 'string' && d.name.toLowerCase().includes('firestore'))
+        : [];
+      await Promise.race([
+        Promise.all(
+          fsDbs.map(
+            (d: { name: string }) =>
+              new Promise<void>((resolve) => {
+                const req = indexedDB.deleteDatabase(d.name);
+                req.onsuccess = () => resolve();
+                req.onerror = () => resolve();
+                req.onblocked = () => resolve();
+              }),
+          ),
+        ),
+        wait(2000),
+      ]);
+    } catch {
+      // Ignore indexedDB.databases errors
+    }
   }
   window.location.reload();
 }

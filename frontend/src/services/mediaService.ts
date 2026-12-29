@@ -188,3 +188,24 @@ export async function resolveMediaUrl(src?: string | null): Promise<string> {
   inflightRequests.set(src, promise);
   return promise;
 }
+
+export async function clearTenantProductMediaCache(): Promise<void> {
+  const tid = getActiveTenantId() || 'legacy';
+  const keyPrefix = `${tid}::products_`;
+  for (const k of Array.from(memoryCache.keys())) {
+    if (k.startsWith('media://products_')) {
+      memoryCache.delete(k);
+    }
+  }
+  try {
+    const idb = await getMediaDb();
+    const allKeys = await idb.getAllKeys(STORE_NAME);
+    await Promise.all(
+      allKeys
+        .filter((k) => typeof k === 'string' && k.startsWith(keyPrefix))
+        .map((k) => idb.delete(STORE_NAME, k).catch(() => {})),
+    );
+  } catch {
+    // Non-blocking IDB cleanup
+  }
+}

@@ -1866,9 +1866,13 @@ export default {
         const purgedTargets: string[] = [];
 
         if (opts.sales) {
-          const salesPaths = await collectPaths('sales', isRange);
-          pathsToDelete.push(...salesPaths);
+          const [salesPaths, creditPaths] = await Promise.all([
+            collectPaths('sales', isRange),
+            collectPaths('credits', isRange),
+          ]);
+          pathsToDelete.push(...salesPaths, ...creditPaths);
           purgedTargets.push(`sales (${salesPaths.length})`);
+          if (creditPaths.length > 0) purgedTargets.push(`credits (${creditPaths.length})`);
           if (!isRange) {
             const tenantUsers = await fsListAllDocs<{ id: string }>(env, `tenants/${caller.tenantId}/users`, 500);
             for (const u of tenantUsers) {
@@ -1897,11 +1901,15 @@ export default {
         }
 
         if (opts.inventory && !isRange) {
-          const [prodPaths, movementPaths] = await Promise.all([
+          const [prodPaths, movementPaths, mediaDocs] = await Promise.all([
             collectPaths('products', false),
             collectPaths('inventoryMovements', false),
+            fsListAllDocs<{ id: string; folder?: string }>(env, `tenants/${caller.tenantId}/media`, 5000).catch(() => []),
           ]);
-          pathsToDelete.push(...prodPaths, ...movementPaths);
+          const productMediaPaths = mediaDocs
+            .filter((m) => m.id.startsWith('products_') || m.folder === 'products')
+            .map((m) => `tenants/${caller.tenantId}/media/${m.id}`);
+          pathsToDelete.push(...prodPaths, ...movementPaths, ...productMediaPaths);
           purgedTargets.push(`products (${prodPaths.length})`);
         } else if (opts.sales && isRange) {
           const movementPaths = await collectPaths('inventoryMovements', true);
@@ -1921,7 +1929,7 @@ export default {
         }
 
         if (opts.employees && !isRange) {
-          const empDocs = await fsListAllDocs<{ id: string }>(env, `tenants/${caller.tenantId}/employees`, 1000);
+          const empDocs = await fsListAllDocs<{ id: string }>(env, `tenants/${caller.tenantId}/employees`, 5000);
           for (const emp of empDocs) {
             const [advPaths, salPaths] = await Promise.all([
               fsListAllDocPaths(env, `tenants/${caller.tenantId}/employees/${emp.id}/advanceHistory`),

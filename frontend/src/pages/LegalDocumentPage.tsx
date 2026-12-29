@@ -70,7 +70,7 @@ export default function LegalDocumentPage({ defaultDocId }: LegalDocumentPagePro
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
-      <header className="bg-[#004bb4] text-white px-4 py-3.5 flex items-center justify-between gap-3 shadow-sm">
+      <header className="w-full bg-[#004bb4] text-white px-3 sm:px-6 pt-[calc(env(safe-area-inset-top,0px)+0.875rem)] pb-3.5 flex items-center justify-between gap-3 shadow-sm">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
@@ -95,9 +95,9 @@ export default function LegalDocumentPage({ defaultDocId }: LegalDocumentPagePro
         </Link>
       </header>
 
-      <main className="max-w-4xl mx-auto p-4 sm:p-6 flex-1 w-full space-y-4">
+      <main className="w-full flex-1 px-0 sm:px-4 md:px-6 py-2 sm:py-5 space-y-3 sm:space-y-4">
         {/* Core 5 Legal Documents Navigation */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs space-y-2.5">
+        <div className="bg-white rounded-none sm:rounded-2xl border-y sm:border border-slate-200 p-3.5 sm:p-4 shadow-xs space-y-2.5">
           <div className="flex items-center gap-2 text-xs font-black text-slate-800">
             <ShieldCheck size={16} className="text-[#004bb4]" />
             <span>MsikaFlo Legal Documents</span>
@@ -176,8 +176,8 @@ export default function LegalDocumentPage({ defaultDocId }: LegalDocumentPagePro
             </button>
           </div>
         ) : activeDoc ? (
-          <article className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <article className="bg-white rounded-none sm:rounded-2xl border-y sm:border border-slate-200 shadow-xs overflow-hidden w-full">
+            <div className="px-4 sm:px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-black text-slate-900">{activeDoc.title}</h2>
                 <span className="px-2 py-0.5 rounded bg-white border border-slate-200 font-mono text-[11px] font-bold text-slate-700">
@@ -195,7 +195,7 @@ export default function LegalDocumentPage({ defaultDocId }: LegalDocumentPagePro
               </div>
               <span className="text-xs text-slate-500">Effective: {activeDoc.effectiveDate}</span>
             </div>
-            <div className="p-5 sm:p-8 whitespace-pre-wrap text-xs sm:text-sm text-slate-700 leading-relaxed font-sans">
+            <div className="p-4 sm:p-6 md:p-8 whitespace-pre-wrap text-xs sm:text-sm text-slate-700 leading-relaxed font-sans w-full">
               {activeDoc.content}
             </div>
           </article>

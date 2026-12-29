@@ -86,7 +86,7 @@ export default function Branches() {
   };
 
   return (
-    <div className="p-1.5 sm:p-3 md:p-6 max-w-5xl mx-auto pb-24">
+    <div className="p-2 sm:p-4 md:p-6 w-full pb-24">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 mb-4 sm:mb-6">
         <div>

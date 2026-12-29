@@ -302,7 +302,7 @@ export default function MraTaxTracker() {
 
   if (!mraEnabled) {
     return (
-      <div className="max-w-2xl mx-auto py-12 px-4">
+      <div className="w-full py-6 px-2 sm:px-4 md:px-6">
         <div className="bg-white rounded-2xl border shadow-sm p-8 text-center space-y-4">
           <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center">
             <Landmark size={28} />

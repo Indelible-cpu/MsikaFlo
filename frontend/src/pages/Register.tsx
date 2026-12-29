@@ -152,7 +152,7 @@ export default function Register() {
     <div className="force-light min-h-[100dvh] w-full overflow-x-hidden bg-slate-50 text-slate-900 flex flex-col">
       {/* Full-bleed Edge-to-Edge Header */}
       <header className="w-full bg-gradient-to-r from-[#0f3ea3] to-[#1d64ec] text-white px-4 sm:px-8 pt-[calc(env(safe-area-inset-top,0px)+1rem)] pb-6 shadow-md">
-        <div className="max-w-4xl mx-auto">
+        <div className="w-full">
           <div className="flex items-center justify-between gap-3 mb-4">
             <Link to="/welcome" className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-100 hover:text-white transition">
               <ArrowLeft size={14} /> Back to Overview
@@ -173,8 +173,8 @@ export default function Register() {
       </header>
 
       {/* Edge-to-Edge Responsive Form Container */}
-      <main className="w-full flex-1 px-0 sm:px-6 sm:py-8">
-        <div className="force-light w-full max-w-4xl mx-auto bg-white text-slate-900 rounded-none sm:rounded-3xl sm:shadow-xl sm:border sm:border-slate-200 overflow-hidden">
+      <main className="w-full flex-1 px-0 sm:px-4 md:px-6 sm:py-6">
+        <div className="force-light w-full bg-white text-slate-900 rounded-none sm:rounded-3xl sm:shadow-xl sm:border sm:border-slate-200 overflow-hidden">
           <form onSubmit={handleSubmit} className="p-4 sm:p-8 space-y-5 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]">
           {error && (
             <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">

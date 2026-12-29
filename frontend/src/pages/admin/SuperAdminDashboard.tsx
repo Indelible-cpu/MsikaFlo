@@ -1495,7 +1495,7 @@ export default function SuperAdminDashboard() {
   };
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-6 pb-24">
+    <div className="p-2 sm:p-4 md:p-6 w-full space-y-6 pb-24">
 
       {data && (
         <>
