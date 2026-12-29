@@ -1,22 +1,66 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { fcmDevPlugin } from './vite-fcm-plugin.js';
 
+const APP_BUILD_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+function versionManifestPlugin(buildId: string): Plugin {
+  return {
+    name: 'msikaflo-version-manifest',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: JSON.stringify({
+          version: process.env.VITE_APP_VERSION || '3.1.0',
+          buildId,
+          builtAt: new Date().toISOString(),
+        }),
+      });
+    },
+  };
+}
+
 export default defineConfig({
+  define: {
+    'import.meta.env.VITE_BUILD_ID': JSON.stringify(APP_BUILD_ID),
+  },
   plugins: [
     react(),
     tailwindcss(),
     fcmDevPlugin(),
+    versionManifestPlugin(APP_BUILD_ID),
     VitePWA({
       registerType: 'prompt',
       workbox: {
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,jpg,jpeg,webp}'],
-        globIgnores: ['**/firebase-messaging-sw.js'],
+        // Exclude version manifest and heavy optional AI/OCR bundles (~2+ MB) from blocking
+        // background SW install on slow 2G/3G mobile connections; they cache lazily on demand.
+        globIgnores: [
+          '**/firebase-messaging-sw.js',
+          '**/version.json',
+          '**/chunk-tfjs-*',
+          '**/chunk-mobilenet-*',
+          '**/chunk-tesseract-*',
+        ],
+        navigateFallbackDenylist: [/^\/version\.json$/],
         maximumFileSizeToCacheInBytes: 5000000, // 5 MB — covers Firebase SDK
-        // Cache Firebase Storage images at runtime so product images load instantly
         runtimeCaching: [
+          {
+            urlPattern: /\/version\.json(?:\?.*)?$/i,
+            handler: 'NetworkOnly',
+          },
+          {
+            urlPattern: /\/assets\/chunk-(?:tfjs|mobilenet|tesseract)-.*\.js$/i,
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'msikaflo-optional-ai-chunks',
+              expiration: { maxEntries: 30, maxAgeSeconds: 30 * 24 * 60 * 60 },
+            },
+          },
           {
             urlPattern: /^https:\/\/firebasestorage\.googleapis\.com\/.*/i,
             handler: 'CacheFirst',
