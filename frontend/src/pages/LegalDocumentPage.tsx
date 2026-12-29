@@ -17,10 +17,20 @@ export default function LegalDocumentPage({ defaultDocId }: LegalDocumentPagePro
   const { docId } = useParams<{ docId?: string }>();
   const navigate = useNavigate();
   const requestedKey = ((docId || defaultDocId || 'subscription_and_billing_policy') as LegalDocumentKey);
-  const [docs, setDocs] = useState<LegalDocumentItem[]>([]);
+  const CACHE_KEY = 'msikaflo_cached_legal_docs_v1';
+  const [docs, setDocs] = useState<LegalDocumentItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(CACHE_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [activeKey, setActiveKey] = useState<LegalDocumentKey>(requestedKey);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => docs.length === 0);
   const [error, setError] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     setActiveKey(requestedKey);
@@ -28,16 +38,23 @@ export default function LegalDocumentPage({ defaultDocId }: LegalDocumentPagePro
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    if (docs.length === 0) setLoading(true);
     setError('');
     fetchScopedLegalDocuments('all')
       .then((res) => {
         if (cancelled) return;
         const list = res.allDocuments.length > 0 ? res.allDocuments : res.documents;
         setDocs(list);
+        try {
+          localStorage.setItem(CACHE_KEY, JSON.stringify(list));
+        } catch {
+          // ignore storage quota errors
+        }
       })
       .catch((err: any) => {
-        if (!cancelled) setError(err?.message || 'Could not load legal documents from server.');
+        if (!cancelled && docs.length === 0) {
+          setError(err?.message || 'Could not load legal documents from server.');
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -45,7 +62,7 @@ export default function LegalDocumentPage({ defaultDocId }: LegalDocumentPagePro
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadTick]);
 
   const coreDocs = CORE_FIVE_LEGAL_KEYS.map((key) => docs.find((d) => d.id === key)).filter(Boolean) as LegalDocumentItem[];
   const extraDocs = docs.filter((d) => !CORE_FIVE_LEGAL_KEYS.includes(d.id));
@@ -123,7 +140,10 @@ export default function LegalDocumentPage({ defaultDocId }: LegalDocumentPagePro
               <button
                 key={doc.id}
                 type="button"
-                onClick={() => setActiveKey(doc.id)}
+                onClick={() => {
+                  setActiveKey(doc.id);
+                  navigate(LEGAL_ROUTE_MAP[doc.id] || `/legal/${doc.id}`, { replace: true });
+                }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border transition cursor-pointer ${
                   activeDoc?.id === doc.id
                     ? 'bg-slate-900 border-slate-900 text-white'
@@ -144,13 +164,16 @@ export default function LegalDocumentPage({ defaultDocId }: LegalDocumentPagePro
             <span>Loading legal document...</span>
           </div>
         ) : error ? (
-          <div className="bg-white rounded-2xl border border-rose-200 p-6 text-sm text-rose-700 space-y-2">
+          <div className="bg-white rounded-2xl border border-rose-200 p-6 text-sm text-rose-700 space-y-3">
             <p className="font-bold">Unable to load live legal document</p>
-            <p className="text-xs text-slate-600">{error}</p>
-            <div className="pt-2 flex flex-wrap gap-3 text-xs font-semibold">
-              <Link to="/terms" className="text-[#004bb4] hover:underline">Terms of Service</Link>
-              <Link to="/privacy" className="text-[#004bb4] hover:underline">Privacy Policy</Link>
-            </div>
+            <p className="text-xs text-slate-600">{error} Please check your internet connection or contact indelibletechnologiesmw@gmail.com.</p>
+            <button
+              type="button"
+              onClick={() => setReloadTick((t) => t + 1)}
+              className="px-4 py-2 rounded-xl bg-[#004bb4] hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+            >
+              Retry
+            </button>
           </div>
         ) : activeDoc ? (
           <article className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
