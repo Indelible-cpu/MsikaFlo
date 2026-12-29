@@ -17,8 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Category & Hardware Options:** Added **`Electronics & Accessories`** across Inventory product categories, POS filtering, and tenant registration.
 
 ### Changed & Fixed
-- **Settings & POS Cleanup:** Added global **Services** toggle in Settings controlling visibility across POS, Inventory, Dashboard, and Storefront; removed redundant Theme/Updates buttons in Settings, POS "Other Sale" button, and Dashboard "Others Income" card; added complete server-backed Settings data reset (`/v1/tenant/reset-data`).
-- **Mobile & PWA Reliability:** Fixed iOS safe-area header spacing overlap, centered and reordered the `/register` card footer, disabled HTTP caching on `sw.js`/app shell so updates apply promptly, and expanded worker test coverage (`saas-worker` **37/37**, `passkey-worker` **9/9**).
+- **Settings, Shop Reset & Layout Cleanup:** Added global **Services** toggle in Settings controlling visibility across POS, Inventory, Dashboard, and Storefront; removed redundant Theme/Updates buttons in Settings, POS "Other Sale" button, and Dashboard "Others Income" card; strengthened Settings data reset (`/v1/tenant/reset-data`) to clear all inventory, movements, product media, sales, credits, offline queues, and IndexedDB persistence; unified `/terms` and `/privacy` footer pages with the live worker docs and updated app views + legal docs to edge-to-edge layouts.
+- **Mobile & PWA Reliability:** Fixed iOS safe-area header spacing overlap, centered and reordered the `/register` card footer, moved heavy AI/OCR chunks to runtime caching (`55` core precache entries, `~3.56 MB`), added `/version.json` (`NetworkOnly`, no-cache) polling (`90s` + resume/focus) with automatic precache reset on stalled mobile updates, and expanded worker test coverage (`saas-worker` **38/38**, `passkey-worker` **9/9**).
 
 ---
 

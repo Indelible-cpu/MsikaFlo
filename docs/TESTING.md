@@ -14,11 +14,11 @@
 | Subsystem | Command | Coverage |
 |---|---|---|
 | **SaaS Worker TypeScript** | `npm --prefix saas-worker run typecheck` | Strict `tsc --noEmit` across control-plane handlers, types, lease & payment logic |
-| **SaaS Worker Suite** | `npm --prefix saas-worker test` | **37 automated tests**: health, CORS, auth/tenant isolation, transactional sales/restock, trash/backup/restore, Lifetime Licence atomic approval & expiry exclusion, Legal acceptance SHA-256 anti-bypass & versioning, personalised Monthly/Annual/Lifetime/rejection notifications, and trial-to-lifetime upgrades |
+| **SaaS Worker Suite** | `npm --prefix saas-worker test` | **38 automated tests**: health, CORS, auth/tenant isolation, transactional sales/restock, trash/backup/restore, Lifetime Licence atomic approval & expiry exclusion, Legal acceptance SHA-256 anti-bypass & versioning, personalised Monthly/Annual/Lifetime/rejection notifications, trial-to-lifetime upgrades, and full shop data reset |
 | **Passkey Worker TypeScript** | `npm --prefix passkey-worker run typecheck` | Strict `tsc --noEmit` across WebAuthn + D1 bindings |
 | **Passkey Worker Suite** | `npm --prefix passkey-worker test` | **9 automated tests**: `/health`, CORS enforcement, empty/unknown email checks, rate limits, stale challenge cleanup, auth guards, and `passkeysEnabled` plan gate |
 | **Frontend Unit Tests** | `npx tsx` on unit suites + `src/lib/entitlements.test.ts` | Entitlements (`5` checks), stock validation, app session guards, and profit utils |
-| **Frontend Build Gate** | `npm --prefix frontend run build` | `tsc -b && vite build` + Workbox PWA manifest generation (`61` precache entries) |
+| **Frontend Build Gate** | `npm --prefix frontend run build` | `tsc -b && vite build` + Workbox PWA manifest generation (`55` core precache entries + `/version.json`) |
 
 ---
 

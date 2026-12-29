@@ -30,7 +30,7 @@ graph TB
         UI["React 19 + Tailwind CSS v4"]
         Router["React Router DOM v7 (/welcome, /register, /billing, /admin, /s/:slug)"]
         Stores["Zustand 5 Stores + Entitlements Guard"]
-        SW["Workbox Service Worker (61 precache entries)"]
+        SW["Workbox Service Worker (55 core entries + /version.json auto-updater)"]
         LocalDB[("Firestore Persistent Cache + IndexedDB media/sync queue")]
         UI --> Router --> Stores <--> LocalDB
         SW <--> UI

@@ -25,7 +25,7 @@ A production **Multi-Tenant SaaS** Enterprise Resource Planning (ERP), Point of 
 - **Inventory & Zero-Egress Media:** SKU tracking, barcode scanning (`html5-qrcode`), OCR receipt/item capture (`tesseract.js`), and compressed WebP media stored inside tenant media docs + IndexedDB cache (`mediaService.ts`) with optional R2 support.
 - **Stationery Costing, Credit, HR/Payroll & Multi-Branch:** Print/stationery raw-material deduction, customer credit ledgers, employee attendance/advances/payslips, and branch management (gated by package entitlements).
 - **AI Visual Product Finder (Enterprise):** Client-side product image matching powered by `TensorFlow.js` + MobileNet.
-- **Progressive Web App (PWA):** Workbox precaching (`61` entries) + Firebase Cloud Messaging (FCM) push notifications and in-app Customer Notification Centre via `saas-worker`.
+- **Progressive Web App (PWA):** Workbox precaching (`55` core entries with lazy runtime AI/OCR caching + `/version.json` forced auto-update) + Firebase Cloud Messaging (FCM) push notifications and in-app Customer Notification Centre via `saas-worker`.
 
 ---
 

@@ -33,7 +33,7 @@ c:\MsikaFlo\
 
 ## 2. `.github/workflows/` — CI/CD Pipelines
 
-- `firebase-deploy.yml`: Validates & deploys `saas-worker` (37/37 tests), validates `passkey-worker` (9/9 tests), runs frontend unit tests + SaaS production Vite build, and deploys Hosting + `firestore.rules` + `firestore.indexes.json` to `jefinvestment-e1fc1`.
+- `firebase-deploy.yml`: Validates & deploys `saas-worker` (38/38 tests), validates `passkey-worker` (9/9 tests), runs frontend unit tests + SaaS production Vite build, and deploys Hosting + `firestore.rules` + `firestore.indexes.json` to `jefinvestment-e1fc1`.
 - `deploy-passkey-worker.yml`: Validates, migrates D1 (when permitted), and deploys `msikaflo-passkeys`.
 - `daily-tenant-backup.yml`: Automated pre-midnight (`23:35 CAT`) tenant cloud backup workflow.
 - `passkey-feature-check.yml`: Validation checks for biometric passkeys.
@@ -56,7 +56,7 @@ saas-worker/
 │   ├── packages.ts                  # Basic / Professional / Enterprise pricing & quotas
 │   ├── payments.ts                  # External channels (Airtel, Mpamba, NBS, NBM) & billing math
 │   └── types.ts                     # Shared TypeScript interfaces & Env bindings
-├── test-worker.mjs                  # Automated security & contract tests (37/37)
+├── test-worker.mjs                  # Automated security & contract tests (38/38)
 └── wrangler.jsonc                   # Worker config, daily cron ("0 6 * * *") & runtime vars
 ```
 
@@ -93,6 +93,7 @@ frontend/src/
 │   ├── Register.tsx         # Tenant onboarding & 14-day trial registration (/register)
 │   ├── Billing.tsx          # External Malawi payments, Lifetime purchase & plan view (/billing)
 │   ├── Storefront.tsx       # Public WhatsApp storefront (/s/:slug, /store, /shop)
+│   ├── LegalDocumentPage.tsx # Live public policy center (/terms, /privacy, /subscription-billing-policy, /refund-cancellation-policy, /lifetime-licence, /legal/:docId)
 │   ├── POS.tsx, Sales.tsx, Inventory.tsx, StationeryServices.tsx, CreditManagement.tsx,
 │   │   Expenses.tsx, OnlineOrders.tsx, Employees.tsx, EmployeeProfile.tsx, EmployeeHistory.tsx,
 │   │   EmployeePayslip.tsx, Branches.tsx, Reports.tsx, ProductFinder.tsx, Settings.tsx, Login.tsx

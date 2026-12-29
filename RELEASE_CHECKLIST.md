@@ -9,7 +9,7 @@ Use this checklist before every deployment to `https://msikaflo.web.app` (`jefin
 Run all verification checks locally (enforced automatically in `.github/workflows/firebase-deploy.yml`):
 
 ```powershell
-# 1. SaaS Worker (typecheck + 37/37 security/transactional/licensing tests)
+# 1. SaaS Worker (typecheck + 38/38 security/transactional/licensing tests)
 cd saas-worker
 npm run typecheck
 npm test

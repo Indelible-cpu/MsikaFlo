@@ -14,7 +14,7 @@
 ```mermaid
 flowchart LR
     Developer["Push to main"] --> GH["GitHub Actions CI/CD"]
-    GH --> WorkerCheck["saas-worker: typecheck + 37 tests"]
+    GH --> WorkerCheck["saas-worker: typecheck + 38 tests"]
     WorkerCheck --> DeploySaaS["Deploy saas-worker (Cloudflare)"]
     DeploySaaS --> BuildFE["Vite 6 + SaaS Frontend Build"]
     BuildFE --> Firebase["Firebase Hosting + Firestore Rules (jefinvestment-e1fc1)"]
