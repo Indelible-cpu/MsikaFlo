@@ -153,7 +153,7 @@ export default function LegalAcceptanceGate({
   const readCount = docs.filter((d) => scrolledDocs[d.id]).length;
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 sm:p-4 space-y-3 text-xs">
+    <div className="rounded-xl sm:rounded-2xl border border-slate-200 bg-slate-50/70 p-2.5 sm:p-4 space-y-2.5 sm:space-y-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 font-black text-slate-900">
           <ShieldCheck size={16} className="text-blue-600 shrink-0" />
@@ -194,7 +194,7 @@ export default function LegalAcceptanceGate({
       {/* Active Document Reader */}
       {activeDoc && (
         <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-          <div className="px-3.5 py-2.5 bg-slate-100/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="px-3 py-2 sm:px-3.5 sm:py-2.5 bg-slate-100/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="font-bold text-slate-900 flex items-center gap-2 flex-wrap">
               <span>{activeDoc.title}</span>
               <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono text-[10px] text-slate-700">
@@ -216,12 +216,12 @@ export default function LegalAcceptanceGate({
           <div
             ref={readerRef}
             onScroll={handleReaderScroll}
-            className="p-3.5 sm:p-4 max-h-56 overflow-y-auto whitespace-pre-wrap text-[11px] sm:text-xs text-slate-700 leading-relaxed font-sans"
+            className="p-3 sm:p-4 max-h-56 overflow-y-auto whitespace-pre-wrap text-[11px] sm:text-xs text-slate-700 leading-relaxed font-sans"
           >
             {activeDoc.content}
           </div>
 
-          <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2 text-[10px]">
+          <div className="px-3 py-2 sm:px-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2 text-[10px]">
             <span className={scrolledDocs[activeDoc.id] ? 'text-emerald-700 font-bold' : 'text-amber-700 font-semibold'}>
               {scrolledDocs[activeDoc.id]
                 ? `✓ End of "${activeDoc.title}" reached.`

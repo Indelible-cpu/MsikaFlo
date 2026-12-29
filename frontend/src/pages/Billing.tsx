@@ -434,9 +434,9 @@ export default function Billing() {
       : banner.reason;
 
   return (
-    <div className="p-2 sm:p-4 md:p-6 w-full space-y-6 pb-24">
+    <div className="px-0 py-3 sm:p-4 md:p-6 w-full space-y-4 sm:space-y-6 pb-24">
       {(!banner.isBlocked || showPaymentSection) && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="px-3 sm:px-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
               <CreditCard className="text-blue-600" /> Plan &amp; Subscription Billing
@@ -469,7 +469,7 @@ export default function Billing() {
 
       {/* Clean, Polite Workspace Locked Card */}
       {banner.isBlocked && (
-        <div className="p-5 sm:p-7 rounded-2xl bg-white border border-slate-200 text-slate-900 space-y-5 shadow-sm max-w-2xl mx-auto">
+        <div className="p-4 sm:p-7 rounded-none sm:rounded-2xl bg-white border-y sm:border border-slate-200 text-slate-900 space-y-5 shadow-sm max-w-2xl mx-auto">
           <div className="flex flex-col sm:flex-row sm:items-start gap-4">
             <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
               <Lock className="text-amber-700" size={22} />
@@ -614,7 +614,7 @@ export default function Billing() {
       <>
       {/* Active Lifetime Licence Status Banner */}
       {isLifetimeActive && ctx && (
-        <div className="rounded-2xl bg-gradient-to-br from-emerald-950 via-teal-900 to-slate-900 text-white p-5 sm:p-6 shadow-lg border border-emerald-500/40 space-y-4">
+        <div className="rounded-none sm:rounded-2xl bg-gradient-to-br from-emerald-950 via-teal-900 to-slate-900 text-white px-3 py-4 sm:p-6 shadow-lg border-y sm:border border-emerald-500/40 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
             <div className="flex items-start gap-3.5">
               <div className="w-12 h-12 rounded-2xl bg-emerald-400/20 border border-emerald-400/40 flex items-center justify-center shrink-0 text-emerald-300">
@@ -704,7 +704,7 @@ export default function Billing() {
               : '-';
 
         return (
-          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+          <div className="bg-white rounded-none sm:rounded-2xl border-y sm:border border-slate-200 px-3 py-4 sm:p-5 shadow-xs space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-base sm:text-lg font-black text-slate-900">My Plan &amp; Licence</h2>
@@ -801,7 +801,7 @@ export default function Billing() {
 
       {/* Pending Lifetime Verification Banner */}
       {!isLifetimeActive && hasPendingLifetime && (
-        <div className="p-4 sm:p-5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="px-3 py-4 sm:p-5 rounded-none sm:rounded-2xl bg-amber-50 border-y sm:border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
             <Loader2 size={20} className="text-amber-700 animate-spin shrink-0 mt-0.5" />
             <div className="space-y-0.5">
@@ -818,7 +818,7 @@ export default function Billing() {
       )}
 
       {/* Choose Your MsikaFlo Plan (3 Licensing Options) */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+      <div className="bg-white rounded-none sm:rounded-2xl border-y sm:border border-slate-200 px-3 py-4 sm:p-6 shadow-xs space-y-4 sm:space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-lg sm:text-xl font-black text-slate-900">Choose Your MsikaFlo Plan</h2>
@@ -972,8 +972,8 @@ export default function Billing() {
 
       {/* External Payment Submission (Admin Only — Monthly / Annual Recurring Plans) */}
       {!isLifetimeActive && (user?.role === 'ADMIN' ? (
-        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-          <div className="p-4 sm:p-5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-white rounded-none sm:rounded-2xl border-y sm:border border-slate-200 overflow-hidden shadow-xs">
+          <div className="px-3 py-3.5 sm:p-5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <h2 className="font-black text-slate-800 text-base">Subscribe, Upgrade or Renew (Monthly / Annual)</h2>
             <div className="inline-flex p-1 rounded-xl bg-slate-200 text-xs font-bold">
               <button
@@ -993,7 +993,7 @@ export default function Billing() {
             </div>
           </div>
 
-          <div className="p-5 space-y-5">
+          <div className="px-3 py-4 sm:p-5 space-y-4 sm:space-y-5">
             {/* Step 1: Package Selection */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {packages.map((p) => {
@@ -1097,7 +1097,7 @@ export default function Billing() {
               id="payment-proof-section"
               ref={paymentProofSectionRef}
               onSubmit={handleSubmitProof}
-              className={`space-y-3 p-4 rounded-2xl bg-slate-50 border transition ${
+              className={`-mx-3 px-3 py-4 sm:mx-0 sm:p-4 rounded-none sm:rounded-2xl bg-slate-50 border-y sm:border space-y-3 transition ${
                 highlightProofUpload ? 'border-blue-600 ring-2 ring-blue-500/40' : 'border-slate-200'
               }`}
             >
@@ -1218,15 +1218,15 @@ export default function Billing() {
           </div>
         </div>
       ) : (
-        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
+        <div className="px-3 py-4 sm:p-4 rounded-none sm:rounded-2xl bg-amber-50 border-y sm:border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
           <AlertTriangle size={16} />
           <span>Only your business Administrator can submit subscription payment proofs.</span>
         </div>
       ))}
 
       {/* Payment Ledger */}
-      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-        <div className="p-4 bg-slate-50 border-b border-slate-200 font-black text-sm text-slate-800 flex items-center justify-between">
+      <div className="bg-white rounded-none sm:rounded-2xl border-y sm:border border-slate-200 overflow-hidden shadow-xs">
+        <div className="px-3 py-3.5 sm:p-4 bg-slate-50 border-b border-slate-200 font-black text-sm text-slate-800 flex items-center justify-between">
           <span>My Payment History</span>
           {loadingHistory && <Loader2 size={15} className="animate-spin text-slate-400" />}
         </div>
@@ -1379,7 +1379,7 @@ export default function Billing() {
       </div>
 
       {/* Indelible Support Request */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
+      <div className="bg-white rounded-none sm:rounded-2xl border-y sm:border border-slate-200 px-3 py-4 sm:p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-black text-slate-800 text-sm flex items-center gap-2">
             <HelpCircle size={17} className="text-blue-600" /> Ask for Help (Indelible Support)
@@ -1451,7 +1451,7 @@ export default function Billing() {
         </form>
       </div>
       {/* Billing & Legal Policy Links */}
-      <div className="bg-white rounded-2xl border border-slate-200 px-5 py-3.5 shadow-xs flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+      <div className="bg-white rounded-none sm:rounded-2xl border-y sm:border border-slate-200 px-3 py-3.5 sm:px-5 shadow-xs flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
         <span className="font-bold text-slate-800">MsikaFlo Legal &amp; Billing Policies:</span>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-medium">
           <Link to="/subscription-billing-policy" className="text-blue-600 hover:underline">Subscription &amp; Billing</Link>
