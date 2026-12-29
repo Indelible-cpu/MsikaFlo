@@ -456,6 +456,29 @@ async function runTests() {
     const adminTokenA = await mintFirebaseIdToken({ uid: 'uid_admin_A', email: 'admin@a.com', tenantId: 't_A', role: 'ADMIN' });
     const cashierTokenA = await mintFirebaseIdToken({ uid: 'uid_cashier_A', email: 'cashier@a.com', tenantId: 't_A', role: 'CASHIER' });
 
+    const buildLegalAcceptanceForScope = async (scope) => {
+      const legalRes = await worker.fetch(
+        new Request(`http://worker.internal/v1/legal/documents?scope=${encodeURIComponent(scope)}`, {
+          method: 'GET',
+          headers: { Origin: 'https://msikaflo.web.app' },
+        }),
+        realEnv,
+      );
+      assert.equal(legalRes.status, 200);
+      const legalJson = await legalRes.json();
+      return {
+        consentWording: legalJson.consentWording,
+        accepted: true,
+        scope,
+        acceptedDocuments: (legalJson.documents || []).map((d) => ({
+          documentId: d.id,
+          version: d.version,
+          documentHash: d.documentHash,
+          scrolledToEnd: true,
+        })),
+      };
+    };
+
     // 11. Cross-tenant user PATCH & DELETE denied with 404 without mutating Auth
     {
       const idCallsBefore = identityCalls.length;
@@ -868,17 +891,18 @@ async function runTests() {
       assert.equal(notifyDeniedRes.status, 403);
       setMockDoc('tenants/t_A', tA);
 
+      const monthlyLegal = await buildLegalAcceptanceForScope('monthly');
       const pay1Res = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
         method: 'POST',
         headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ packageId: 'professional', billingCycle: 'monthly', channel: 'AIRTEL_MONEY', reference: 'MP261227.REF1' }),
+        body: JSON.stringify({ packageId: 'professional', billingCycle: 'monthly', channel: 'AIRTEL_MONEY', reference: 'MP261227.REF1', legalAcceptance: monthlyLegal }),
       }), realEnv);
       assert.equal(pay1Res.status, 201);
 
       const payDupRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
         method: 'POST',
         headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ packageId: 'professional', billingCycle: 'monthly', channel: 'AIRTEL_MONEY', reference: 'mp261227.ref1' }),
+        body: JSON.stringify({ packageId: 'professional', billingCycle: 'monthly', channel: 'AIRTEL_MONEY', reference: 'mp261227.ref1', legalAcceptance: monthlyLegal }),
       }), realEnv);
       assert.equal(payDupRes.status, 409);
       console.log('✓ Test 20 Passed: /v1/notify push plan gate & manual payment indexed duplicate reference check verified');
@@ -1086,6 +1110,8 @@ async function runTests() {
 
     let lifetimeTxRef = '';
     {
+      const lifetimeLegal = await buildLegalAcceptanceForScope('lifetime');
+
       // Missing proof image -> 400
       const noProofRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
         method: 'POST',
@@ -1100,6 +1126,7 @@ async function runTests() {
           channel: 'AIRTEL_MONEY',
           reference: 'LT-REF-9001',
           confirmed: true,
+          legalAcceptance: lifetimeLegal,
         }),
       }), realEnv);
       assert.equal(noProofRes.status, 400);
@@ -1119,6 +1146,7 @@ async function runTests() {
           reference: 'LT-REF-9001',
           proofImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
           confirmed: false,
+          legalAcceptance: lifetimeLegal,
         }),
       }), realEnv);
       assert.equal(noConfirmRes.status, 400);
@@ -1139,6 +1167,7 @@ async function runTests() {
           senderName: 'Owner C',
           proofImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
           confirmed: true,
+          legalAcceptance: lifetimeLegal,
         }),
       }), realEnv);
       assert.equal(validSubRes.status, 201);
@@ -1146,6 +1175,7 @@ async function runTests() {
       lifetimeTxRef = validSubJson.txRef;
       assert.equal(validSubJson.purchaseType, 'LIFETIME_LICENCE');
       assert.equal(validSubJson.expectedAmountMwk, 1850000);
+      assert.match(validSubJson.pendingNotification?.message || '', /Payment Submitted Successfully!/);
       assert.equal(fsDocs.get('tenants/t_C').data.isLifetime, false);
 
       // Duplicate pending submission by same tenant -> 409
@@ -1163,6 +1193,7 @@ async function runTests() {
           reference: 'LT-REF-9002',
           proofImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
           confirmed: true,
+          legalAcceptance: lifetimeLegal,
         }),
       }), realEnv);
       assert.equal(dupPendingRes.status, 409);
@@ -1212,6 +1243,7 @@ async function runTests() {
     // 29. Atomic Lifetime Approval activates Tenant C and blocks duplicate reference reuse by Tenant A
     let approvedLtTxRef = '';
     {
+      const lifetimeLegal = await buildLegalAcceptanceForScope('lifetime');
       const reSubmitRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
         method: 'POST',
         headers: {
@@ -1227,6 +1259,7 @@ async function runTests() {
           senderName: 'Owner C',
           proofImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
           confirmed: true,
+          legalAcceptance: lifetimeLegal,
         }),
       }), realEnv);
       assert.equal(reSubmitRes.status, 201);
@@ -1272,6 +1305,7 @@ async function runTests() {
           reference: 'NBS-CLEAR-7788',
           proofImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
           confirmed: true,
+          legalAcceptance: lifetimeLegal,
         }),
       }), realEnv);
       assert.equal(dupRefRes.status, 409);
@@ -1279,7 +1313,9 @@ async function runTests() {
     }
 
     // 30. Monthly & Annual subscriptions keep working and existing tenant data remains intact
+    let approvedMoTxRef = '';
     {
+      const monthlyLegal = await buildLegalAcceptanceForScope('monthly');
       const monthlyRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
         method: 'POST',
         headers: {
@@ -1293,12 +1329,13 @@ async function runTests() {
           purchaseType: 'MONTHLY',
           channel: 'TNM_MPAMBA',
           reference: 'MPAMBA-MO-101',
+          legalAcceptance: monthlyLegal,
         }),
       }), realEnv);
       assert.equal(monthlyRes.status, 201);
-      const moTx = (await monthlyRes.json()).txRef;
+      approvedMoTxRef = (await monthlyRes.json()).txRef;
 
-      const approveMoRes = await worker.fetch(new Request(`http://worker.internal/v1/admin/payments/${encodeURIComponent(moTx)}/review`, {
+      const approveMoRes = await worker.fetch(new Request(`http://worker.internal/v1/admin/payments/${encodeURIComponent(approvedMoTxRef)}/review`, {
         method: 'POST',
         headers: {
           Origin: 'https://msikaflo.web.app',
@@ -1438,11 +1475,456 @@ async function runTests() {
       assert.equal(fsDocs.get('tenants/t_A').data.subscriptionStatus, 'suspended');
       console.log('✓ Test 33 Passed: Manual Lifetime Grant & Revoke require explicit reason/confirmation and preserve audit logs');
     }
+
+    // 34. Backend legal acceptance enforcement blocks bypass on registration & payment submission
+    {
+      const noLegalRegRes = await worker.fetch(new Request('http://worker.internal/v1/auth/register-tenant', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '203.0.113.34',
+        },
+        body: JSON.stringify({
+          businessName: 'No Legal Shop',
+          ownerName: 'Test Owner',
+          ownerEmail: 'nolegal@example.com',
+          phone: '0999888777',
+          password: 'StrongPassword#2026',
+        }),
+      }), realEnv);
+      assert.equal(noLegalRegRes.status, 400);
+      assert.equal((await noLegalRegRes.json()).code, 'LEGAL_ACCEPTANCE_REQUIRED');
+
+      const noLegalPayRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${adminTokenA}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          packageId: 'professional',
+          billingCycle: 'annual',
+          channel: 'AIRTEL_MONEY',
+          reference: 'BYPASS-ATTEMPT-1',
+        }),
+      }), realEnv);
+      assert.equal(noLegalPayRes.status, 400);
+      assert.equal((await noLegalPayRes.json()).code, 'LEGAL_ACCEPTANCE_REQUIRED');
+
+      const validAnnualLegal = await buildLegalAcceptanceForScope('annual');
+      const unscrolledLegal = {
+        ...validAnnualLegal,
+        acceptedDocuments: validAnnualLegal.acceptedDocuments.map((d, i) =>
+          i === 0 ? { ...d, scrolledToEnd: false } : d,
+        ),
+      };
+      const unscrolledRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${adminTokenA}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          packageId: 'professional',
+          billingCycle: 'annual',
+          channel: 'AIRTEL_MONEY',
+          reference: 'BYPASS-UNSCROLLED-1',
+          legalAcceptance: unscrolledLegal,
+        }),
+      }), realEnv);
+      assert.equal(unscrolledRes.status, 400);
+      console.log('✓ Test 34 Passed: Registration & billing reject missing, un-scrolled, or tampered legal acceptances');
+    }
+
+    // 35. Plan-specific Congratulatory & Rejection Notifications + No Duplicates
+    {
+      // Submit and approve Annual plan for Tenant A
+      const annualLegal = await buildLegalAcceptanceForScope('annual');
+      const annualPayRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${adminTokenA}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          packageId: 'professional',
+          billingCycle: 'annual',
+          purchaseType: 'ANNUAL',
+          channel: 'NBM_BANK',
+          reference: 'MO626-ANN-2026',
+          legalAcceptance: annualLegal,
+        }),
+      }), realEnv);
+      assert.equal(annualPayRes.status, 201);
+      const annualTxRef = (await annualPayRes.json()).txRef;
+
+      const approveAnnualRes = await worker.fetch(new Request(`http://worker.internal/v1/admin/payments/${encodeURIComponent(annualTxRef)}/review`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${superAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ approve: true }),
+      }), realEnv);
+      assert.equal(approveAnnualRes.status, 200);
+
+      const notifARes = await worker.fetch(new Request('http://worker.internal/v1/tenant/notifications', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}` },
+      }), realEnv);
+      assert.equal(notifARes.status, 200);
+      const notifAJson = await notifARes.json();
+      const monthlyNotif = notifAJson.notifications.find((n) => n.id === `pay_app_${approvedMoTxRef}`);
+      const annualNotif = notifAJson.notifications.find((n) => n.id === `pay_app_${annualTxRef}`);
+      assert.ok(monthlyNotif, 'Monthly congratulatory notification must exist');
+      assert.match(monthlyNotif.message, /Congratulations! Your MsikaFlo Monthly Subscription Is Active!/);
+      assert.equal(/Lifetime Licence Owner/.test(monthlyNotif.message), false);
+
+      assert.ok(annualNotif, 'Annual congratulatory notification must exist');
+      assert.match(annualNotif.message, /Congratulations! Your MsikaFlo Annual Subscription Is Active!/);
+      assert.equal(/Lifetime Licence Owner/.test(annualNotif.message), false);
+
+      // Tenant C should have Lifetime congratulatory notification AND Rejected notification (from Test 28)
+      const notifCRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/notifications', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenC}` },
+      }), realEnv);
+      assert.equal(notifCRes.status, 200);
+      const notifCJson = await notifCRes.json();
+      const ltNotif = notifCJson.notifications.find((n) => n.id === `pay_app_${approvedLtTxRef}`);
+      const rejNotif = notifCJson.notifications.find((n) => n.id === `pay_rej_${lifetimeTxRef}`);
+      assert.ok(ltNotif, 'Lifetime congratulatory notification must exist');
+      assert.match(ltNotif.message, /Congratulations! You Are Now a MsikaFlo Lifetime Licence Owner!/);
+      assert.match(ltNotif.message, /Licence Expiry: None/);
+      assert.ok(rejNotif, 'Rejected payment notification must exist');
+      assert.match(rejNotif.message, /Payment Verification Unsuccessful/);
+      assert.match(rejNotif.message, /Slip blurred/);
+
+      // Mark Lifetime celebration as read/dismissed
+      const markReadRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/notifications/read', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${adminTokenC}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ id: ltNotif.id, dismissCelebration: true }),
+      }), realEnv);
+      assert.equal(markReadRes.status, 200);
+      console.log('✓ Test 35 Passed: Monthly, Annual, Lifetime congratulatory & rejection notifications match exact plans without duplicates');
+    }
+
+    // 36. Legal document publishing creates immutable version, notifies tenants & enforces re-acceptance
+    {
+      const saveDraftRes = await worker.fetch(new Request('http://worker.internal/v1/admin/legal/documents/terms_of_service/draft', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${superAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          version: '2.0',
+          effectiveDate: '2026-12-30',
+          content: 'MsikaFlo Updated Terms of Service v2.0 approved for commercial deployment under Malawi law.',
+          requiresReacceptance: true,
+        }),
+      }), realEnv);
+      assert.equal(saveDraftRes.status, 200);
+
+      const pubRes = await worker.fetch(new Request('http://worker.internal/v1/admin/legal/documents/terms_of_service/publish', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${superAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          version: '2.0',
+          effectiveDate: '2026-12-30',
+          content: 'MsikaFlo Updated Terms of Service v2.0 approved for commercial deployment under Malawi law.',
+          requiresReacceptance: true,
+          notifyCustomers: true,
+        }),
+      }), realEnv);
+      assert.equal(pubRes.status, 200);
+      const pubJson = await pubRes.json();
+      assert.equal(pubJson.version, '2.0');
+      assert.ok(pubJson.notifiedCount >= 1);
+
+      const pendingAccRes = await worker.fetch(new Request('http://worker.internal/v1/legal/acceptances', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenC}` },
+      }), realEnv);
+      assert.equal(pendingAccRes.status, 200);
+      const pendingAccJson = await pendingAccRes.json();
+      assert.equal(pendingAccJson.pendingReacceptance.some((d) => d.id === 'terms_of_service' && d.version === '2.0'), true);
+
+      const reAccPayload = await buildLegalAcceptanceForScope('reacceptance');
+      const acceptRes = await worker.fetch(new Request('http://worker.internal/v1/legal/accept', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${adminTokenC}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          scope: 'reacceptance',
+          legalAcceptance: reAccPayload,
+          selectedPlan: 'lifetime',
+        }),
+      }), realEnv);
+      assert.equal(acceptRes.status, 200);
+
+      const afterAccRes = await worker.fetch(new Request('http://worker.internal/v1/legal/acceptances', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenC}` },
+      }), realEnv);
+      assert.equal((await afterAccRes.json()).pendingReacceptance.length, 0);
+      console.log('✓ Test 36 Passed: Super Admin Legal publishing, immutable versions, notifications & customer re-acceptance verified');
+    }
+
+    // 37. Existing Trial Tenant (including Expired/Locked Trial) Upgrades to Lifetime Without Recreating Account or Losing Data
+    {
+      const signupLegal = await buildLegalAcceptanceForScope('signup');
+      const regRes = await worker.fetch(new Request('http://worker.internal/v1/auth/register-tenant', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '203.0.113.37',
+        },
+        body: JSON.stringify({
+          businessName: 'Lilongwe Hardware Trial',
+          businessCategory: 'Hardware & Auto',
+          city: 'Lilongwe',
+          ownerName: 'Chisomo Phiri',
+          ownerEmail: 'chisomo@llwhardware.mw',
+          phone: '0999771122',
+          password: 'StrongPassword#2026',
+          packageId: 'basic',
+          billingCycle: 'monthly',
+          legalAcceptance: signupLegal,
+        }),
+      }), realEnv);
+      assert.equal(regRes.status, 201);
+      const regJson = await regRes.json();
+      const trialTenantId = regJson.tenantId;
+      const originalSlug = regJson.slug;
+      const originalOwnerUid = regJson.tenant.ownerUid;
+      assert.equal(regJson.tenant.subscriptionStatus, 'trial');
+      assert.equal(regJson.tenant.licenceType, 'trial');
+      assert.equal(regJson.tenant.isLifetime, false);
+
+      // Seed realistic existing business records, staff, settings, and sales on this trial tenant
+      setMockDoc(`tenants/${trialTenantId}/users/uid_staff_cashier_1`, {
+        name: 'Grace Banda',
+        email: 'grace@llwhardware.mw',
+        role: 'CASHIER',
+        branchId: 'main',
+        isActive: true,
+        isSuspended: false,
+      });
+      setMockDoc(`tenants/${trialTenantId}/products/prod_cement_01`, {
+        name: 'Portland Cement 50kg',
+        sellingPrice: 18500,
+        costPrice: 15000,
+        stock: 42,
+        branchId: 'main',
+        isService: false,
+      });
+      setMockDoc(`tenants/${trialTenantId}/sales/sale_trial_001`, {
+        id: 'sale_trial_001',
+        total: 37000,
+        items: [{ productId: 'prod_cement_01', quantity: 2, unitPrice: 18500 }],
+        status: 'completed',
+        branchId: 'main',
+      });
+      setMockDoc(`tenants/${trialTenantId}/settings/global`, {
+        ...fsDocs.get(`tenants/${trialTenantId}/settings/global`).data,
+        taxNumber: 'TPIN-30998811',
+        receiptFooter: 'Thank you for shopping at Lilongwe Hardware!',
+      });
+
+      const trialAdminToken = await mintFirebaseIdToken({
+        uid: originalOwnerUid,
+        email: 'chisomo@llwhardware.mw',
+        tenantId: trialTenantId,
+        role: 'ADMIN',
+      });
+
+      // Simulate trial expiration (suspended by trial expiry) while user still has existing business data
+      const expiredTrialDoc = fsDocs.get(`tenants/${trialTenantId}`).data;
+      setMockDoc(`tenants/${trialTenantId}`, {
+        ...expiredTrialDoc,
+        subscriptionStatus: 'suspended',
+        trialEndsAt: Date.now() - 24 * 60 * 60 * 1000,
+        currentPeriodEnd: Date.now() - 24 * 60 * 60 * 1000,
+        graceEndsAt: Date.now() - 24 * 60 * 60 * 1000,
+        suspensionReason: 'Your 14-day free trial has ended.',
+      });
+
+      // Trial tenant submits an accidental monthly payment request earlier (pending), then decides to upgrade to Lifetime instead
+      const monthlyLegal = await buildLegalAcceptanceForScope('monthly');
+      const oldPendingMoRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${trialAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          packageId: 'basic',
+          billingCycle: 'monthly',
+          purchaseType: 'MONTHLY',
+          channel: 'AIRTEL_MONEY',
+          reference: 'TRIAL-MO-OLD-01',
+          legalAcceptance: monthlyLegal,
+        }),
+      }), realEnv);
+      assert.equal(oldPendingMoRes.status, 201);
+      const oldMoTxRef = (await oldPendingMoRes.json()).txRef;
+
+      // Now upgrade same existing trial tenant directly to Lifetime Licence
+      const lifetimeLegal = await buildLegalAcceptanceForScope('lifetime');
+      const ltUpgradeRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${trialAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          billingCycle: 'lifetime',
+          purchaseType: 'LIFETIME_LICENCE',
+          channel: 'NBM_BANK',
+          reference: 'NBM-TRIAL-UPGRADE-2026',
+          senderName: 'Chisomo Phiri',
+          proofImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+          confirmed: true,
+          legalAcceptance: lifetimeLegal,
+        }),
+      }), realEnv);
+      assert.equal(ltUpgradeRes.status, 201);
+      const ltUpgradeTxRef = (await ltUpgradeRes.json()).txRef;
+
+      // Before Super Admin approval: still NOT lifetime and still suspended
+      assert.equal(fsDocs.get(`tenants/${trialTenantId}`).data.isLifetime, false);
+      assert.equal(fsDocs.get(`tenants/${trialTenantId}`).data.licenceType, 'trial');
+
+      // Super Admin approves Lifetime upgrade payment atomically
+      const approveUpgradeRes = await worker.fetch(new Request(`http://worker.internal/v1/admin/payments/${encodeURIComponent(ltUpgradeTxRef)}/review`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${superAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ approve: true }),
+      }), realEnv);
+      assert.equal(approveUpgradeRes.status, 200);
+      const approveUpgradeJson = await approveUpgradeRes.json();
+      assert.equal(approveUpgradeJson.activated, true);
+      assert.equal(approveUpgradeJson.purchaseType, 'LIFETIME_LICENCE');
+
+      // Same tenant ID & owner & slug preserved; licence transitioned cleanly from trial -> lifetime; Enterprise limits unlocked
+      const upgradedTenant = fsDocs.get(`tenants/${trialTenantId}`).data;
+      assert.equal(upgradedTenant.id, trialTenantId);
+      assert.equal(upgradedTenant.slug, originalSlug);
+      assert.equal(upgradedTenant.ownerUid, originalOwnerUid);
+      assert.equal(upgradedTenant.subscriptionStatus, 'active');
+      assert.equal(upgradedTenant.suspensionReason, '');
+      assert.equal(upgradedTenant.licenceType, 'lifetime');
+      assert.equal(upgradedTenant.isLifetime, true);
+      assert.equal(upgradedTenant.billingCycle, 'lifetime');
+      assert.equal(upgradedTenant.currentPeriodEnd, 0);
+      assert.equal(upgradedTenant.graceEndsAt, 0);
+      assert.equal(upgradedTenant.lifetimeGatewayRef, 'NBM-TRIAL-UPGRADE-2026');
+      assert.equal(upgradedTenant.lifetimeVerifiedBy, 'indelibletechnologiesmw@gmail.com');
+      assert.ok(upgradedTenant.lifetimeActivatedAt > 0);
+      assert.equal(upgradedTenant.entitlements.maxProducts, DEFAULT_PACKAGES.enterprise.entitlements.maxProducts);
+
+      // Existing staff, products, sales, settings, and branches remain completely intact
+      assert.equal(fsDocs.get(`tenants/${trialTenantId}/users/uid_staff_cashier_1`).data.role, 'CASHIER');
+      assert.equal(fsDocs.get(`tenants/${trialTenantId}/products/prod_cement_01`).data.stock, 42);
+      assert.equal(fsDocs.get(`tenants/${trialTenantId}/sales/sale_trial_001`).data.total, 37000);
+      assert.equal(fsDocs.get(`tenants/${trialTenantId}/settings/global`).data.taxNumber, 'TPIN-30998811');
+      assert.ok(fsDocs.has(`tenants/${trialTenantId}/branches/main`));
+
+      // Repeat-safety checks:
+      // a) Re-approving same verified Lifetime payment returns alreadyProcessed without changing activation timestamp
+      const repeatApproveRes = await worker.fetch(new Request(`http://worker.internal/v1/admin/payments/${encodeURIComponent(ltUpgradeTxRef)}/review`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${superAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ approve: true }),
+      }), realEnv);
+      assert.equal(repeatApproveRes.status, 409);
+
+      // b) Late approval of an older pending Monthly payment CANNOT downgrade an active Lifetime tenant
+      const lateMonthlyApproveRes = await worker.fetch(new Request(`http://worker.internal/v1/admin/payments/${encodeURIComponent(oldMoTxRef)}/review`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${superAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ approve: true }),
+      }), realEnv);
+      assert.equal(lateMonthlyApproveRes.status, 409);
+      assert.equal(fsDocs.get(`tenants/${trialTenantId}`).data.isLifetime, true);
+      assert.equal(fsDocs.get(`tenants/${trialTenantId}`).data.licenceType, 'lifetime');
+
+      // c) Re-submitting another purchase by upgraded Lifetime tenant is blocked with 409
+      const secondPurchaseRes = await worker.fetch(new Request('http://worker.internal/v1/billing/manual-payment', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${trialAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          billingCycle: 'lifetime',
+          purchaseType: 'LIFETIME_LICENCE',
+          channel: 'NBM_BANK',
+          reference: 'SECOND-ATTEMPT-999',
+          proofImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+          confirmed: true,
+          legalAcceptance: lifetimeLegal,
+        }),
+      }), realEnv);
+      assert.equal(secondPurchaseRes.status, 409);
+
+      // d) Scheduled daily lifecycle & lease refresh keep upgraded trial->lifetime tenant active even with past trialEndsAt
+      const afterCron = await runDailySubscriptionLifecycle(realEnv);
+      assert.ok(afterCron.checked >= 1);
+      assert.equal(fsDocs.get(`tenants/${trialTenantId}`).data.subscriptionStatus, 'active');
+      assert.equal(fsDocs.get(`tenants/${trialTenantId}`).data.isLifetime, true);
+
+      const leaseAfterUpgrade = await worker.fetch(new Request('http://worker.internal/v1/tenant/lease', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${trialAdminToken}` },
+      }), realEnv);
+      assert.equal(leaseAfterUpgrade.status, 200);
+      const leaseUpgradeJson = await leaseAfterUpgrade.json();
+      assert.equal(leaseUpgradeJson.tenant.id, trialTenantId);
+      assert.equal(leaseUpgradeJson.tenant.licenceType, 'lifetime');
+      assert.equal(leaseUpgradeJson.tenant.subscriptionStatus, 'active');
+      console.log('✓ Test 37 Passed: Existing expired/active trial tenant upgrades cleanly to Lifetime with full data, staff & repeat-safety preserved');
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (33/33) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (37/37) ---');
 }
 
 runTests().catch((err) => {

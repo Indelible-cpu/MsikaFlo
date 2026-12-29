@@ -6,6 +6,8 @@ import { SAAS_API_URL } from '../lib/tenantContext';
 import { usePlatformLogo } from '../lib/platformBranding';
 import { useAuthStore } from '../store/authStore';
 import { executeRecaptcha, isRecaptchaConfigured } from '../utils/recaptcha';
+import LegalAcceptanceGate from '../components/LegalAcceptanceGate';
+import type { LegalAcceptanceSubmission } from '../lib/legal';
 import {
   DEFAULT_PUBLIC_PACKAGES,
   getPackageEffectivePricing,
@@ -46,7 +48,7 @@ export default function Register() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [packageId, setPackageId] = useState<'basic' | 'professional' | 'enterprise'>(initialPkg);
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>(initialCycle);
-  const [agreed, setAgreed] = useState(false);
+  const [legalAcceptance, setLegalAcceptance] = useState<LegalAcceptanceSubmission | null>(null);
   const [websiteTrap, setWebsiteTrap] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -89,8 +91,8 @@ export default function Register() {
       setError('Passwords do not match.');
       return;
     }
-    if (!agreed) {
-      setError('Please accept the Terms of Service and Privacy Policy.');
+    if (!legalAcceptance || !legalAcceptance.accepted) {
+      setError('Please read to the end and accept the required MsikaFlo legal agreements before continuing.');
       return;
     }
 
@@ -117,6 +119,7 @@ export default function Register() {
           password,
           packageId,
           billingCycle,
+          legalAcceptance,
           ...(captchaToken ? { captchaToken } : {}),
           ...(websiteTrap ? { website: websiteTrap } : {}),
         }),
@@ -405,26 +408,16 @@ export default function Register() {
             />
           </div>
 
-          <label className="flex items-start gap-2.5 text-xs text-slate-600 cursor-pointer pt-1">
-            <input
-              type="checkbox"
-              checked={agreed}
-              onChange={(e) => setAgreed(e.target.checked)}
-              className="mt-0.5 rounded accent-blue-600"
-              required
-            />
-            <span>
-              I agree to the MsikaFlo{' '}
-              <Link to="/terms" target="_blank" className="text-blue-600 underline font-semibold">Terms of Service</Link>
-              {' '}and{' '}
-              <Link to="/privacy" target="_blank" className="text-blue-600 underline font-semibold">Privacy Policy</Link>.
-            </span>
-          </label>
+          <LegalAcceptanceGate
+            scope="signup"
+            title="Required Legal Agreements for Registration"
+            onChange={setLegalAcceptance}
+          />
 
           <button
             type="submit"
-            disabled={submitting}
-            className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-lg shadow-blue-600/25 transition flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+            disabled={submitting || !legalAcceptance}
+            className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-lg shadow-blue-600/25 transition flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             {submitting ? (
               <>

@@ -43,6 +43,9 @@ import {
 } from '../lib/packagePricing';
 import { useAuthStore } from '../store/authStore';
 import { useSyncEngine } from '../hooks/useSyncEngine';
+import { useCustomerNotificationStore, type CustomerNotificationItem } from '../store/notificationStore';
+import LegalAcceptanceGate from '../components/LegalAcceptanceGate';
+import type { LegalAcceptanceSubmission } from '../lib/legal';
 
 type ExternalChannel = 'AIRTEL_MONEY' | 'TNM_MPAMBA' | 'NBS_BANK' | 'NBM_BANK';
 
@@ -67,6 +70,8 @@ interface PaymentRecord {
   gatewayReference?: string;
   proofImage?: string;
   reviewNote?: string;
+  activationMessage?: string;
+  verifiedAt?: number;
   status: string;
   createdAt: number;
 }
@@ -165,6 +170,11 @@ export default function Billing() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [submitBusy, setSubmitBusy] = useState(false);
   const [refreshingLicense, setRefreshingLicense] = useState(false);
+  const [recurringLegalAcceptance, setRecurringLegalAcceptance] = useState<LegalAcceptanceSubmission | null>(null);
+  const [ltLegalAcceptance, setLtLegalAcceptance] = useState<LegalAcceptanceSubmission | null>(null);
+  const [pendingConfirmationNotif, setPendingConfirmationNotif] = useState<CustomerNotificationItem | null>(null);
+  const [selectedActivationMsg, setSelectedActivationMsg] = useState<string | null>(null);
+  const upsertCustomerNotif = useCustomerNotificationStore((s) => s.upsertLocalNotification);
 
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketMessage, setTicketMessage] = useState('');
@@ -252,6 +262,10 @@ export default function Billing() {
       toast.error('Please enter a valid mobile money or bank transaction reference.');
       return;
     }
+    if (!recurringLegalAcceptance || !recurringLegalAcceptance.accepted) {
+      toast.error('Please review to the end and accept the applicable MsikaFlo legal agreements before submitting.');
+      return;
+    }
     setSubmitBusy(true);
     try {
       const token = await getBearer();
@@ -270,6 +284,7 @@ export default function Billing() {
           senderName: senderName.trim(),
           senderPhone: senderPhone.trim(),
           notes: notes.trim(),
+          legalAcceptance: recurringLegalAcceptance,
           ...(proofImage ? { proofImage } : {}),
         }),
       });
@@ -278,8 +293,12 @@ export default function Billing() {
       setReferenceId('');
       setNotes('');
       setProofImage('');
-      toast.success('Payment reference submitted for verification!', {
-        description: `Ref ${data.txRef} queued. Your plan activates once Indelible Technologies confirms receipt.`,
+      if (data.pendingNotification) {
+        upsertCustomerNotif(data.pendingNotification);
+        setPendingConfirmationNotif(data.pendingNotification);
+      }
+      toast.success('Payment Submitted Successfully!', {
+        description: `Ref ${data.txRef} is pending verification by Indelible Technologies.`,
       });
       await fetchBillingData();
     } catch (err: any) {
@@ -316,6 +335,10 @@ export default function Billing() {
       toast.error('Please confirm the submitted payment details before submitting.');
       return;
     }
+    if (!ltLegalAcceptance || !ltLegalAcceptance.accepted) {
+      toast.error('Please review to the end and accept the Terms of Service and Lifetime Licence Agreement.');
+      return;
+    }
 
     setLtSubmitBusy(true);
     try {
@@ -337,16 +360,21 @@ export default function Billing() {
           notes: ltNotes.trim(),
           proofImage: ltProofImage,
           confirmed: true,
+          legalAcceptance: ltLegalAcceptance,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Failed to submit Lifetime Licence purchase request.');
       setLtSubmittedRef(String(data.txRef || ltReference.trim()));
+      if (data.pendingNotification) {
+        upsertCustomerNotif(data.pendingNotification);
+        setPendingConfirmationNotif(data.pendingNotification);
+      }
       setLtReference('');
       setLtNotes('');
       setLtProofImage('');
       setLtConfirmed(false);
-      toast.success('Lifetime Licence purchase submitted — Pending Verification', {
+      toast.success('Payment Submitted Successfully — Pending Verification', {
         description: 'Indelible Technologies will verify your payment evidence before activating permanent access.',
       });
       await fetchBillingData();
@@ -470,20 +498,35 @@ export default function Billing() {
 
           <div className="flex flex-wrap items-center gap-2.5 pt-1">
             {user?.role === 'ADMIN' && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (showPaymentSection) {
-                    setShowPaymentSection(false);
-                  } else {
-                    openPaymentUploadSection();
-                  }
-                }}
-                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-2 shadow-xs cursor-pointer transition"
-              >
-                <Upload size={14} />
-                <span>{showPaymentSection ? 'Hide Payment Form' : 'Pay & Upload Payment Proof'}</span>
-              </button>
+              <>
+                {!ctx?.isLifetime && lifetimeConfig.enabled && !hasPendingLifetime && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLtSubmittedRef(null);
+                      setLifetimeModalOpen(true);
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-2 shadow-xs cursor-pointer transition"
+                  >
+                    <Award size={14} />
+                    <span>Upgrade to Lifetime Licence</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (showPaymentSection) {
+                      setShowPaymentSection(false);
+                    } else {
+                      openPaymentUploadSection();
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-2 shadow-xs cursor-pointer transition"
+                >
+                  <Upload size={14} />
+                  <span>{showPaymentSection ? 'Hide Payment Form' : 'Pay & Upload Payment Proof'}</span>
+                </button>
+              </>
             )}
 
             <button
@@ -632,55 +675,128 @@ export default function Billing() {
         </div>
       )}
 
-      {/* Current Subscription Summary */}
-      {ctx && !isLifetimeActive && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-          <div>
-            <span className="text-[11px] font-bold uppercase text-slate-400">Business</span>
-            <p className="font-black text-slate-900 truncate">{ctx.businessName}</p>
-            <span className="text-xs text-slate-500 font-mono">/s/{ctx.slug}</span>
+      {/* My Plan & Licence Section */}
+      {ctx && (() => {
+        const latestVerified = payments.find((p) => p.status === 'VERIFIED');
+        const latestPending = payments.find((p) => p.status === 'PENDING_MANUAL' || p.status === 'PENDING');
+        const paymentStatusLabel = latestPending
+          ? 'Pending Verification'
+          : latestVerified || isLifetimeActive
+            ? 'Verified'
+            : ctx.subscriptionStatus === 'trial'
+              ? 'Free Trial'
+              : 'Renewal Due';
+        const displayAmount = isLifetimeActive && ctx.lifetimeAmountPaid
+          ? `${ctx.lifetimeCurrency || 'MWK'} ${Number(ctx.lifetimeAmountPaid).toLocaleString()}`
+          : latestVerified
+            ? `${latestVerified.currency || 'MWK'} ${Number(latestVerified.paidAmountMwk || latestVerified.expectedAmountMwk || 0).toLocaleString()}`
+            : '-';
+        const displayRef = isLifetimeActive
+          ? (ctx.lifetimeGatewayRef || ctx.lifetimePaymentRef || '-')
+          : (latestVerified?.gatewayReference || latestVerified?.txRef || '-');
+        const activationDateLabel = isLifetimeActive && ctx.lifetimeActivatedAt
+          ? new Date(ctx.lifetimeActivatedAt).toLocaleDateString()
+          : latestVerified?.verifiedAt
+            ? new Date(latestVerified.verifiedAt).toLocaleDateString()
+            : latestVerified?.createdAt
+              ? new Date(latestVerified.createdAt).toLocaleDateString()
+              : '-';
+
+        return (
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base sm:text-lg font-black text-slate-900">My Plan &amp; Licence</h2>
+                <p className="text-xs text-slate-500">{ctx.businessName} (<span className="font-mono">/s/{ctx.slug}</span>)</p>
+              </div>
+              {isLifetimeActive ? (
+                <span className="px-3 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-black uppercase tracking-wide inline-flex items-center gap-1.5">
+                  <Award size={13} /> LIFETIME LICENCE ACTIVE
+                </span>
+              ) : (
+                <span className={`px-3 py-1 rounded-full text-[11px] font-black uppercase ${
+                  ctx.subscriptionStatus === 'active'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : ctx.subscriptionStatus === 'trial'
+                      ? 'bg-blue-100 text-blue-800'
+                      : 'bg-amber-100 text-amber-800'
+                }`}>
+                  {ctx.subscriptionStatus === 'suspended' ? 'Suspended' : ctx.subscriptionStatus}
+                </span>
+              )}
+            </div>
+
+            {isLifetimeActive && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 space-y-1">
+                <div className="font-black text-emerald-900">LIFETIME LICENCE ACTIVE</div>
+                <ul className="flex flex-wrap gap-x-5 gap-y-1 text-[11px] font-semibold text-emerald-800">
+                  <li>• Permanent hosted licence</li>
+                  <li>• No monthly renewal</li>
+                  <li>• No annual renewal</li>
+                  <li>• No automatic expiry</li>
+                </ul>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Current Plan</div>
+                <div className="font-black text-slate-900 capitalize mt-0.5">{ctx.packageId}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Licence Type</div>
+                <div className="font-black text-blue-700 capitalize mt-0.5">
+                  {isLifetimeActive ? 'Lifetime' : (ctx.licenceType || ctx.billingCycle)}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Payment Status</div>
+                <div className="font-bold text-slate-800 mt-0.5">{paymentStatusLabel}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] font-bold uppercase text-slate-400">
+                  {isLifetimeActive ? 'Purchase / Activation Date' : 'Activation Date'}
+                </div>
+                <div className="font-bold text-slate-800 mt-0.5">{activationDateLabel}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Amount Paid</div>
+                <div className="font-bold text-slate-900 mt-0.5">{displayAmount}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Transaction Reference</div>
+                <div className="font-mono font-bold text-slate-800 mt-0.5 truncate" title={displayRef}>{displayRef}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Next Renewal Date</div>
+                <div className="font-bold text-slate-800 mt-0.5">
+                  {isLifetimeActive
+                    ? 'None'
+                    : ctx.subscriptionStatus === 'trial'
+                      ? `Trial ends ${new Date(ctx.trialEndsAt || ctx.currentPeriodEnd).toLocaleDateString()}`
+                      : ctx.currentPeriodEnd
+                        ? new Date(ctx.currentPeriodEnd).toLocaleDateString()
+                        : 'Upon Trial End'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Expiry Date</div>
+                <div className="font-bold text-slate-800 mt-0.5">
+                  {isLifetimeActive
+                    ? 'None'
+                    : new Date(ctx.currentPeriodEnd || ctx.trialEndsAt).toLocaleDateString()}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 col-span-2">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Workspace Entitlements</div>
+                <div className="font-semibold text-slate-700 mt-0.5">
+                  {ctx.entitlements.maxBranches} Branches &bull; {ctx.entitlements.maxUsers} Staff &bull; {ctx.entitlements.maxProducts.toLocaleString()} Products
+                </div>
+              </div>
+            </div>
           </div>
-          <div>
-            <span className="text-[11px] font-bold uppercase text-slate-400">Current Licence</span>
-            <p className="font-black text-blue-700 capitalize">
-              {ctx.packageId} ({ctx.isLifetime || ctx.licenceType === 'lifetime' ? 'Lifetime' : ctx.billingCycle})
-            </p>
-            <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-              ctx.subscriptionStatus === 'active'
-                ? 'bg-emerald-100 text-emerald-800'
-                : ctx.subscriptionStatus === 'trial'
-                  ? 'bg-blue-100 text-blue-800'
-                  : 'bg-amber-100 text-amber-800'
-            }`}>
-              {ctx.subscriptionStatus === 'suspended' ? 'Suspended' : ctx.subscriptionStatus}
-            </span>
-          </div>
-          <div>
-            <span className="text-[11px] font-bold uppercase text-slate-400">Expiry Date</span>
-            <p className="font-bold text-slate-800 text-sm">
-              {ctx.isLifetime || ctx.licenceType === 'lifetime'
-                ? 'None'
-                : new Date(ctx.currentPeriodEnd || ctx.trialEndsAt).toLocaleDateString()}
-            </p>
-            <span className="text-xs text-slate-500">
-              {ctx.isLifetime || ctx.licenceType === 'lifetime'
-                ? 'No renewal required'
-                : banner.daysRemaining > 0
-                  ? `${banner.daysRemaining} day(s) left`
-                  : 'Expired'}
-            </span>
-          </div>
-          <div>
-            <span className="text-[11px] font-bold uppercase text-slate-400">Workspace Quotas</span>
-            <p className="text-xs font-semibold text-slate-700 mt-1">
-              {ctx.entitlements.maxBranches} Branches &bull; {ctx.entitlements.maxUsers} Staff
-            </p>
-            <p className="text-xs font-semibold text-slate-700">
-              {ctx.entitlements.maxProducts.toLocaleString()} Products &bull; {ctx.entitlements.maxEmployees} HR
-            </p>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Pending Lifetime Verification Banner */}
       {!isLifetimeActive && hasPendingLifetime && (
@@ -748,7 +864,7 @@ export default function Billing() {
                 }}
                 className="w-full py-2.5 rounded-xl border border-blue-600 text-blue-700 hover:bg-blue-50 font-bold text-xs transition cursor-pointer"
               >
-                Select Monthly Plan
+                Subscribe Monthly
               </button>
             )}
           </div>
@@ -789,7 +905,7 @@ export default function Billing() {
                 }}
                 className="w-full py-2.5 rounded-xl border border-indigo-600 text-indigo-700 hover:bg-indigo-50 font-bold text-xs transition cursor-pointer"
               >
-                Select Annual Plan
+                Subscribe Annually
               </button>
             )}
           </div>
@@ -799,7 +915,7 @@ export default function Billing() {
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black uppercase tracking-wider">
-                  <Sparkles size={11} /> Permanent SaaS Access
+                  <Sparkles size={11} /> One-time purchase
                 </span>
                 {isLifetimeActive && (
                   <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase">Active</span>
@@ -841,7 +957,7 @@ export default function Billing() {
                     ? 'Verification Pending'
                     : !lifetimeConfig.enabled
                       ? 'Unavailable'
-                      : 'BUY LIFETIME LICENCE'}
+                      : 'Buy Lifetime Licence'}
                 </span>
               </button>
             ) : (
@@ -1083,10 +1199,16 @@ export default function Billing() {
                   )}
                 </div>
               </div>
+              <LegalAcceptanceGate
+                scope={effectiveCycle === 'annual' ? 'annual' : 'monthly'}
+                title="Mandatory Subscription Legal Agreements"
+                onChange={setRecurringLegalAcceptance}
+              />
+
               <button
                 type="submit"
-                disabled={submitBusy}
-                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                disabled={submitBusy || !recurringLegalAcceptance}
+                className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {submitBusy ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
                 <span>Submit Payment Reference for Verification</span>
@@ -1104,7 +1226,7 @@ export default function Billing() {
       {/* Payment Ledger */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
         <div className="p-4 bg-slate-50 border-b border-slate-200 font-black text-sm text-slate-800 flex items-center justify-between">
-          <span>Payment History</span>
+          <span>My Payment History</span>
           {loadingHistory && <Loader2 size={15} className="animate-spin text-slate-400" />}
         </div>
 
@@ -1152,9 +1274,18 @@ export default function Billing() {
                   <button
                     type="button"
                     onClick={() => setPreviewProofUrl(p.proofImage || null)}
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 hover:underline cursor-pointer mr-3"
                   >
                     <Eye size={12} /> View Screenshot
+                  </button>
+                )}
+                {p.activationMessage && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedActivationMsg(p.activationMessage || null)}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    <Award size={12} /> Activation Confirmation
                   </button>
                 )}
                 {p.reviewNote && (
@@ -1226,6 +1357,15 @@ export default function Billing() {
                       </span>
                       {p.reviewNote && (
                         <div className="text-[10px] text-rose-600 mt-0.5">{p.reviewNote}</div>
+                      )}
+                      {p.activationMessage && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedActivationMsg(p.activationMessage || null)}
+                          className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                        >
+                          <Award size={11} /> View Confirmation
+                        </button>
                       )}
                     </td>
                     <td className="p-3 text-slate-500">{new Date(p.createdAt).toLocaleDateString()}</td>
@@ -1555,6 +1695,12 @@ export default function Billing() {
                     </div>
                   </div>
 
+                  <LegalAcceptanceGate
+                    scope="lifetime"
+                    title="Required Terms & Lifetime Licence Agreement"
+                    onChange={setLtLegalAcceptance}
+                  />
+
                   {/* Mandatory Confirmation Checkbox */}
                   <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
                     <input
@@ -1579,8 +1725,8 @@ export default function Billing() {
                     </button>
                     <button
                       type="submit"
-                      disabled={ltSubmitBusy}
-                      className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black text-xs inline-flex items-center gap-2 cursor-pointer"
+                      disabled={ltSubmitBusy || !ltLegalAcceptance || !ltConfirmed || !ltProofImage}
+                      className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black text-xs inline-flex items-center gap-2 cursor-pointer"
                     >
                       {ltSubmitBusy ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
                       <span>Submit Lifetime Purchase Request</span>
@@ -1588,6 +1734,88 @@ export default function Billing() {
                   </div>
                 </form>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Immediate Pending Verification Confirmation Message Modal */}
+      {pendingConfirmationNotif && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPendingConfirmationNotif(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-amber-200 bg-amber-50 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-950">
+                <CheckCircle2 size={18} className="text-amber-700" />
+                <h3 className="font-black text-sm">{pendingConfirmationNotif.title}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingConfirmationNotif(null)}
+                className="p-1 rounded-lg hover:bg-amber-100 text-amber-800 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 whitespace-pre-wrap text-slate-800 leading-relaxed">
+                {pendingConfirmationNotif.message}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setPendingConfirmationNotif(null)}
+                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Historical Activation / Congratulatory Message Modal */}
+      {selectedActivationMsg && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSelectedActivationMsg(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-emerald-200 max-w-lg w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-emerald-200 bg-emerald-50 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-emerald-950">
+                <Award size={18} className="text-emerald-700" />
+                <h3 className="font-black text-sm">Official Licence Confirmation</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedActivationMsg(null)}
+                className="p-1 rounded-lg hover:bg-emerald-100 text-emerald-800 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 whitespace-pre-wrap text-slate-800 leading-relaxed">
+                {selectedActivationMsg}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setSelectedActivationMsg(null)}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         </div>

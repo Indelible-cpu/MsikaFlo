@@ -8,6 +8,7 @@ import { useSaleStore, useCreditStore, useEmployeeStore, useExpenseStore, getLoc
 import { useProductStore } from '../store/cartStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useAuthStore } from '../store/authStore';
+import { useCustomerNotificationStore } from '../store/notificationStore';
 import { useState, useEffect, useMemo } from 'react';
 import { calcDailyRealizedProfit, getRemittanceAppreciation } from '../utils/profitUtils';
 
@@ -75,6 +76,16 @@ export default function Dashboard() {
   const { user } = useAuthStore();
   const tenantCtx = useTenantContext();
   const subBanner = getSubscriptionBannerState(tenantCtx);
+  const customerNotifs = useCustomerNotificationStore((s) => s.notifications);
+  const recentActivationNotif = useMemo(
+    () =>
+      customerNotifs.find(
+        (n) =>
+          (n.type === 'LIFETIME_LICENCE_ACTIVATED' || n.type === 'SUBSCRIPTION_ACTIVATED') &&
+          !n.read,
+      ) || null,
+    [customerNotifs],
+  );
   const systemUserCount = useAuthStore(s => Math.max(1, (s.users || []).length));
   const [showCustomize, setShowCustomize] = useState(false);
   const [tempActions, setTempActions] = useState<string[]>(settings.quickActions);
@@ -286,9 +297,32 @@ export default function Dashboard() {
               to="/billing"
               className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold self-start sm:self-center shrink-0 transition"
             >
-              View Licence
+              My Plan &amp; Licence
             </Link>
           )}
+        </div>
+      )}
+
+      {/* Newly Verified Monthly / Annual Subscription Activation Confirmation */}
+      {IS_SAAS_ENABLED && isAdmin && !subBanner.isLifetime && !subBanner.isBlocked && recentActivationNotif && (
+        <div className="mb-4 rounded-2xl bg-gradient-to-r from-blue-900 via-indigo-800 to-blue-900 text-white px-4 py-3 sm:px-5 sm:py-3.5 shadow-sm border border-blue-400/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-blue-400/20 border border-blue-300/40 flex items-center justify-center shrink-0 text-blue-200">
+              <ShieldCheck size={19} />
+            </div>
+            <div>
+              <div className="text-xs sm:text-sm font-extrabold tracking-tight text-white">{recentActivationNotif.title}</div>
+              <div className="text-[11px] sm:text-xs text-blue-100/90 leading-snug">
+                {recentActivationNotif.headline} &bull; Ref: {recentActivationNotif.paymentReference} &bull; Amount: {recentActivationNotif.amountFormatted}
+              </div>
+            </div>
+          </div>
+          <Link
+            to="/billing"
+            className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold self-start sm:self-center shrink-0 transition"
+          >
+            View Licence
+          </Link>
         </div>
       )}
 

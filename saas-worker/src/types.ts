@@ -132,6 +132,125 @@ export interface Env {
   MEDIA_BUCKET?: R2Bucket;
 }
 
+export type LegalDocumentKey =
+  | 'terms_of_service'
+  | 'privacy_policy'
+  | 'subscription_and_billing_policy'
+  | 'refund_and_cancellation_policy'
+  | 'lifetime_licence_agreement'
+  | 'acceptable_use_policy'
+  | 'data_processing_and_protection_policy';
+
+export type LegalDocumentStatus = 'DRAFT' | 'PUBLISHED' | 'SUPERSEDED' | 'ARCHIVED';
+export type LegalAcceptanceScope = 'signup' | 'monthly' | 'annual' | 'lifetime' | 'reacceptance';
+
+export interface LegalDocumentRecord {
+  id: LegalDocumentKey;
+  title: string;
+  version: string;
+  effectiveDate: string;
+  publishedAt: number | null;
+  status: LegalDocumentStatus;
+  content: string;
+  documentHash: string;
+  createdBy: string;
+  updatedAt: number;
+  requiresReacceptance: boolean;
+  isProvisionalDraft?: boolean;
+  draftVersion?: string;
+  draftContent?: string;
+  draftEffectiveDate?: string;
+  draftUpdatedAt?: number;
+  draftUpdatedBy?: string;
+  publishedVersionId?: string | null;
+}
+
+export interface LegalDocumentVersionRecord {
+  versionId: string;
+  documentId: LegalDocumentKey;
+  title: string;
+  version: string;
+  effectiveDate: string;
+  publishedAt: number | null;
+  content: string;
+  documentHash: string;
+  status: LegalDocumentStatus;
+  createdBy: string;
+  createdAt: number;
+  requiresReacceptance: boolean;
+}
+
+export interface LegalAcceptanceSubmission {
+  consentWording: string;
+  accepted: boolean;
+  scope?: LegalAcceptanceScope;
+  acceptedDocuments: Array<{
+    documentId: LegalDocumentKey;
+    version: string;
+    documentHash: string;
+    scrolledToEnd: boolean;
+  }>;
+}
+
+export interface LegalAcceptanceRecord {
+  acceptanceId: string;
+  tenantId: string;
+  businessName?: string;
+  userId: string;
+  userEmail?: string;
+  userRole: UserRole;
+  documentId: LegalDocumentKey;
+  documentTitle: string;
+  documentVersion: string;
+  documentHash: string;
+  documentStatus: LegalDocumentStatus;
+  acceptedAt: number;
+  status: 'ACCEPTED';
+  selectedPlan: string;
+  purchaseRef?: string;
+  consentWording: string;
+  scope: LegalAcceptanceScope;
+}
+
+export type CustomerNotificationType =
+  | 'PAYMENT_SUBMITTED'
+  | 'PAYMENT_PENDING_VERIFICATION'
+  | 'PAYMENT_APPROVED'
+  | 'SUBSCRIPTION_ACTIVATED'
+  | 'LIFETIME_LICENCE_ACTIVATED'
+  | 'PAYMENT_REJECTED'
+  | 'SUBSCRIPTION_REMINDER'
+  | 'SUBSCRIPTION_EXPIRED'
+  | 'LEGAL_DOCUMENT_PUBLISHED'
+  | 'LEGAL_REACCEPTANCE_REQUIRED';
+
+export interface CustomerNotificationRecord {
+  id: string;
+  tenantId: string;
+  type: CustomerNotificationType;
+  category: 'BILLING' | 'LEGAL' | 'LIFETIME' | 'SUBSCRIPTION';
+  title: string;
+  headline: string;
+  message: string;
+  planType?: 'MONTHLY' | 'ANNUAL' | 'LIFETIME_LICENCE';
+  txRef?: string;
+  paymentReference?: string;
+  amountFormatted?: string;
+  activationDate?: string;
+  nextRenewalDate?: string;
+  rejectionReason?: string;
+  documentId?: string;
+  documentVersion?: string;
+  celebratory?: boolean;
+  celebrationDismissed?: boolean;
+  actionUrl?: string;
+  actionLabel?: string;
+  read: boolean;
+  readAt?: number | null;
+  emailSent?: boolean;
+  createdAt: number;
+}
+
 export interface VerifiedFirebaseUser {
   uid: string;
   email: string;

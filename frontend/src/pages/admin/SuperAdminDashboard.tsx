@@ -14,7 +14,9 @@ import {
   Download,
   Edit3,
   Eye,
+  FileText,
   Filter,
+  History,
   Image as ImageIcon,
   LayoutDashboard,
   LifeBuoy,
@@ -53,12 +55,13 @@ import {
   type SubscriptionStatus,
 } from '../../lib/tenantContext';
 import {
-  DEFAULT_LIFETIME_LICENCE_CONFIG,
   getPackageEffectivePricing,
+  DEFAULT_LIFETIME_LICENCE_CONFIG,
   normalizeLifetimeLicenceConfig,
   type PackagePromotion,
   type SubscriptionPackageItem,
 } from '../../lib/packagePricing';
+import type { LegalDocumentItem, LegalDocumentKey, LegalDocumentStatus } from '../../lib/legal';
 import {
   setAdminNavCounts,
   setAdminNotifications,
@@ -238,7 +241,7 @@ interface AdminAnalyticsResponse {
   }>;
 }
 
-type AdminTab = 'dashboard' | 'tenants' | 'payments' | 'packages' | 'settings' | 'support' | 'logs';
+type AdminTab = 'dashboard' | 'tenants' | 'payments' | 'packages' | 'legal' | 'settings' | 'support' | 'logs';
 
 function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -277,7 +280,7 @@ function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<strin
   });
 }
 
-const VALID_ADMIN_TABS: AdminTab[] = ['dashboard', 'tenants', 'payments', 'packages', 'settings', 'support', 'logs'];
+const VALID_ADMIN_TABS: AdminTab[] = ['dashboard', 'tenants', 'payments', 'packages', 'legal', 'settings', 'support', 'logs'];
 
 const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = {
   dashboard: {
@@ -291,6 +294,10 @@ const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = 
   payments: {
     title: 'Payments',
     subtitle: 'Verify external Airtel Money, TNM Mpamba, NBS Bank, and National Bank payment submissions.',
+  },
+  legal: {
+    title: 'Legal & Compliance',
+    subtitle: 'Manage MsikaFlo legal policies, publish versioned agreements for Malawi review, inspect customer acceptances, and trigger re-acceptance.',
   },
   settings: {
     title: 'Settings',
@@ -391,8 +398,66 @@ export default function SuperAdminDashboard() {
     nbmAccountName: 'Indelible Technologies',
   });
   const [lifetimeForm, setLifetimeForm] = useState<LifetimeLicenceConfig>(DEFAULT_LIFETIME_LICENCE_CONFIG);
-  const [paymentFilter, setPaymentFilter] = useState<'ALL' | 'PENDING' | 'VERIFIED' | 'REJECTED' | 'LIFETIME'>('ALL');
+  const [paymentFilter, setPaymentFilter] = useState<'ALL' | 'PENDING' | 'VERIFIED' | 'REJECTED' | 'LIFETIME' | 'MONTHLY' | 'ANNUAL'>('ALL');
   const [paymentSearch, setPaymentSearch] = useState('');
+  const [legalOverview, setLegalOverview] = useState<{
+    documents: Array<LegalDocumentItem & {
+      draftVersion?: string;
+      draftEffectiveDate?: string;
+      draftContent?: string;
+      draftUpdatedAt?: number;
+      draftUpdatedBy?: string;
+      createdBy?: string;
+    }>;
+    versionsByDoc: Record<string, Array<{
+      versionId: string;
+      documentId: LegalDocumentKey;
+      title: string;
+      version: string;
+      effectiveDate: string;
+      publishedAt: number | null;
+      content: string;
+      documentHash: string;
+      status: LegalDocumentStatus;
+      createdBy: string;
+      createdAt: number;
+      requiresReacceptance: boolean;
+    }>>;
+    acceptances: Array<{
+      acceptanceId: string;
+      tenantId: string;
+      businessName?: string;
+      userId: string;
+      userEmail?: string;
+      userRole: string;
+      documentId: LegalDocumentKey;
+      documentTitle: string;
+      documentVersion: string;
+      documentHash: string;
+      acceptedAt: number;
+      selectedPlan: string;
+      purchaseRef?: string;
+      scope: string;
+    }>;
+    tenantsRequiringReacceptance: Array<{
+      tenantId: string;
+      businessName: string;
+      ownerEmail: string;
+      pendingDocs: Array<{ id: string; title: string; version: string }>;
+    }>;
+  } | null>(null);
+  const [legalLoading, setLegalLoading] = useState(false);
+  const [selectedLegalKey, setSelectedLegalKey] = useState<LegalDocumentKey>('terms_of_service');
+  const [legalDraftTitle, setLegalDraftTitle] = useState('');
+  const [legalDraftVersion, setLegalDraftVersion] = useState('');
+  const [legalDraftEffectiveDate, setLegalDraftEffectiveDate] = useState('');
+  const [legalDraftContent, setLegalDraftContent] = useState('');
+  const [legalRequiresReacc, setLegalRequiresReacc] = useState(false);
+  const [legalNotifyCustomers, setLegalNotifyCustomers] = useState(false);
+  const [legalSubTab, setLegalSubTab] = useState<'editor' | 'versions' | 'acceptances' | 'pending'>('editor');
+  const [legalPreviewOpen, setLegalPreviewOpen] = useState(false);
+  const [compareVerA, setCompareVerA] = useState('');
+  const [compareVerB, setCompareVerB] = useState('');
   const [approveTarget, setApproveTarget] = useState<OverviewResponse['payments'][number] | null>(null);
   const [approveConfirmed, setApproveConfirmed] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<OverviewResponse['payments'][number] | null>(null);
@@ -567,6 +632,136 @@ export default function SuperAdminDashboard() {
       void fetchAnalytics();
     }
   }, [authReady, activeTab, fetchAnalytics]);
+
+  const fetchLegalOverview = useCallback(async () => {
+    if (!SAAS_API_URL || !auth.currentUser) return;
+    setLegalLoading(true);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/legal/overview`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not load legal compliance overview.');
+      setLegalOverview(json);
+      const selectedDoc = (json.documents || []).find((d: any) => d.id === selectedLegalKey) || json.documents?.[0];
+      if (selectedDoc) {
+        setLegalDraftTitle(selectedDoc.title || '');
+        setLegalDraftVersion(selectedDoc.draftVersion || selectedDoc.version || '');
+        setLegalDraftEffectiveDate(selectedDoc.draftEffectiveDate || selectedDoc.effectiveDate || '');
+        setLegalDraftContent(selectedDoc.draftContent || selectedDoc.content || '');
+        setLegalRequiresReacc(Boolean(selectedDoc.requiresReacceptance));
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to load legal documents.');
+    } finally {
+      setLegalLoading(false);
+    }
+  }, [selectedLegalKey]);
+
+  useEffect(() => {
+    if (authReady && activeTab === 'legal' && !legalOverview) {
+      void fetchLegalOverview();
+    }
+  }, [authReady, activeTab, legalOverview, fetchLegalOverview]);
+
+  const selectLegalDocument = (key: LegalDocumentKey) => {
+    setSelectedLegalKey(key);
+    const doc = legalOverview?.documents.find((d) => d.id === key);
+    if (doc) {
+      setLegalDraftTitle(doc.title || '');
+      setLegalDraftVersion(doc.draftVersion || doc.version || '');
+      setLegalDraftEffectiveDate(doc.draftEffectiveDate || doc.effectiveDate || '');
+      setLegalDraftContent(doc.draftContent || doc.content || '');
+      setLegalRequiresReacc(Boolean(doc.requiresReacceptance));
+      const vers = legalOverview?.versionsByDoc?.[key] || [];
+      setCompareVerA(vers[0]?.versionId || '');
+      setCompareVerB(vers[1]?.versionId || '');
+    }
+  };
+
+  const saveLegalDraft = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!auth.currentUser) return;
+    setBusyKey(`legal-draft:${selectedLegalKey}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/legal/documents/${encodeURIComponent(selectedLegalKey)}/draft`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          title: legalDraftTitle,
+          version: legalDraftVersion,
+          effectiveDate: legalDraftEffectiveDate,
+          content: legalDraftContent,
+          requiresReacceptance: legalRequiresReacc,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not save legal draft.');
+      toast.success('Legal draft saved cleanly (published versions remain immutable).');
+      await fetchLegalOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Save draft failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const publishLegalDocument = async () => {
+    if (!auth.currentUser) return;
+    setBusyKey(`legal-pub:${selectedLegalKey}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/legal/documents/${encodeURIComponent(selectedLegalKey)}/publish`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          version: legalDraftVersion,
+          effectiveDate: legalDraftEffectiveDate,
+          content: legalDraftContent,
+          requiresReacceptance: legalRequiresReacc,
+          notifyCustomers: legalNotifyCustomers,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not publish legal version.');
+      toast.success(
+        `Published v${json.version}!${json.notifiedCount ? ` Notified ${json.notifiedCount} active tenant(s).` : ''}`,
+      );
+      await fetchLegalOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Publish failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const archiveLegalDocument = async (key: LegalDocumentKey) => {
+    if (!auth.currentUser) return;
+    setBusyKey(`legal-arch:${key}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/legal/documents/${encodeURIComponent(key)}/archive`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not archive document.');
+      toast.success('Document status marked Archived (historical acceptance records preserved).');
+      await fetchLegalOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Archive failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   useEffect(() => {
     if (authReady) {
@@ -1312,6 +1507,7 @@ export default function SuperAdminDashboard() {
                 {activeTab === 'tenants' && <Building2 size={19} />}
                 {activeTab === 'payments' && <CreditCard size={19} />}
                 {activeTab === 'packages' && <Tag size={19} />}
+                {activeTab === 'legal' && <FileText size={19} />}
                 {activeTab === 'settings' && <SettingsIcon size={19} />}
                 {activeTab === 'support' && <LifeBuoy size={19} />}
                 {activeTab === 'logs' && <Activity size={19} />}
@@ -1989,6 +2185,8 @@ export default function SuperAdminDashboard() {
               if (paymentFilter === 'VERIFIED' && p.status !== 'VERIFIED') return false;
               if (paymentFilter === 'REJECTED' && p.status !== 'REJECTED') return false;
               if (paymentFilter === 'LIFETIME' && pt !== 'LIFETIME_LICENCE') return false;
+              if (paymentFilter === 'MONTHLY' && pt !== 'MONTHLY') return false;
+              if (paymentFilter === 'ANNUAL' && pt !== 'ANNUAL') return false;
               if (!q) return true;
               return (
                 p.txRef.toLowerCase().includes(q) ||
@@ -2007,12 +2205,46 @@ export default function SuperAdminDashboard() {
               }
             };
             const lifetimeCount = data.payments.filter((p) => getPurchaseType(p) === 'LIFETIME_LICENCE').length;
+            const monthlyCount = data.payments.filter((p) => getPurchaseType(p) === 'MONTHLY').length;
+            const annualCount = data.payments.filter((p) => getPurchaseType(p) === 'ANNUAL').length;
             const pendingCount = data.payments.filter((p) => p.status === 'PENDING_MANUAL' || p.status === 'PENDING').length;
             const verifiedCount = data.payments.filter((p) => p.status === 'VERIFIED').length;
             const rejectedCount = data.payments.filter((p) => p.status === 'REJECTED').length;
 
             return (
               <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-xs">
+                {/* Payments Summary Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 p-4 border-b border-slate-100 bg-slate-50/40 text-xs">
+                  <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Total</div>
+                    <div className="text-base font-black text-slate-900">{data.payments.length}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+                    <div className="text-[10px] font-bold uppercase text-amber-800">Pending</div>
+                    <div className="text-base font-black text-amber-950">{pendingCount}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                    <div className="text-[10px] font-bold uppercase text-emerald-800">Verified</div>
+                    <div className="text-base font-black text-emerald-950">{verifiedCount}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
+                    <div className="text-[10px] font-bold uppercase text-rose-800">Rejected</div>
+                    <div className="text-base font-black text-rose-950">{rejectedCount}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200">
+                    <div className="text-[10px] font-bold uppercase text-teal-800">Lifetime</div>
+                    <div className="text-base font-black text-teal-950">{lifetimeCount}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200">
+                    <div className="text-[10px] font-bold uppercase text-blue-800">Monthly</div>
+                    <div className="text-base font-black text-blue-950">{monthlyCount}</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 col-span-2 sm:col-span-1">
+                    <div className="text-[10px] font-bold uppercase text-indigo-800">Annual</div>
+                    <div className="text-base font-black text-indigo-950">{annualCount}</div>
+                  </div>
+                </div>
+
                 <div className="px-4 sm:px-5 py-4 border-b border-slate-100 bg-slate-50/70 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
@@ -2043,7 +2275,9 @@ export default function SuperAdminDashboard() {
                       { id: 'PENDING' as const, label: `Pending Verification (${pendingCount})` },
                       { id: 'VERIFIED' as const, label: `Verified (${verifiedCount})` },
                       { id: 'REJECTED' as const, label: `Rejected (${rejectedCount})` },
-                      { id: 'LIFETIME' as const, label: `Lifetime Purchases (${lifetimeCount})` },
+                      { id: 'LIFETIME' as const, label: `Lifetime (${lifetimeCount})` },
+                      { id: 'MONTHLY' as const, label: `Monthly (${monthlyCount})` },
+                      { id: 'ANNUAL' as const, label: `Annual (${annualCount})` },
                     ].map((f) => (
                       <button
                         key={f.id}
@@ -2785,6 +3019,392 @@ export default function SuperAdminDashboard() {
               )}
             </div>
           )}
+
+          {/* Legal & Compliance Tab */}
+          {activeTab === 'legal' && (() => {
+            const activeDoc = legalOverview?.documents.find((d) => d.id === selectedLegalKey) || legalOverview?.documents[0] || null;
+            const docVersions = activeDoc ? (legalOverview?.versionsByDoc?.[activeDoc.id] || []) : [];
+            const vA = docVersions.find((v) => v.versionId === compareVerA) || docVersions[0] || null;
+            const vB = docVersions.find((v) => v.versionId === compareVerB) || docVersions[1] || null;
+
+            return (
+              <div className="space-y-6">
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1.5 text-xs font-bold">
+                      {[
+                        { id: 'editor' as const, label: 'Documents & Publishing' },
+                        { id: 'versions' as const, label: `Historical Versions & Diff (${docVersions.length})` },
+                        { id: 'acceptances' as const, label: `Acceptance Records (${legalOverview?.acceptances.length || 0})` },
+                        { id: 'pending' as const, label: `Pending Re-Acceptance (${legalOverview?.tenantsRequiringReacceptance.length || 0})` },
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setLegalSubTab(t.id)}
+                          className={`px-3 py-1.5 rounded-xl border transition cursor-pointer ${
+                            legalSubTab === t.id
+                              ? 'bg-slate-900 border-slate-900 text-white'
+                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={legalLoading}
+                      onClick={() => void fetchLegalOverview()}
+                      className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw size={13} className={legalLoading ? 'animate-spin' : ''} /> Refresh Legal Data
+                    </button>
+                  </div>
+
+                  {legalLoading && !legalOverview ? (
+                    <div className="p-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                      <Loader2 size={16} className="animate-spin text-blue-600" /> Loading Legal &amp; Compliance workspace...
+                    </div>
+                  ) : legalOverview && (
+                    <>
+                      {/* Sub-tab: Documents & Draft Editor */}
+                      {legalSubTab === 'editor' && (
+                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                          <div className="space-y-2">
+                            <div className="text-[11px] font-black uppercase tracking-wider text-slate-500">
+                              7 Statutory &amp; Platform Agreements
+                            </div>
+                            <div className="space-y-1.5">
+                              {legalOverview.documents.map((doc) => (
+                                <button
+                                  key={doc.id}
+                                  type="button"
+                                  onClick={() => selectLegalDocument(doc.id)}
+                                  className={`w-full p-3 rounded-xl border text-left transition cursor-pointer text-xs ${
+                                    selectedLegalKey === doc.id
+                                      ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
+                                      : 'border-slate-200 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-bold text-slate-900 truncate">{doc.title}</span>
+                                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase shrink-0 ${
+                                      doc.status === 'PUBLISHED'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : doc.status === 'ARCHIVED'
+                                          ? 'bg-slate-200 text-slate-700'
+                                          : 'bg-amber-100 text-amber-800'
+                                    }`}>
+                                      {doc.status}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 mt-1 flex items-center justify-between">
+                                    <span>v{doc.version}</span>
+                                    <span className="truncate ml-2">{doc.effectiveDate}</span>
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <form onSubmit={saveLegalDraft} className="lg:col-span-2 space-y-3 text-xs border border-slate-200 rounded-2xl p-4 bg-slate-50/60">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <div className="font-black text-sm text-slate-900">{legalDraftTitle || selectedLegalKey}</div>
+                                <div className="text-[11px] text-slate-500">
+                                  Published documents are immutable. Editing and publishing creates a new tracked version.
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setLegalPreviewOpen((v) => !v)}
+                                className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Eye size={12} /> {legalPreviewOpen ? 'Edit Content' : 'Preview Document'}
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">Document Title</label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={legalDraftTitle}
+                                  onChange={(e) => setLegalDraftTitle(e.target.value)}
+                                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">Version Number *</label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={legalDraftVersion}
+                                  onChange={(e) => setLegalDraftVersion(e.target.value)}
+                                  placeholder="e.g. 1.0 or 2.0"
+                                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white font-mono"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">Effective Date</label>
+                                <input
+                                  type="text"
+                                  value={legalDraftEffectiveDate}
+                                  onChange={(e) => setLegalDraftEffectiveDate(e.target.value)}
+                                  placeholder="e.g. 2026-12-30"
+                                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white"
+                                />
+                              </div>
+                            </div>
+
+                            {legalPreviewOpen ? (
+                              <div className="p-4 rounded-xl bg-white border border-slate-200 max-h-80 overflow-y-auto whitespace-pre-wrap text-xs text-slate-800 leading-relaxed">
+                                {legalDraftContent}
+                              </div>
+                            ) : (
+                              <div>
+                                <label className="block font-bold text-slate-700 mb-1">Complete Document Content (Draft Working Copy)</label>
+                                <textarea
+                                  rows={12}
+                                  required
+                                  value={legalDraftContent}
+                                  onChange={(e) => setLegalDraftContent(e.target.value)}
+                                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white font-mono text-[11px] leading-relaxed"
+                                />
+                              </div>
+                            )}
+
+                            <div className="flex flex-col sm:flex-row gap-3 pt-1">
+                              <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={legalRequiresReacc}
+                                  onChange={(e) => setLegalRequiresReacc(e.target.checked)}
+                                  className="rounded border-slate-300"
+                                />
+                                <span>Require customer re-acceptance on publish</span>
+                              </label>
+                              <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={legalNotifyCustomers}
+                                  onChange={(e) => setLegalNotifyCustomers(e.target.checked)}
+                                  className="rounded border-slate-300"
+                                />
+                                <span>Notify active tenants of new version</span>
+                              </label>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                              <button
+                                type="button"
+                                disabled={busyKey === `legal-arch:${selectedLegalKey}`}
+                                onClick={() => void archiveLegalDocument(selectedLegalKey)}
+                                className="px-3 py-2 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold cursor-pointer"
+                              >
+                                Archive Document
+                              </button>
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="submit"
+                                  disabled={busyKey === `legal-draft:${selectedLegalKey}`}
+                                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  {busyKey === `legal-draft:${selectedLegalKey}` ? 'Saving Draft...' : 'Save Draft'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `legal-pub:${selectedLegalKey}`}
+                                  onClick={() => void publishLegalDocument()}
+                                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                                >
+                                  <CheckCircle2 size={14} />
+                                  <span>{busyKey === `legal-pub:${selectedLegalKey}` ? 'Publishing...' : 'Publish Immutable Version'}</span>
+                                </button>
+                              </div>
+                            </div>
+                          </form>
+                        </div>
+                      )}
+
+                      {/* Sub-tab: Historical Versions & Comparison */}
+                      {legalSubTab === 'versions' && (
+                        <div className="space-y-4 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-slate-700">Document:</span>
+                            <select
+                              value={selectedLegalKey}
+                              onChange={(e) => selectLegalDocument(e.target.value as LegalDocumentKey)}
+                              className="px-3 py-1.5 border border-slate-200 rounded-xl bg-white font-bold"
+                            >
+                              {legalOverview.documents.map((d) => (
+                                <option key={d.id} value={d.id}>{d.title}</option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {docVersions.length === 0 ? (
+                            <div className="p-8 text-center text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                              No published immutable versions yet for {activeDoc?.title}. Publish a version from the Editor to create a historical record.
+                            </div>
+                          ) : (
+                            <>
+                              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                                <table className="w-full text-left text-[11px]">
+                                  <thead className="bg-slate-50 text-slate-500 uppercase">
+                                    <tr>
+                                      <th className="p-2.5">Version</th>
+                                      <th className="p-2.5">Effective Date</th>
+                                      <th className="p-2.5">Status</th>
+                                      <th className="p-2.5">Published By</th>
+                                      <th className="p-2.5">SHA-256 Hash</th>
+                                      <th className="p-2.5">Published At</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {docVersions.map((v) => (
+                                      <tr key={v.versionId}>
+                                        <td className="p-2.5 font-mono font-bold text-slate-900">v{v.version}</td>
+                                        <td className="p-2.5">{v.effectiveDate}</td>
+                                        <td className="p-2.5 font-bold uppercase">{v.status}</td>
+                                        <td className="p-2.5">{v.createdBy}</td>
+                                        <td className="p-2.5 font-mono text-[10px] text-slate-500">{v.documentHash.slice(0, 16)}...</td>
+                                        <td className="p-2.5">{new Date(v.createdAt).toLocaleString()}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+
+                              {docVersions.length >= 2 && (
+                                <div className="space-y-2 pt-2">
+                                  <div className="flex flex-wrap items-center gap-3">
+                                    <span className="font-black text-slate-900 inline-flex items-center gap-1"><History size={14} /> Compare Versions:</span>
+                                    <select
+                                      value={vA?.versionId || ''}
+                                      onChange={(e) => setCompareVerA(e.target.value)}
+                                      className="px-2.5 py-1 border border-slate-200 rounded-lg bg-white"
+                                    >
+                                      {docVersions.map((v) => (
+                                        <option key={v.versionId} value={v.versionId}>v{v.version} ({v.status})</option>
+                                      ))}
+                                    </select>
+                                    <span>vs</span>
+                                    <select
+                                      value={vB?.versionId || ''}
+                                      onChange={(e) => setCompareVerB(e.target.value)}
+                                      className="px-2.5 py-1 border border-slate-200 rounded-lg bg-white"
+                                    >
+                                      {docVersions.map((v) => (
+                                        <option key={v.versionId} value={v.versionId}>v{v.version} ({v.status})</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  {vA && vB && (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                      <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                                        <div className="font-bold text-slate-900 mb-1">v{vA.version} ({vA.effectiveDate})</div>
+                                        <pre className="whitespace-pre-wrap text-[11px] text-slate-700 max-h-64 overflow-y-auto font-sans">{vA.content}</pre>
+                                      </div>
+                                      <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                                        <div className="font-bold text-slate-900 mb-1">v{vB.version} ({vB.effectiveDate})</div>
+                                        <pre className="whitespace-pre-wrap text-[11px] text-slate-700 max-h-64 overflow-y-auto font-sans">{vB.content}</pre>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Sub-tab: Customer Acceptance Records */}
+                      {legalSubTab === 'acceptances' && (
+                        <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-slate-50 text-slate-500 uppercase">
+                              <tr>
+                                <th className="p-2.5">Business / Tenant ID</th>
+                                <th className="p-2.5">User / Role</th>
+                                <th className="p-2.5">Document &amp; Version</th>
+                                <th className="p-2.5">Plan / Ref</th>
+                                <th className="p-2.5">Hash</th>
+                                <th className="p-2.5">Timestamp</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {legalOverview.acceptances.length === 0 ? (
+                                <tr>
+                                  <td colSpan={6} className="p-8 text-center text-slate-400">
+                                    No legal acceptances recorded yet.
+                                  </td>
+                                </tr>
+                              ) : (
+                                legalOverview.acceptances.map((a) => (
+                                  <tr key={a.acceptanceId} className="hover:bg-slate-50">
+                                    <td className="p-2.5">
+                                      <div className="font-bold text-slate-900">{a.businessName || a.tenantId}</div>
+                                      <div className="font-mono text-[10px] text-slate-400">{a.tenantId}</div>
+                                    </td>
+                                    <td className="p-2.5">
+                                      <div>{a.userEmail || a.userId}</div>
+                                      <div className="text-[10px] text-slate-500 uppercase">{a.userRole}</div>
+                                    </td>
+                                    <td className="p-2.5">
+                                      <div className="font-bold text-slate-800">{a.documentTitle}</div>
+                                      <div className="text-[10px] font-mono text-slate-500">v{a.documentVersion} ({a.scope})</div>
+                                    </td>
+                                    <td className="p-2.5">
+                                      <div className="font-semibold">{a.selectedPlan}</div>
+                                      {a.purchaseRef && <div className="font-mono text-[10px] text-slate-500">{a.purchaseRef}</div>}
+                                    </td>
+                                    <td className="p-2.5 font-mono text-[10px] text-slate-500">{a.documentHash.slice(0, 12)}...</td>
+                                    <td className="p-2.5 text-slate-600">{new Date(a.acceptedAt).toLocaleString()}</td>
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {/* Sub-tab: Pending Re-Acceptance */}
+                      {legalSubTab === 'pending' && (
+                        <div className="space-y-2 text-xs">
+                          {legalOverview.tenantsRequiringReacceptance.length === 0 ? (
+                            <div className="p-8 text-center text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                              All active businesses are up to date with published legal terms.
+                            </div>
+                          ) : (
+                            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                              {legalOverview.tenantsRequiringReacceptance.map((row) => (
+                                <div key={row.tenantId} className="p-3.5 flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <div className="font-bold text-slate-900">{row.businessName}</div>
+                                    <div className="text-[11px] text-slate-500 font-mono">{row.tenantId} &bull; {row.ownerEmail}</div>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {row.pendingDocs.map((pd) => (
+                                      <span key={pd.id} className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                        {pd.title} (v{pd.version})
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Provisioning Logs Tab */}
           {activeTab === 'logs' && (

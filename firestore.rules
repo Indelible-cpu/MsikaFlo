@@ -253,6 +253,18 @@ service cloud.firestore {
         allow read: if isActiveTenantMember(tenantId);
         allow write: if false; // Written exclusively by transactional saas-worker Admin SDK
       }
+
+      match /notifications/{notifId} {
+        allow read: if isTenantAdmin(tenantId) || isSuperAdmin();
+        allow create, delete: if false; // Notifications are generated exclusively by saas-worker
+        allow update: if isTenantAdmin(tenantId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt', 'celebrationDismissed']);
+      }
+
+      match /legalAcceptances/{acceptanceId} {
+        allow read: if isTenantAdmin(tenantId) || isSuperAdmin();
+        allow write: if false; // Immutable legal consent evidence written exclusively by saas-worker
+      }
     }
 
     // Platform-only collections (payments, paymentReferences, platformConfig, provisioningLogs, supportTickets, platformAuditLogs)
@@ -286,6 +298,21 @@ service cloud.firestore {
     }
 
     match /provisioningLogs/{logId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /legalDocuments/{docKey} {
+      allow read: if isSuperAdmin() || resource.data.get('status', '') == 'PUBLISHED';
+      allow write: if false;
+
+      match /versions/{versionId} {
+        allow read: if isSuperAdmin() || resource.data.get('status', '') in ['PUBLISHED', 'SUPERSEDED'];
+        allow write: if false;
+      }
+    }
+
+    match /legalAcceptances/{acceptanceId} {
       allow read: if isSuperAdmin();
       allow write: if false;
     }

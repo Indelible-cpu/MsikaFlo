@@ -2502,12 +2502,20 @@ export default function Settings() {
                     <p className="text-xs text-gray-500 mt-0.5 leading-normal">
                       {subBanner.isLifetime && !subBanner.isBlocked
                         ? 'Lifetime Licence • Status: ACTIVE • No renewal required'
-                        : (
-                          <>
-                            {tenantCtx.packageId.toUpperCase()} Plan &bull; Status: {tenantCtx.subscriptionStatus.toUpperCase()}
-                            {subBanner.daysRemaining > 0 && subBanner.daysRemaining < 900 ? ` (${subBanner.daysRemaining}d remaining)` : ''}
-                          </>
-                        )}
+                        : tenantCtx.subscriptionStatus === 'trial'
+                          ? (
+                            <>
+                              FREE TRIAL ({tenantCtx.packageId.toUpperCase()})
+                              {subBanner.daysRemaining > 0 && subBanner.daysRemaining < 900 ? ` • ${subBanner.daysRemaining}d left` : ''}
+                              {' '}— Upgrade to Monthly, Annual, or Lifetime without losing data
+                            </>
+                          )
+                          : (
+                            <>
+                              {tenantCtx.packageId.toUpperCase()} Plan &bull; Status: {tenantCtx.subscriptionStatus.toUpperCase()}
+                              {subBanner.daysRemaining > 0 && subBanner.daysRemaining < 900 ? ` (${subBanner.daysRemaining}d remaining)` : ''}
+                            </>
+                          )}
                     </p>
                   </div>
                   <span className="text-[11px] px-2.5 py-0.5 rounded-full font-bold shrink-0 hidden sm:inline-block bg-emerald-50 text-emerald-700 border border-emerald-200 capitalize">

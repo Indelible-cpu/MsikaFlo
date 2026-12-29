@@ -36,9 +36,32 @@ import {
   resolvePaymentPurchaseType,
   resolveTenantLicenceType,
 } from './payments';
+import {
+  ALL_LEGAL_DOCUMENT_KEYS,
+  buildLegalDocumentRecord,
+  DEFAULT_LEGAL_DRAFTS,
+  getAllEffectiveLegalDocuments,
+  getRequiredLegalKeysForScope,
+  isResendEmailConfigured,
+  LEGAL_CONSENT_WORDING,
+  sha256Text,
+  validateLegalAcceptanceSubmission,
+} from './legal';
+import {
+  buildApprovalNotification,
+  buildPendingVerificationNotification,
+  buildRejectedPaymentNotification,
+} from './notifications';
 import type {
   BillingCycle,
+  CustomerNotificationRecord,
   Env,
+  LegalAcceptanceRecord,
+  LegalAcceptanceScope,
+  LegalAcceptanceSubmission,
+  LegalDocumentKey,
+  LegalDocumentRecord,
+  LegalDocumentVersionRecord,
   LifetimeLicenceConfig,
   PackageId,
   PurchaseType,
@@ -346,10 +369,10 @@ async function getLifetimeLicenceConfig(env: Env): Promise<LifetimeLicenceConfig
   return normalizeLifetimeLicenceConfig(doc);
 }
 
-async function sendEmailIfConfigured(env: Env, to: string, subject: string, html: string): Promise<void> {
-  if (!env.RESEND_API_KEY || !to) return;
+async function sendEmailIfConfigured(env: Env, to: string, subject: string, html: string): Promise<boolean> {
+  if (!isResendEmailConfigured(env) || !to) return false;
   try {
-    await fetch('https://api.resend.com/emails', {
+    const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${env.RESEND_API_KEY}`,
@@ -362,9 +385,23 @@ async function sendEmailIfConfigured(env: Env, to: string, subject: string, html
         html,
       }),
     });
+    return res.ok;
   } catch {
-    // Non-blocking notification
+    return false;
   }
+}
+
+async function writeTenantNotification(
+  env: Env,
+  notif: CustomerNotificationRecord,
+  createOnly = true,
+): Promise<void> {
+  await fsSetDoc(
+    env,
+    `tenants/${notif.tenantId}/notifications/${notif.id}`,
+    { ...notif } as unknown as Record<string, unknown>,
+    !createOnly,
+  ).catch(() => {});
 }
 
 async function notifyTenantAdmins(
@@ -468,6 +505,21 @@ async function autoSuspendExpiredTenant(
     suspensionReason: reason,
     suspendedAt: nowMs,
     updatedAt: nowMs,
+  });
+
+  await writeTenantNotification(env, {
+    id: `sub_exp_${tenant.id}_${triggerSource.toLowerCase()}_${Math.floor(nowMs / (24 * 60 * 60 * 1000))}`,
+    tenantId: tenant.id,
+    type: 'SUBSCRIPTION_EXPIRED',
+    category: 'SUBSCRIPTION',
+    title: 'Workspace Temporarily Locked — Renewal Needed',
+    headline: 'Subscription Expired',
+    message: reason,
+    actionUrl: '/billing',
+    actionLabel: 'Renew Plan',
+    read: false,
+    readAt: null,
+    createdAt: nowMs,
   });
 
   await notifyTenantAdmins(
@@ -576,6 +628,15 @@ async function applyVerifiedPayment(
       const nowMs = Date.now();
       const lifetimeConfig = normalizeLifetimeLicenceConfig(lifetimeConfigDoc);
       const isLifetimePurchase = purchaseType === 'LIFETIME_LICENCE' || paymentDoc.billingCycle === 'lifetime';
+      if (isLifetimeTenant(tenant)) {
+        await fsRollbackTx(env, tx);
+        return {
+          activated: false,
+          reason: isLifetimePurchase
+            ? 'This tenant already holds an active Lifetime Licence.'
+            : 'This tenant already holds a permanent Lifetime Licence and cannot be switched to a recurring subscription without explicit revocation.',
+        };
+      }
       const expectedCurrency = String(
         paymentDoc.currency || (isLifetimePurchase ? lifetimeConfig.currency : 'MWK') || 'MWK',
       ).toUpperCase();
@@ -673,6 +734,18 @@ async function applyVerifiedPayment(
             };
           })();
 
+      const { notification: approvalNotif, emailSubject, emailHtml } = buildApprovalNotification({
+        txRef,
+        tenantId: tenant.id,
+        businessName: tenant.businessName,
+        planType: isLifetimePurchase ? 'LIFETIME_LICENCE' : (paymentDoc.billingCycle === 'annual' ? 'ANNUAL' : 'MONTHLY'),
+        amount: verifiedAmount,
+        currency: verifiedCurrency,
+        paymentReference: rawGatewayRef,
+        activatedAtMs: nowMs,
+        nextRenewalAtMs: isLifetimePurchase ? undefined : Number(tenantUpdates.currentPeriodEnd || nowMs),
+      });
+
       const txWrites: Array<{
         docPath: string;
         data: Record<string, unknown>;
@@ -711,6 +784,7 @@ async function applyVerifiedPayment(
             reviewedBy: verifiedBy,
             verifiedBy,
             verifiedAt: nowMs,
+            activationMessage: approvalNotif.message,
             updatedAt: nowMs,
           },
           updateTime: paymentDoc._updateTime,
@@ -725,6 +799,7 @@ async function applyVerifiedPayment(
             'reviewedBy',
             'verifiedBy',
             'verifiedAt',
+            'activationMessage',
             'updatedAt',
           ],
         },
@@ -733,6 +808,11 @@ async function applyVerifiedPayment(
           data: tenantUpdates,
           updateTime: tenant._updateTime,
           updateMaskFields: Object.keys(tenantUpdates),
+        },
+        {
+          docPath: `tenants/${tenant.id}/notifications/${approvalNotif.id}`,
+          data: { ...approvalNotif, emailSent: isResendEmailConfigured(env) },
+          createOnly: true,
         },
         {
           docPath: `platformAuditLogs/${crypto.randomUUID()}`,
@@ -767,22 +847,16 @@ async function applyVerifiedPayment(
 
       await fsCommitTx(env, tx, txWrites);
 
-      if (isLifetimePurchase) {
-        await sendEmailIfConfigured(
-          env,
-          tenant.ownerEmail,
-          `MsikaFlo Lifetime Licence Activated — ${tenant.businessName}`,
-          `<p>Hello ${tenant.ownerName},</p><p>Your one-time payment of <strong>${verifiedCurrency} ${verifiedAmount.toLocaleString()}</strong> (Ref: <code>${rawGatewayRef}</code>) has been verified.</p><p>Your <strong>Lifetime Licence</strong> for <strong>${tenant.businessName}</strong> is now permanently active with no monthly or annual renewals required.</p>`,
-        );
-      } else {
-        const endDateLabel = new Date(Number(tenantUpdates.currentPeriodEnd || nowMs)).toDateString();
-        await sendEmailIfConfigured(
-          env,
-          tenant.ownerEmail,
-          `MsikaFlo Subscription Activated — ${pkg.name}`,
-          `<p>Hello ${tenant.ownerName},</p><p>Your payment of <strong>${verifiedCurrency} ${verifiedAmount.toLocaleString()}</strong> (Ref: <code>${rawGatewayRef}</code>) has been verified. Your <strong>${pkg.name}</strong> plan for <strong>${tenant.businessName}</strong> is active until <strong>${endDateLabel}</strong>.</p>`,
-        );
-      }
+      await sendEmailIfConfigured(env, tenant.ownerEmail, emailSubject, emailHtml);
+      await notifyTenantAdmins(
+        env,
+        tenant,
+        approvalNotif.title,
+        approvalNotif.headline,
+        '/',
+        emailSubject,
+        '',
+      ).catch(() => {});
 
       return { activated: true, purchaseType };
     } catch (err) {
@@ -897,6 +971,20 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
         updatedAt: nowMs,
       });
       remindersSent += 1;
+      await writeTenantNotification(env, {
+        id: `sub_rem_${tenant.id}_${daysLeft}d_${Math.floor(nowMs / (24 * 60 * 60 * 1000))}`,
+        tenantId: tenant.id,
+        type: 'SUBSCRIPTION_REMINDER',
+        category: 'SUBSCRIPTION',
+        title: `Renewal Reminder: ${daysLeft} Day${daysLeft === 1 ? '' : 's'} Left`,
+        headline: 'Subscription Renewal Reminder',
+        message: `Your MsikaFlo subscription for ${tenant.businessName} expires in ${daysLeft} day(s). Renew anytime from Plan & Billing to avoid service interruption.`,
+        actionUrl: '/billing',
+        actionLabel: 'Renew Subscription',
+        read: false,
+        readAt: null,
+        createdAt: nowMs,
+      });
       await notifyTenantAdmins(
         env,
         tenant,
@@ -995,16 +1083,228 @@ export default {
       }
 
       if (url.pathname === '/v1/packages' && request.method === 'GET') {
-        const [packages, brandingDoc, lifetimeConfig] = await Promise.all([
+        const [packages, brandingDoc, lifetimeConfig, legalBundle] = await Promise.all([
           getAllPackages(env),
           fsGetDoc<{ logoUrl?: string }>(env, 'platformConfig/branding').catch(() => null),
           getLifetimeLicenceConfig(env),
+          getAllEffectiveLegalDocuments(() => fsListAllDocs<LegalDocumentRecord>(env, 'legalDocuments')),
         ]);
         return jsonResponse(request, env, {
           packages: packages.filter((p) => p.isActive),
           platformLogoUrl: String(brandingDoc?.logoUrl || ''),
           lifetimeConfig,
+          legalSummary: legalBundle.docs.map((d) => ({
+            id: d.id,
+            title: d.title,
+            version: d.version,
+            effectiveDate: d.effectiveDate,
+            status: d.status,
+            documentHash: d.documentHash,
+            isProvisionalDraft: Boolean(d.isProvisionalDraft),
+          })),
+          emailConfigured: isResendEmailConfigured(env),
         });
+      }
+
+      if (url.pathname === '/v1/legal/documents' && request.method === 'GET') {
+        const scopeRaw = String(url.searchParams.get('scope') || 'all').trim().toLowerCase();
+        const { docs } = await getAllEffectiveLegalDocuments(() =>
+          fsListAllDocs<LegalDocumentRecord>(env, 'legalDocuments'),
+        );
+        const scopedKeys = (['signup', 'monthly', 'annual', 'lifetime', 'reacceptance'] as const).includes(scopeRaw as any)
+          ? getRequiredLegalKeysForScope(scopeRaw as LegalAcceptanceScope)
+          : ALL_LEGAL_DOCUMENT_KEYS;
+        const requiredDocs = docs.filter((d) => scopedKeys.includes(d.id));
+        return jsonResponse(request, env, {
+          documents: requiredDocs,
+          allDocuments: docs,
+          requiredKeys: scopedKeys,
+          consentWording: LEGAL_CONSENT_WORDING,
+        });
+      }
+
+      if (url.pathname === '/v1/legal/acceptances' && request.method === 'GET') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId) {
+          return jsonResponse(request, env, { error: 'Tenant authentication required.' }, 403);
+        }
+        const [legalBundle, rawAcceptances] = await Promise.all([
+          getAllEffectiveLegalDocuments(() => fsListAllDocs<LegalDocumentRecord>(env, 'legalDocuments')),
+          fsListAllDocs<LegalAcceptanceRecord>(env, `tenants/${caller.tenantId}/legalAcceptances`, 500).catch(() => []),
+        ]);
+        const latestByDoc = new Map<string, LegalAcceptanceRecord>();
+        for (const rec of rawAcceptances) {
+          const prev = latestByDoc.get(rec.documentId);
+          if (!prev || Number(rec.acceptedAt || 0) > Number(prev.acceptedAt || 0)) {
+            latestByDoc.set(rec.documentId, rec);
+          }
+        }
+        const pendingReacceptance = legalBundle.docs.filter((doc) => {
+          if (doc.status !== 'PUBLISHED' || !doc.requiresReacceptance) return false;
+          const acc = latestByDoc.get(doc.id);
+          return !acc || acc.documentVersion !== doc.version || acc.documentHash !== doc.documentHash;
+        });
+        return jsonResponse(request, env, {
+          acceptances: rawAcceptances.sort((a, b) => Number(b.acceptedAt || 0) - Number(a.acceptedAt || 0)),
+          pendingReacceptance,
+          consentWording: LEGAL_CONSENT_WORDING,
+        });
+      }
+
+      if (url.pathname === '/v1/legal/accept' && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId || caller.role !== 'ADMIN') {
+          return jsonResponse(request, env, { error: 'Only business administrators can record legal acceptance.' }, 403);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt) {
+          return jsonResponse(request, env, { error: 'Workspace not found.' }, 404);
+        }
+        const input = await readJsonBody<{
+          legalAcceptance?: LegalAcceptanceSubmission;
+          scope?: LegalAcceptanceScope;
+          selectedPlan?: string;
+        }>(request);
+        const legalBundle = await getAllEffectiveLegalDocuments(() =>
+          fsListAllDocs<LegalDocumentRecord>(env, 'legalDocuments'),
+        );
+        const sub = input.legalAcceptance;
+        if (!sub || sub.accepted !== true || String(sub.consentWording || '').trim() !== LEGAL_CONSENT_WORDING) {
+          return jsonResponse(request, env, { error: 'Explicit legal acceptance confirmation is required.' }, 400);
+        }
+        const nowMs = Date.now();
+        const writes: Array<{ docPath: string; data: Record<string, unknown>; createOnly?: boolean }> = [];
+        const recordedIds: string[] = [];
+
+        for (const item of sub.acceptedDocuments || []) {
+          const doc = legalBundle.map.get(item.documentId);
+          if (!doc) {
+            return jsonResponse(request, env, { error: `Unknown legal document: ${item.documentId}` }, 400);
+          }
+          if (item.scrolledToEnd !== true) {
+            return jsonResponse(request, env, { error: `Please read "${doc.title}" completely before accepting.` }, 400);
+          }
+          if (item.version !== doc.version || item.documentHash !== doc.documentHash) {
+            return jsonResponse(request, env, {
+              error: `Document version mismatch for "${doc.title}". Please reload and review the latest version.`,
+            }, 409);
+          }
+          const acceptanceId = `acc_${caller.tenantId}_${doc.id}_${nowMs}_${crypto.randomUUID().slice(0, 6)}`;
+          recordedIds.push(acceptanceId);
+          const rec: LegalAcceptanceRecord = {
+            acceptanceId,
+            tenantId: caller.tenantId,
+            businessName: tenant.businessName,
+            userId: caller.uid,
+            userEmail: caller.email,
+            userRole: 'ADMIN',
+            documentId: doc.id,
+            documentTitle: doc.title,
+            documentVersion: doc.version,
+            documentHash: doc.documentHash,
+            documentStatus: doc.status,
+            acceptedAt: nowMs,
+            status: 'ACCEPTED',
+            selectedPlan: String(input.selectedPlan || tenant.licenceType || tenant.packageId),
+            consentWording: LEGAL_CONSENT_WORDING,
+            scope: input.scope || 'reacceptance',
+          };
+          writes.push({
+            docPath: `tenants/${caller.tenantId}/legalAcceptances/${acceptanceId}`,
+            data: { ...rec },
+            createOnly: true,
+          });
+          writes.push({
+            docPath: `legalAcceptances/${acceptanceId}`,
+            data: { ...rec },
+            createOnly: true,
+          });
+        }
+
+        if (writes.length === 0) {
+          return jsonResponse(request, env, { error: 'No legal documents were accepted.' }, 400);
+        }
+        writes.push({
+          docPath: `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`,
+          data: {
+            action: 'LEGAL_TERMS_ACCEPTED',
+            details: `Accepted ${recordedIds.length} legal document(s) (${(sub.acceptedDocuments || []).map((d) => `${d.documentId}@${d.version}`).join(', ')}).`,
+            user: caller.email,
+            userId: caller.uid,
+            timestamp: nowMs,
+          },
+          createOnly: true,
+        });
+        await fsBatchWriteChunked(env, writes);
+
+        // Mark unread legal reacceptance notifications as read for this tenant
+        const existingNotifs = await fsListAllDocs<CustomerNotificationRecord>(
+          env,
+          `tenants/${caller.tenantId}/notifications`,
+          200,
+        ).catch(() => []);
+        const legalNotifs = existingNotifs.filter(
+          (n) => !n.read && (n.type === 'LEGAL_REACCEPTANCE_REQUIRED' || n.type === 'LEGAL_DOCUMENT_PUBLISHED'),
+        );
+        if (legalNotifs.length > 0) {
+          await fsBatchWriteChunked(
+            env,
+            legalNotifs.map((n) => ({
+              docPath: `tenants/${caller.tenantId}/notifications/${n.id}`,
+              data: { read: true, readAt: nowMs },
+            })),
+          ).catch(() => {});
+        }
+        return jsonResponse(request, env, { ok: true, acceptanceIds: recordedIds });
+      }
+
+      if (url.pathname === '/v1/tenant/notifications' && request.method === 'GET') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant required.' }, 403);
+        const list = (await fsListAllDocs<CustomerNotificationRecord>(
+          env,
+          `tenants/${caller.tenantId}/notifications`,
+          250,
+        ).catch(() => []))
+          .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+        return jsonResponse(request, env, {
+          notifications: list,
+          unreadCount: list.filter((n) => !n.read).length,
+          emailConfigured: isResendEmailConfigured(env),
+        });
+      }
+
+      if (url.pathname === '/v1/tenant/notifications/read' && request.method === 'POST') {
+        const caller = await verifyFirebaseIdToken(request, env);
+        if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant required.' }, 403);
+        const input = await readJsonBody<{ id?: string; all?: boolean; dismissCelebration?: boolean }>(request).catch(() => ({} as any));
+        const nowMs = Date.now();
+        if (input.id) {
+          const safeId = String(input.id).replace(/[^a-zA-Z0-9_-]/g, '');
+          if (!safeId) return jsonResponse(request, env, { error: 'Invalid notification ID.' }, 400);
+          await fsSetDoc(env, `tenants/${caller.tenantId}/notifications/${safeId}`, {
+            read: true,
+            readAt: nowMs,
+            ...(input.dismissCelebration ? { celebrationDismissed: true } : {}),
+          });
+        } else {
+          const allNotifs = await fsListAllDocs<CustomerNotificationRecord>(
+            env,
+            `tenants/${caller.tenantId}/notifications`,
+            250,
+          ).catch(() => []);
+          const unread = allNotifs.filter((n) => !n.read);
+          if (unread.length > 0) {
+            await fsBatchWriteChunked(
+              env,
+              unread.map((n) => ({
+                docPath: `tenants/${caller.tenantId}/notifications/${n.id}`,
+                data: { read: true, readAt: nowMs },
+              })),
+            );
+          }
+        }
+        return jsonResponse(request, env, { ok: true });
       }
 
       // ── 3. Public Storefront Resolution (Hides costPrice!) ──────────────────
@@ -1727,6 +2027,18 @@ export default {
         }
 
         const pkg = await getPackageConfig(env, packageId);
+        const legalBundle = await getAllEffectiveLegalDocuments(() =>
+          fsListAllDocs<LegalDocumentRecord>(env, 'legalDocuments'),
+        );
+        const legalCheck = validateLegalAcceptanceSubmission(
+          legalBundle.map,
+          'signup',
+          input.legalAcceptance as LegalAcceptanceSubmission | undefined,
+        );
+        if (!legalCheck.ok) {
+          return jsonResponse(request, env, { error: legalCheck.error, code: 'LEGAL_ACCEPTANCE_REQUIRED' }, 400);
+        }
+
         const tenantId = `t_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
         const requestedSlug = String(input.slug || '').trim();
         const sanitizedRequestedSlug = requestedSlug ? slugify(requestedSlug) : '';
@@ -1782,6 +2094,32 @@ export default {
             createdAt: nowMs,
             updatedAt: nowMs,
           };
+
+          const legalAcceptanceBatch = legalCheck.matchedDocs.flatMap((doc) => {
+            const acceptanceId = `acc_${tenantId}_${doc.id}_${nowMs}`;
+            const rec: LegalAcceptanceRecord = {
+              acceptanceId,
+              tenantId,
+              businessName,
+              userId: uid,
+              userEmail: ownerEmail,
+              userRole: 'ADMIN',
+              documentId: doc.id,
+              documentTitle: doc.title,
+              documentVersion: doc.version,
+              documentHash: doc.documentHash,
+              documentStatus: doc.status,
+              acceptedAt: nowMs,
+              status: 'ACCEPTED',
+              selectedPlan: `${packageId}:${billingCycle}`,
+              consentWording: LEGAL_CONSENT_WORDING,
+              scope: 'signup',
+            };
+            return [
+              { docPath: `tenants/${tenantId}/legalAcceptances/${acceptanceId}`, data: { ...rec }, createOnly: true },
+              { docPath: `legalAcceptances/${acceptanceId}`, data: { ...rec }, createOnly: true },
+            ];
+          });
 
           await fsBatchWrite(env, [
             { docPath: `tenants/${tenantId}`, data: tenantDoc as unknown as Record<string, unknown>, createOnly: true },
@@ -1857,6 +2195,7 @@ export default {
               },
               createOnly: true,
             },
+            ...legalAcceptanceBatch,
           ]);
 
           const customToken = await createFirebaseCustomToken(env, uid, {
@@ -2648,15 +2987,19 @@ export default {
         let expectedAmountMwk = 0;
         let currency = 'MWK';
 
+        if (isLifetimeTenant(tenant)) {
+          return jsonResponse(request, env, {
+            error:
+              tenant.subscriptionStatus === 'suspended'
+                ? 'This Lifetime workspace is currently suspended. Contact Indelible Support to restore access rather than repurchasing.'
+                : 'Your business already holds an active Lifetime Licence.',
+          }, 409);
+        }
+
         if (isLifetimePurchase) {
           const lifetimeConfig = await getLifetimeLicenceConfig(env);
           if (!lifetimeConfig.enabled) {
             return jsonResponse(request, env, { error: 'Lifetime Licence purchasing is currently unavailable.' }, 400);
-          }
-          if (isLifetimeTenant(tenant) && tenant.subscriptionStatus !== 'suspended') {
-            return jsonResponse(request, env, {
-              error: 'Your business already holds an active Lifetime Licence.',
-            }, 409);
           }
           packageId = lifetimeConfig.packageId;
           expectedAmountMwk = lifetimeConfig.price;
@@ -2736,8 +3079,74 @@ export default {
           }
         }
 
+        const legalScope: LegalAcceptanceScope = isLifetimePurchase
+          ? 'lifetime'
+          : (billingCycle === 'annual' ? 'annual' : 'monthly');
+        const legalBundle = await getAllEffectiveLegalDocuments(() =>
+          fsListAllDocs<LegalDocumentRecord>(env, 'legalDocuments'),
+        );
+        const legalCheck = validateLegalAcceptanceSubmission(
+          legalBundle.map,
+          legalScope,
+          input.legalAcceptance as LegalAcceptanceSubmission | undefined,
+        );
+        if (!legalCheck.ok) {
+          return jsonResponse(request, env, { error: legalCheck.error, code: 'LEGAL_ACCEPTANCE_REQUIRED' }, 400);
+        }
+
         const nowMs = Date.now();
         const txRef = `EXT-${tenant.id.slice(-6).toUpperCase()}-${nowMs}`;
+        const acceptanceWrites: Array<{ docPath: string; data: Record<string, unknown>; createOnly?: boolean }> = [];
+        const legalAcceptanceIds: string[] = [];
+        for (const doc of legalCheck.matchedDocs) {
+          const acceptanceId = `acc_${tenant.id}_${doc.id}_${nowMs}_${txRef.slice(-6)}`;
+          legalAcceptanceIds.push(acceptanceId);
+          const accRec: LegalAcceptanceRecord = {
+            acceptanceId,
+            tenantId: tenant.id,
+            businessName: tenant.businessName,
+            userId: caller.uid,
+            userEmail: caller.email,
+            userRole: 'ADMIN',
+            documentId: doc.id,
+            documentTitle: doc.title,
+            documentVersion: doc.version,
+            documentHash: doc.documentHash,
+            documentStatus: doc.status,
+            acceptedAt: nowMs,
+            status: 'ACCEPTED',
+            selectedPlan: isLifetimePurchase ? `LIFETIME_LICENCE:${packageId}` : `${packageId}:${billingCycle}`,
+            purchaseRef: txRef,
+            consentWording: LEGAL_CONSENT_WORDING,
+            scope: legalScope,
+          };
+          acceptanceWrites.push({
+            docPath: `tenants/${tenant.id}/legalAcceptances/${acceptanceId}`,
+            data: { ...accRec },
+            createOnly: true,
+          });
+          acceptanceWrites.push({
+            docPath: `legalAcceptances/${acceptanceId}`,
+            data: { ...accRec },
+            createOnly: true,
+          });
+        }
+
+        const planLabel = isLifetimePurchase
+          ? 'Lifetime Licence'
+          : (billingCycle === 'annual' ? 'Annual Subscription' : 'Monthly Subscription');
+        const pendingNotif = buildPendingVerificationNotification({
+          txRef,
+          tenantId: tenant.id,
+          businessName: tenant.businessName,
+          planName: `${planLabel} (${packageId.charAt(0).toUpperCase() + packageId.slice(1)})`,
+          planType: isLifetimePurchase ? 'LIFETIME_LICENCE' : (billingCycle === 'annual' ? 'ANNUAL' : 'MONTHLY'),
+          amount: expectedAmountMwk,
+          currency,
+          paymentReference: reference,
+          nowMs,
+        });
+
         await fsSetDoc(env, `payments/${txRef}`, {
           txRef,
           tenantId: tenant.id,
@@ -2755,6 +3164,8 @@ export default {
           senderPhone: String(input.senderPhone || tenant.phone || '').slice(0, 40),
           notes: String(input.notes || '').slice(0, 300),
           confirmedByTenant: Boolean(input.confirmed),
+          legalAcceptanceIds,
+          legalConsentWording: LEGAL_CONSENT_WORDING,
           submittedByUid: caller.uid,
           submittedByEmail: caller.email,
           ...(proofImage ? { proofImage } : {}),
@@ -2764,6 +3175,8 @@ export default {
         }, false);
 
         await Promise.all([
+          fsBatchWriteChunked(env, acceptanceWrites).catch(() => {}),
+          writeTenantNotification(env, pendingNotif, true),
           fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
             actor: caller.email,
             action: isLifetimePurchase ? 'LIFETIME_PURCHASE_SUBMITTED' : 'PAYMENT_SUBMITTED',
@@ -2775,6 +3188,7 @@ export default {
             currency,
             channel,
             gatewayReference: reference,
+            legalAcceptanceIds,
             timestamp: nowMs,
           }, false).catch(() => {}),
           fsSetDoc(env, `tenants/${tenant.id}/auditLogs/${crypto.randomUUID()}`, {
@@ -2793,6 +3207,8 @@ export default {
           purchaseType,
           expectedAmountMwk,
           currency,
+          pendingNotification: pendingNotif,
+          legalAcceptanceIds,
         }, 201);
       }
 
@@ -2999,6 +3415,7 @@ export default {
                 hasProofImage: Boolean(proofImage),
               })),
             lifetimeConfig,
+            emailConfigured: isResendEmailConfigured(env),
             provisioningLogs: provLogs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 50),
             supportTickets: tickets.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 100),
             packages,
@@ -3817,7 +4234,24 @@ export default {
               reviewNote: reason,
               updatedAt: nowMs,
             });
+            const rejTenant = paymentDoc.tenantId
+              ? await fsGetDoc<TenantRecord>(env, `tenants/${paymentDoc.tenantId}`).catch(() => null)
+              : null;
+            const rejBuilt = paymentDoc.tenantId
+              ? buildRejectedPaymentNotification({
+                  txRef,
+                  tenantId: paymentDoc.tenantId,
+                  businessName: String(paymentDoc.businessName || rejTenant?.businessName || 'Customer'),
+                  reason,
+                  paymentReference: String(paymentDoc.gatewayReference || txRef),
+                  nowMs,
+                })
+              : null;
             await Promise.all([
+              rejBuilt ? writeTenantNotification(env, { ...rejBuilt.notification, emailSent: isResendEmailConfigured(env) }, true) : Promise.resolve(),
+              rejBuilt && rejTenant?.ownerEmail
+                ? sendEmailIfConfigured(env, rejTenant.ownerEmail, rejBuilt.emailSubject, rejBuilt.emailHtml)
+                : Promise.resolve(),
               fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
                 actor: caller.email,
                 action: 'ADMIN_PAYMENT_REJECTED',
@@ -4084,6 +4518,250 @@ export default {
               );
             }
           }
+          return jsonResponse(request, env, { ok: true });
+        }
+
+        if (url.pathname === '/v1/admin/legal/overview' && request.method === 'GET') {
+          const [legalBundle, acceptances, allTenants] = await Promise.all([
+            getAllEffectiveLegalDocuments(() => fsListAllDocs<LegalDocumentRecord>(env, 'legalDocuments')),
+            fsListAllDocs<LegalAcceptanceRecord>(env, 'legalAcceptances', 500).catch(() => []),
+            fsListAllDocs<TenantRecord>(env, 'tenants', 500).catch(() => []),
+          ]);
+          const versionsEntries = await Promise.all(
+            legalBundle.docs.map(async (doc) => {
+              const vers = await fsListAllDocs<LegalDocumentVersionRecord>(
+                env,
+                `legalDocuments/${doc.id}/versions`,
+                50,
+              ).catch(() => []);
+              return [
+                doc.id,
+                vers.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)),
+              ] as const;
+            }),
+          );
+          const versionsByDoc: Record<string, LegalDocumentVersionRecord[]> = Object.fromEntries(versionsEntries);
+
+          const activeTenants = allTenants.filter((t) => !t.deletedAt);
+          const latestTenantDocAcc = new Map<string, LegalAcceptanceRecord>();
+          for (const rec of acceptances) {
+            const key = `${rec.tenantId}:${rec.documentId}`;
+            const prev = latestTenantDocAcc.get(key);
+            if (!prev || Number(rec.acceptedAt || 0) > Number(prev.acceptedAt || 0)) {
+              latestTenantDocAcc.set(key, rec);
+            }
+          }
+          const tenantsRequiringReacceptance = activeTenants
+            .map((t) => {
+              const pendingDocs = legalBundle.docs
+                .filter((d) => d.status === 'PUBLISHED' && d.requiresReacceptance)
+                .filter((d) => {
+                  const acc = latestTenantDocAcc.get(`${t.id}:${d.id}`);
+                  return !acc || acc.documentVersion !== d.version || acc.documentHash !== d.documentHash;
+                })
+                .map((d) => ({ id: d.id, title: d.title, version: d.version }));
+              return { tenantId: t.id, businessName: t.businessName, ownerEmail: t.ownerEmail, pendingDocs };
+            })
+            .filter((row) => row.pendingDocs.length > 0);
+
+          return jsonResponse(request, env, {
+            documents: legalBundle.docs,
+            versionsByDoc,
+            acceptances: acceptances.sort((a, b) => Number(b.acceptedAt || 0) - Number(a.acceptedAt || 0)).slice(0, 300),
+            tenantsRequiringReacceptance,
+          });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/legal\/documents\/[^/]+\/draft$/) && request.method === 'PUT') {
+          const docKey = decodeURIComponent(url.pathname.split('/')[5] || '') as LegalDocumentKey;
+          if (!ALL_LEGAL_DOCUMENT_KEYS.includes(docKey)) {
+            return jsonResponse(request, env, { error: 'Invalid legal document identifier.' }, 400);
+          }
+          const input = await readJsonBody<{
+            title?: string;
+            version?: string;
+            effectiveDate?: string;
+            content?: string;
+            requiresReacceptance?: boolean;
+          }>(request);
+          const existing = await fsGetDoc<LegalDocumentRecord>(env, `legalDocuments/${docKey}`).catch(() => null);
+          const fallback = DEFAULT_LEGAL_DRAFTS[docKey];
+          const draftContent = String(input.content ?? existing?.draftContent ?? existing?.content ?? fallback.content).trim();
+          if (draftContent.length < 20) {
+            return jsonResponse(request, env, { error: 'Legal document content is too short.' }, 400);
+          }
+          const draftVersion = String(input.version ?? existing?.draftVersion ?? fallback.version).trim().slice(0, 32) || '1.0-draft';
+          const draftEffectiveDate = String(input.effectiveDate ?? existing?.draftEffectiveDate ?? fallback.effectiveDate).trim().slice(0, 80);
+          const title = String(input.title ?? existing?.title ?? fallback.title).trim().slice(0, 120) || fallback.title;
+          const nowMs = Date.now();
+
+          await fsSetDoc(env, `legalDocuments/${docKey}`, {
+            id: docKey,
+            title,
+            ...(existing?.status === 'PUBLISHED' ? {} : { status: 'DRAFT' }),
+            draftVersion,
+            draftEffectiveDate,
+            draftContent,
+            draftUpdatedAt: nowMs,
+            draftUpdatedBy: caller.email,
+            requiresReacceptance: input.requiresReacceptance !== undefined ? Boolean(input.requiresReacceptance) : Boolean(existing?.requiresReacceptance),
+            createdBy: existing?.createdBy || caller.email,
+            updatedAt: nowMs,
+          });
+          await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: 'ADMIN_LEGAL_DRAFT_SAVED',
+            documentId: docKey,
+            draftVersion,
+            timestamp: nowMs,
+          }, false);
+          const refreshed = await buildLegalDocumentRecord(
+            docKey,
+            await fsGetDoc<LegalDocumentRecord>(env, `legalDocuments/${docKey}`),
+          );
+          return jsonResponse(request, env, { ok: true, document: refreshed });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/legal\/documents\/[^/]+\/publish$/) && request.method === 'POST') {
+          const docKey = decodeURIComponent(url.pathname.split('/')[5] || '') as LegalDocumentKey;
+          if (!ALL_LEGAL_DOCUMENT_KEYS.includes(docKey)) {
+            return jsonResponse(request, env, { error: 'Invalid legal document identifier.' }, 400);
+          }
+          const input = await readJsonBody<{
+            version?: string;
+            effectiveDate?: string;
+            content?: string;
+            requiresReacceptance?: boolean;
+            notifyCustomers?: boolean;
+          }>(request).catch(() => ({} as any));
+
+          const existing = await fsGetDoc<LegalDocumentRecord>(env, `legalDocuments/${docKey}`).catch(() => null);
+          const fallback = DEFAULT_LEGAL_DRAFTS[docKey];
+          const title = String(existing?.title || fallback.title);
+          const content = String(input.content ?? existing?.draftContent ?? existing?.content ?? fallback.content).trim();
+          const version = String(input.version ?? existing?.draftVersion ?? '1.0').trim().slice(0, 32);
+          const effectiveDate = String(input.effectiveDate ?? existing?.draftEffectiveDate ?? new Date().toISOString().slice(0, 10)).trim().slice(0, 80);
+          if (!version || version.toLowerCase().includes('review') && !content.includes('Effective')) {
+            // Allow publishing once version is explicit; warn only if empty
+          }
+          if (content.length < 30 || !version) {
+            return jsonResponse(request, env, { error: 'Document version and complete legal text are required to publish.' }, 400);
+          }
+
+          const nowMs = Date.now();
+          const versionId = `v_${version.replace(/[^a-zA-Z0-9._-]/g, '_')}_${nowMs}`;
+          const documentHash = await sha256Text(`${docKey}|${version}|${effectiveDate}|${content}`);
+          const requiresReacceptance = Boolean(input.requiresReacceptance);
+
+          // Mark previously published immutable version as SUPERSEDED
+          if (existing?.publishedVersionId) {
+            await fsSetDoc(env, `legalDocuments/${docKey}/versions/${existing.publishedVersionId}`, {
+              status: 'SUPERSEDED',
+            }).catch(() => {});
+          }
+
+          const versionSnapshot: LegalDocumentVersionRecord = {
+            versionId,
+            documentId: docKey,
+            title,
+            version,
+            effectiveDate,
+            publishedAt: nowMs,
+            content,
+            documentHash,
+            status: 'PUBLISHED',
+            createdBy: caller.email,
+            createdAt: nowMs,
+            requiresReacceptance,
+          };
+
+          await Promise.all([
+            fsSetDoc(env, `legalDocuments/${docKey}/versions/${versionId}`, { ...versionSnapshot }, false),
+            fsSetDoc(env, `legalDocuments/${docKey}`, {
+              id: docKey,
+              title,
+              version,
+              effectiveDate,
+              publishedAt: nowMs,
+              status: 'PUBLISHED',
+              content,
+              documentHash,
+              publishedVersionId: versionId,
+              requiresReacceptance,
+              draftVersion: version,
+              draftEffectiveDate: effectiveDate,
+              draftContent: content,
+              draftUpdatedAt: nowMs,
+              draftUpdatedBy: caller.email,
+              createdBy: existing?.createdBy || caller.email,
+              updatedAt: nowMs,
+            }, false),
+            fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+              actor: caller.email,
+              action: 'ADMIN_LEGAL_DOCUMENT_PUBLISHED',
+              documentId: docKey,
+              version,
+              versionId,
+              effectiveDate,
+              requiresReacceptance,
+              timestamp: nowMs,
+            }, false),
+          ]);
+
+          let notifiedCount = 0;
+          if (input.notifyCustomers || requiresReacceptance) {
+            const allTenants = await fsListAllDocs<TenantRecord>(env, 'tenants', 500).catch(() => []);
+            const activeTenants = allTenants.filter((t) => !t.deletedAt && t.subscriptionStatus !== 'suspended');
+            const notifWrites = activeTenants.map((t) => ({
+              docPath: `tenants/${t.id}/notifications/legal_${docKey}_${versionId}`,
+              data: {
+                id: `legal_${docKey}_${versionId}`,
+                tenantId: t.id,
+                type: requiresReacceptance ? 'LEGAL_REACCEPTANCE_REQUIRED' : 'LEGAL_DOCUMENT_PUBLISHED',
+                category: 'LEGAL',
+                title: requiresReacceptance
+                  ? `Action Required: Updated ${title} (${version})`
+                  : `Updated Legal Document: ${title} (${version})`,
+                headline: requiresReacceptance ? 'Legal Re-Acceptance Required' : 'Policy Update Notice',
+                message: requiresReacceptance
+                  ? `Indelible Technologies published ${title} v${version} (effective ${effectiveDate}). Please review and confirm acceptance to keep your legal records current.`
+                  : `Indelible Technologies published ${title} v${version} (effective ${effectiveDate}).`,
+                documentId: docKey,
+                documentVersion: version,
+                actionUrl: '/billing',
+                actionLabel: requiresReacceptance ? 'Review & Accept Terms' : 'View Legal Update',
+                read: false,
+                readAt: null,
+                createdAt: nowMs,
+              },
+              createOnly: true,
+            }));
+            if (notifWrites.length > 0) {
+              await fsBatchWriteChunked(env, notifWrites).catch(() => {});
+              notifiedCount = notifWrites.length;
+            }
+          }
+
+          return jsonResponse(request, env, { ok: true, versionId, version, notifiedCount });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/legal\/documents\/[^/]+\/archive$/) && request.method === 'POST') {
+          const docKey = decodeURIComponent(url.pathname.split('/')[5] || '') as LegalDocumentKey;
+          if (!ALL_LEGAL_DOCUMENT_KEYS.includes(docKey)) {
+            return jsonResponse(request, env, { error: 'Invalid legal document identifier.' }, 400);
+          }
+          const nowMs = Date.now();
+          await fsSetDoc(env, `legalDocuments/${docKey}`, {
+            status: 'ARCHIVED',
+            requiresReacceptance: false,
+            updatedAt: nowMs,
+          });
+          await fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: 'ADMIN_LEGAL_DOCUMENT_ARCHIVED',
+            documentId: docKey,
+            timestamp: nowMs,
+          }, false);
           return jsonResponse(request, env, { ok: true });
         }
 

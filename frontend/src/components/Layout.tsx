@@ -18,6 +18,7 @@ import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useSaleStore, useCreditStore, useExpenseStore, useEmployeeStore } from '../store/dataStore';
 import { useProductStore, useCartStore } from '../store/cartStore';
+import { useCustomerNotificationStore, type CustomerNotificationItem } from '../store/notificationStore';
 import { useSyncEngine } from '../hooks/useSyncEngine';
 import { useThemeStore } from '../store/themeStore';
 import { toast } from 'sonner';
@@ -29,6 +30,9 @@ import {
 import { calcDailyRealizedProfit, getRemittanceAppreciation } from '../utils/profitUtils';
 import { APP_VERSION } from '../utils/version';
 import ProfilePhotoModal from './ProfilePhotoModal';
+import ActivationCelebrationModal from './ActivationCelebrationModal';
+import LegalAcceptanceGate from './LegalAcceptanceGate';
+import type { LegalAcceptanceSubmission, LegalDocumentItem } from '../lib/legal';
 import { ErrorBoundary } from './ErrorBoundary';
 
 export default function Layout() {
@@ -53,6 +57,17 @@ export default function Layout() {
   const [showProfilePhotoModal, setShowProfilePhotoModal] = useState(false);
   const [isSystemLocked, setIsSystemLocked] = useState(false);
   const [pendingOnlineOrdersCount, setPendingOnlineOrdersCount] = useState(0);
+  const [selectedNotifDetail, setSelectedNotifDetail] = useState<CustomerNotificationItem | null>(null);
+  const [pendingReacceptanceDocs, setPendingReacceptanceDocs] = useState<LegalDocumentItem[]>([]);
+  const [showReacceptanceModal, setShowReacceptanceModal] = useState(false);
+  const [reacceptanceSub, setReacceptanceSub] = useState<LegalAcceptanceSubmission | null>(null);
+  const [reacceptanceBusy, setReacceptanceBusy] = useState(false);
+  const customerNotifications = useCustomerNotificationStore((s) => s.notifications);
+  const startCustomerNotifs = useCustomerNotificationStore((s) => s.startListening);
+  const stopCustomerNotifs = useCustomerNotificationStore((s) => s.stopListening);
+  const refreshCustomerNotifs = useCustomerNotificationStore((s) => s.refreshFromWorker);
+  const markCustomerNotifRead = useCustomerNotificationStore((s) => s.markAsRead);
+  const markAllCustomerNotifsRead = useCustomerNotificationStore((s) => s.markAllRead);
   const location = useLocation();
   const navigate = useNavigate();
   const tenantCtx = useTenantContext();
@@ -89,6 +104,39 @@ export default function Layout() {
     if (token === 'offline-cached-token' && !auth.currentUser) return;
     loadTenantStatus();
   }, [authReady, tenantCtx?.tenantId, isPlatformAdminOnly, token, loadTenantStatus]);
+
+  // Customer Notification Centre real-time subscription + legal re-acceptance check (Tenant Admin)
+  useEffect(() => {
+    if (!authReady || !IS_SAAS_ENABLED || isPlatformAdminOnly || !tenantCtx?.tenantId || user?.role !== 'ADMIN') {
+      stopCustomerNotifs();
+      return;
+    }
+    startCustomerNotifs(tenantCtx.tenantId);
+    if (auth.currentUser && typeof navigator !== 'undefined' && navigator.onLine) {
+      void refreshCustomerNotifs();
+      if (SAAS_API_URL) {
+        auth.currentUser
+          .getIdToken()
+          .then((idToken) =>
+            fetch(`${SAAS_API_URL}/v1/legal/acceptances`, {
+              headers: { Authorization: `Bearer ${idToken}` },
+            }),
+          )
+          .then((res) => (res.ok ? res.json() : null))
+          .then((json) => {
+            if (json && Array.isArray(json.pendingReacceptance) && json.pendingReacceptance.length > 0) {
+              setPendingReacceptanceDocs(json.pendingReacceptance);
+            } else {
+              setPendingReacceptanceDocs([]);
+            }
+          })
+          .catch(() => {});
+      }
+    }
+    return () => {
+      stopCustomerNotifs();
+    };
+  }, [authReady, isPlatformAdminOnly, tenantCtx?.tenantId, user?.role, startCustomerNotifs, stopCustomerNotifs, refreshCustomerNotifs]);
 
   // Tenant 14-day free trial daily countdown notifications & auto-lock at exact expiry
   useEffect(() => {
@@ -870,16 +918,36 @@ export default function Layout() {
   };
 
   const trialReminderCount = !isPlatformAdminOnly && IS_SAAS_ENABLED && subBanner.isTrial && !subBanner.isBlocked ? 1 : 0;
+  const isAdmin = user?.role === 'ADMIN';
+  const tenantCustomerNotifs = useMemo(
+    () =>
+      !isPlatformAdminOnly && IS_SAAS_ENABLED && isAdmin && tenantCtx?.tenantId
+        ? customerNotifications.filter((n) => !n.tenantId || n.tenantId === tenantCtx.tenantId)
+        : [],
+    [customerNotifications, isPlatformAdminOnly, isAdmin, tenantCtx?.tenantId],
+  );
+  const unreadCustomerNotifCount = useMemo(
+    () => tenantCustomerNotifs.filter((n) => !n.read).length,
+    [tenantCustomerNotifs],
+  );
+  const pendingCelebration = useMemo(
+    () =>
+      tenantCustomerNotifs.find(
+        (n) =>
+          n.celebratory === true &&
+          !n.celebrationDismissed &&
+          (n.type === 'LIFETIME_LICENCE_ACTIVATED' || n.type === 'SUBSCRIPTION_ACTIVATED'),
+      ) || null,
+    [tenantCustomerNotifs],
+  );
   const notificationCount = isPlatformAdminOnly
     ? unreadAdminNotifications.length
-    : (lowStockCount + overdueCreditCount + passwordRequestCount + unacknowledgedWarnings.length + pendingOnlineOrdersCount + trialReminderCount);
+    : (lowStockCount + overdueCreditCount + passwordRequestCount + unacknowledgedWarnings.length + pendingOnlineOrdersCount + trialReminderCount + unreadCustomerNotifCount + (pendingReacceptanceDocs.length > 0 ? 1 : 0));
 
   // Close mobile menu on route change
   useEffect(() => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
-
-  const isAdmin = user?.role === 'ADMIN';
 
   const navRef = useRef<HTMLElement>(null);
 
@@ -1086,6 +1154,59 @@ export default function Layout() {
                    </>
                  ) : (
                  <>
+                 {pendingReacceptanceDocs.length > 0 && (
+                   <div
+                     onClick={() => { setShowReacceptanceModal(true); setShowNotifications(false); }}
+                     className="p-2.5 mb-2 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs cursor-pointer hover:bg-indigo-100 transition"
+                   >
+                     <div className="font-bold">Updated Legal Terms Require Review</div>
+                     <div className="text-[11px] text-indigo-800 mt-0.5">
+                       {pendingReacceptanceDocs.length} document(s) updated. Tap to review and confirm acceptance.
+                     </div>
+                   </div>
+                 )}
+                 {tenantCustomerNotifs.length > 0 && (
+                   <div className="mb-2.5 pb-2 border-b space-y-1.5">
+                     <div className="px-2 py-1 text-[10px] font-bold text-blue-700 uppercase tracking-wider flex items-center justify-between">
+                       <span>Billing &amp; Licence Updates ({tenantCustomerNotifs.length})</span>
+                       {unreadCustomerNotifCount > 0 && (
+                         <button
+                           type="button"
+                           onClick={() => void markAllCustomerNotifsRead()}
+                           className="text-[10px] text-blue-600 hover:underline font-bold cursor-pointer normal-case"
+                         >
+                           Mark all read
+                         </button>
+                       )}
+                     </div>
+                     {tenantCustomerNotifs.slice(0, 12).map((n) => (
+                       <div
+                         key={n.id}
+                         onClick={() => {
+                           if (!n.read) void markCustomerNotifRead(n.id, false);
+                           setSelectedNotifDetail(n);
+                           setShowNotifications(false);
+                         }}
+                         className={`p-2 rounded-lg border text-xs cursor-pointer transition ${
+                           !n.read
+                             ? n.type === 'PAYMENT_REJECTED'
+                               ? 'bg-rose-50 border-rose-200 text-rose-950'
+                               : n.category === 'LIFETIME'
+                                 ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                                 : 'bg-blue-50 border-blue-200 text-slate-900'
+                             : 'bg-slate-50 border-slate-200 text-slate-600'
+                         }`}
+                       >
+                         <div className="flex items-center justify-between gap-1.5 font-bold text-[11px]">
+                           <span className="truncate">{n.title}</span>
+                           {!n.read && <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[9px] shrink-0">New</span>}
+                         </div>
+                         <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">{n.headline}</p>
+                         <div className="text-[10px] text-slate-400 mt-0.5">{new Date(n.createdAt).toLocaleString()}</div>
+                       </div>
+                     ))}
+                   </div>
+                 )}
                  {trialReminderCount > 0 && (
                    <div
                      onClick={() => { navigate('/billing'); setShowNotifications(false); }}
@@ -1264,6 +1385,59 @@ export default function Layout() {
                       </>
                     ) : (
                     <>
+                    {pendingReacceptanceDocs.length > 0 && (
+                      <div
+                        onClick={() => { setShowReacceptanceModal(true); setShowNotifications(false); }}
+                        className="p-2.5 mb-2 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs cursor-pointer hover:bg-indigo-100 transition"
+                      >
+                        <div className="font-bold">Updated Legal Terms Require Review</div>
+                        <div className="text-[11px] text-indigo-800 mt-0.5">
+                          {pendingReacceptanceDocs.length} document(s) updated. Click to review &amp; accept.
+                        </div>
+                      </div>
+                    )}
+                    {tenantCustomerNotifs.length > 0 && (
+                      <div className="mb-2.5 pb-2 border-b space-y-1.5">
+                        <div className="px-2 py-1 text-[10px] font-bold text-blue-700 uppercase tracking-wider flex items-center justify-between">
+                          <span>Billing &amp; Licence Updates ({tenantCustomerNotifs.length})</span>
+                          {unreadCustomerNotifCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => void markAllCustomerNotifsRead()}
+                              className="text-[10px] text-blue-600 hover:underline font-bold cursor-pointer normal-case"
+                            >
+                              Mark all read
+                            </button>
+                          )}
+                        </div>
+                        {tenantCustomerNotifs.slice(0, 12).map((n) => (
+                          <div
+                            key={n.id}
+                            onClick={() => {
+                              if (!n.read) void markCustomerNotifRead(n.id, false);
+                              setSelectedNotifDetail(n);
+                              setShowNotifications(false);
+                            }}
+                            className={`p-2 rounded-lg border text-xs cursor-pointer transition ${
+                              !n.read
+                                ? n.type === 'PAYMENT_REJECTED'
+                                  ? 'bg-rose-50 border-rose-200 text-rose-950'
+                                  : n.category === 'LIFETIME'
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                                    : 'bg-blue-50 border-blue-200 text-slate-900'
+                                : 'bg-slate-50 border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5 font-bold text-[11px]">
+                              <span className="truncate">{n.title}</span>
+                              {!n.read && <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[9px] shrink-0">New</span>}
+                            </div>
+                            <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">{n.headline}</p>
+                            <div className="text-[10px] text-slate-400 mt-0.5">{new Date(n.createdAt).toLocaleString()}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {trialReminderCount > 0 && (
                       <div
                         onClick={() => { navigate('/billing'); setShowNotifications(false); }}
@@ -1556,6 +1730,7 @@ export default function Layout() {
                 { id: 'tenants', label: 'Businesses', count: adminCounts.tenants, icon: Building2 },
                 { id: 'payments', label: 'Payments', count: adminCounts.payments, icon: CreditCard },
                 { id: 'packages', label: 'Packages', count: adminCounts.packages, icon: Package },
+                { id: 'legal', label: 'Legal & Compliance', icon: Landmark },
                 { id: 'logs', label: 'Provisioning', count: adminCounts.logs, icon: AlertTriangle },
                 { id: 'support', label: 'Help Requests', count: adminCounts.support, icon: LifeBuoy },
               ] as Array<{ id: string; label: string; count?: number; icon: any }>).map((item) => {
@@ -1732,6 +1907,20 @@ export default function Layout() {
             </Link>
           </div>
         )}
+        {IS_SAAS_ENABLED && isAdmin && pendingReacceptanceDocs.length > 0 && !isPlatformAdminOnly && (
+          <div className="px-4 py-2.5 text-xs font-bold flex flex-wrap items-center justify-between gap-2 bg-indigo-700 text-white">
+            <span>
+              Updated MsikaFlo legal terms ({pendingReacceptanceDocs.map((d) => `${d.title} v${d.version}`).join(', ')}) require your review and acceptance.
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowReacceptanceModal(true)}
+              className="px-3 py-1 rounded-lg bg-white text-indigo-900 hover:bg-indigo-50 font-black cursor-pointer shrink-0"
+            >
+              Review &amp; Accept Terms
+            </button>
+          </div>
+        )}
         <ErrorBoundary inline key={location.pathname}>
           <Suspense
             fallback={
@@ -1815,6 +2004,148 @@ export default function Layout() {
         isOpen={showProfilePhotoModal}
         onClose={() => setShowProfilePhotoModal(false)}
       />
+
+      {/* Automatic Post-Approval Congratulatory Modal */}
+      {IS_SAAS_ENABLED && isAdmin && pendingCelebration && !isPlatformAdminOnly && (
+        <ActivationCelebrationModal
+          notification={pendingCelebration}
+          onContinue={() => markCustomerNotifRead(pendingCelebration.id, true)}
+        />
+      )}
+
+      {/* Full Customer Notification Message Viewer */}
+      {selectedNotifDetail && (
+        <div
+          className="fixed inset-0 z-[9992] bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setSelectedNotifDetail(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden max-h-[88vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[10px] font-black uppercase tracking-wider text-blue-700">
+                  {selectedNotifDetail.category} Notification
+                </span>
+                <h3 className="font-black text-sm text-slate-900 truncate">{selectedNotifDetail.title}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedNotifDetail(null)}
+                className="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 whitespace-pre-wrap text-slate-800 leading-relaxed">
+                {selectedNotifDetail.message}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Received: {new Date(selectedNotifDetail.createdAt).toLocaleString()}
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                {selectedNotifDetail.actionUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dest = selectedNotifDetail.actionUrl || '/billing';
+                      setSelectedNotifDetail(null);
+                      if (selectedNotifDetail.type === 'LEGAL_REACCEPTANCE_REQUIRED' && pendingReacceptanceDocs.length > 0) {
+                        setShowReacceptanceModal(true);
+                      } else {
+                        navigate(dest);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+                  >
+                    {selectedNotifDetail.actionLabel || 'Open'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Legal Re-Acceptance Modal */}
+      {showReacceptanceModal && pendingReacceptanceDocs.length > 0 && (
+        <div
+          className="fixed inset-0 z-[9993] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={() => {
+            if (!reacceptanceBusy) setShowReacceptanceModal(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden my-auto max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 sm:p-5 border-b border-slate-200 bg-indigo-950 text-white flex items-center justify-between gap-2 shrink-0">
+              <div>
+                <h3 className="font-black text-sm sm:text-base">Updated Legal Agreements — Review &amp; Acceptance</h3>
+                <p className="text-[11px] text-indigo-200">
+                  Please read the newly published legal document versions and confirm acceptance for {tenantCtx?.businessName}.
+                </p>
+              </div>
+            </div>
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
+              <LegalAcceptanceGate
+                scope="reacceptance"
+                documentsOverride={pendingReacceptanceDocs}
+                title="Updated Legal Documents Requiring Re-Acceptance"
+                onChange={setReacceptanceSub}
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={reacceptanceBusy}
+                  onClick={() => setShowReacceptanceModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
+                >
+                  Later
+                </button>
+                <button
+                  type="button"
+                  disabled={!reacceptanceSub || reacceptanceBusy}
+                  onClick={async () => {
+                    if (!reacceptanceSub || !auth.currentUser || !SAAS_API_URL) return;
+                    setReacceptanceBusy(true);
+                    try {
+                      const idToken = await auth.currentUser.getIdToken();
+                      const res = await fetch(`${SAAS_API_URL}/v1/legal/accept`, {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          Authorization: `Bearer ${idToken}`,
+                        },
+                        body: JSON.stringify({
+                          scope: 'reacceptance',
+                          legalAcceptance: reacceptanceSub,
+                          selectedPlan: tenantCtx?.licenceType || tenantCtx?.packageId,
+                        }),
+                      });
+                      const json = await res.json().catch(() => ({}));
+                      if (!res.ok) throw new Error(json.error || 'Could not record acceptance.');
+                      toast.success('Updated legal agreements accepted and recorded.');
+                      setPendingReacceptanceDocs([]);
+                      setShowReacceptanceModal(false);
+                      void refreshCustomerNotifs();
+                    } catch (err: any) {
+                      toast.error(err?.message || 'Acceptance failed.');
+                    } finally {
+                      setReacceptanceBusy(false);
+                    }
+                  }}
+                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs cursor-pointer"
+                >
+                  {reacceptanceBusy ? 'Recording...' : 'Confirm Acceptance'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
