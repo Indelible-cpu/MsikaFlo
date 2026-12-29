@@ -392,10 +392,16 @@ export default function Landing() {
 
       {/* Footer */}
       <footer className="mt-auto border-t border-slate-200 bg-white py-8 px-4 text-center text-xs text-slate-500 space-y-2">
-        <div className="flex items-center justify-center gap-4 text-slate-600 font-semibold">
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-slate-600 font-semibold">
           <Link to="/terms" className="hover:text-slate-900 transition">Terms of Service</Link>
           <span>&bull;</span>
           <Link to="/privacy" className="hover:text-slate-900 transition">Privacy Policy</Link>
+          <span>&bull;</span>
+          <Link to="/subscription-billing-policy" className="hover:text-slate-900 transition">Billing Policy</Link>
+          <span>&bull;</span>
+          <Link to="/refund-cancellation-policy" className="hover:text-slate-900 transition">Refund Policy</Link>
+          <span>&bull;</span>
+          <Link to="/lifetime-licence" className="hover:text-slate-900 transition">Lifetime Licence</Link>
           <span>&bull;</span>
           <Link to="/login" className="hover:text-slate-900 transition">Sign In</Link>
         </div>

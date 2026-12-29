@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   Award,
@@ -1201,7 +1202,7 @@ export default function Billing() {
               </div>
               <LegalAcceptanceGate
                 scope={effectiveCycle === 'annual' ? 'annual' : 'monthly'}
-                title="Mandatory Subscription Legal Agreements"
+                title="Subscription &amp; Billing Legal Agreements"
                 onChange={setRecurringLegalAcceptance}
               />
 
@@ -1448,6 +1449,21 @@ export default function Billing() {
             <span>Send Help Request</span>
           </button>
         </form>
+      </div>
+      {/* Billing & Legal Policy Links */}
+      <div className="bg-white rounded-2xl border border-slate-200 px-5 py-3.5 shadow-xs flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+        <span className="font-bold text-slate-800">MsikaFlo Legal &amp; Billing Policies:</span>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-medium">
+          <Link to="/subscription-billing-policy" className="text-blue-600 hover:underline">Subscription &amp; Billing</Link>
+          <span className="text-slate-300">&bull;</span>
+          <Link to="/refund-cancellation-policy" className="text-blue-600 hover:underline">Refund &amp; Cancellation</Link>
+          <span className="text-slate-300">&bull;</span>
+          <Link to="/lifetime-licence" className="text-blue-600 hover:underline">Lifetime Licence Agreement</Link>
+          <span className="text-slate-300">&bull;</span>
+          <Link to="/terms" className="text-blue-600 hover:underline">Terms of Service</Link>
+          <span className="text-slate-300">&bull;</span>
+          <Link to="/privacy" className="text-blue-600 hover:underline">Privacy Policy</Link>
+        </div>
       </div>
       </>
       )}
@@ -1697,7 +1713,7 @@ export default function Billing() {
 
                   <LegalAcceptanceGate
                     scope="lifetime"
-                    title="Required Terms & Lifetime Licence Agreement"
+                    title="Lifetime Licence, Billing &amp; Refund Agreements"
                     onChange={setLtLegalAcceptance}
                   />
 

@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [3.1.0] - 2026-12-29
+
+### Added
+- **Lifetime Hosted SaaS Licence:** Businesses can subscribe Monthly, Annually, or purchase a one-time **Lifetime Licence** hosted on MsikaFlo with configurable pricing/instructions (`PUT /v1/admin/lifetime-config`), atomic Super Admin approval, global transaction-reference deduplication, exclusion from ordinary recurring expiry jobs, manual grant/revoke audit controls, and seamless existing trial-to-lifetime upgrades preserving all business records and staff accounts.
+- **Legal & Compliance Module:** Maintains all legal policies (`TERMS_OF_SERVICE`, `PRIVACY_POLICY`, `SUBSCRIPTION_BILLING_POLICY`, `REFUND_CANCELLATION_POLICY`, `LIFETIME_LICENCE_AGREEMENT`, plus supplemental policies) with dedicated public routes (`/terms`, `/privacy`, `/subscription-billing-policy`, `/refund-cancellation-policy`, `/lifetime-licence`, `/legal/:docId`), draft/review/published states, immutable historical snapshots (`legalDocuments/{docKey}/versions`), contextual acceptance gates (Terms of Service contractual acceptance + separate Privacy Policy notice at `/register`; Subscription/Refund/Lifetime policies at `/billing`), backend SHA-256 consent validation (`/v1/legal/accept`), and Super Admin publishing/re-acceptance tracking.
+- **Customer Notification Centre & Congratulatory Flow:** Tenant-scoped notifications (`/tenants/{tenantId}/notifications`), in-app Notification Centre badges/drawers, and personalised post-approval congratulatory confirmation banners/modals (`ActivationCelebrationModal`) tailored strictly to Monthly, Annual, or Lifetime activation.
+- **Two-Stage Trash, JSON Backup Upload & Cloud Restore:** Added soft-delete trash/restore, automated daily pre-midnight (`23:35 CAT`) tenant backup workflow, and JSON backup export/restore endpoints (`/v1/tenant/export`, `/v1/tenant/restore-backup`, `/v1/admin/tenants/restore-backup`).
+- **Category & Hardware Options:** Added **`Electronics & Accessories`** across Inventory product categories, POS filtering, and tenant registration.
+
+### Changed & Fixed
+- **Settings & POS Cleanup:** Added global **Services** toggle in Settings controlling visibility across POS, Inventory, Dashboard, and Storefront; removed redundant Theme/Updates buttons in Settings, POS "Other Sale" button, and Dashboard "Others Income" card; added complete server-backed Settings data reset (`/v1/tenant/reset-data`).
+- **Mobile & PWA Reliability:** Fixed iOS safe-area header spacing overlap, centered and reordered the `/register` card footer, disabled HTTP caching on `sw.js`/app shell so updates apply promptly, and expanded worker test coverage (`saas-worker` **37/37**, `passkey-worker` **9/9**).
+
+---
+
+## [3.0.1] - 2026-12-16
+
+### Added & Fixed
+- **Transactional Sales & Inventory Safeguards:** Added atomic server-side sale creation/reversal (`/v1/tenant/sales`), stock restocking (`/v1/tenant/inventory/restock`), and MRA monthly/annual tax ledger support (`mraPayments`).
+- **Registration Security & Mobile Stability:** Added password visibility toggles, honeypot/RECAPTCHA registration checks, billing account persistence fixes, and mobile `ErrorBoundary` / advance payment history fixes.
+
+---
+
 ## [3.0.0] - 2026-12-13
 
 ### Added

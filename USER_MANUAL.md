@@ -6,8 +6,8 @@ Built and maintained by **Indelible Technologies**.
 
 > **Developer:** Indelible Technologies — [indelibletechnologiesmw@gmail.com](mailto:indelibletechnologiesmw@gmail.com)  
 > **Jurisdiction:** Republic of Malawi  
-> **Version:** 3.0.0 (Multi-Tenant Free-Tier SaaS Release)  
-> **Last updated:** 13 December 2026
+> **Version:** 3.1.0 (Multi-Tenant Commercial SaaS Release)  
+> **Last updated:** 29 December 2026
 
 ---
 
@@ -36,11 +36,12 @@ Built and maintained by **Indelible Technologies**.
 3. Enter your business name, storefront URL slug (`/s/your-business`), owner email, phone number, and password.
 4. MsikaFlo automatically provisions your isolated workspace and signs you in immediately.
 
-### Renewing or Upgrading via External Payment (`/billing`)
-1. Open **Billing & Subscription** (`/billing` — always accessible even if a subscription enters grace or suspended state).
-2. Review Indelible Technologies' active receiving accounts for **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (NBM / Mo626)**.
-3. Complete your payment externally using your mobile money app or bank app, then submit the **Transaction / Reference ID**, payer number/account, plan, and billing cycle in MsikaFlo.
-4. Once Indelible Super Admin verifies and approves the payment, your workspace automatically activates/extends for 30 days (monthly) or 365 days (annual).
+### Renewing, Upgrading or Buying a Lifetime Licence (`/billing`)
+1. Open **Billing & Subscription** (`/billing` — accessible even if a trial or subscription enters grace or suspended state, with one-click upgrade for existing trial accounts preserving all data and staff).
+2. In **Choose Your MsikaFlo Plan**, pick **Monthly**, **Annual** (2 months free), or **Buy Lifetime Licence** (one-time payment for permanent hosted MsikaFlo access with no recurring subscription fees).
+3. Review the required legal agreements inside the scroll-gated **Legal Acceptance** reader, scroll to the end, and explicitly check the confirmation box.
+4. Complete your payment externally via Indelible Technologies' active **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (NBM / Mo626)** channels, then enter your transaction reference and optional payment proof.
+5. Once Indelible Super Admin verifies and approves the payment, your Monthly/Annual period or Lifetime Licence activates automatically, triggering a personalised congratulatory modal, a Notification Centre record, and an updated **My Plan & Licence** / **My Payment History** summary.
 
 ---
 
@@ -148,7 +149,10 @@ The Stationery module handles custom pricing for services like printing, photoco
 - **Stock Decrements:** Stock levels are automatically updated when sales are completed. Cashiers can only decrement stock during valid sales.
 - **Reorder Warnings:** Products marked below reorder level appear with visual warnings to prompt restocking.
 - **Service Items:** Non-physical services can be flagged as `isService` to prevent inventory deduction.
+- **Product Categories & Services:** Built-in categories include **`Accessories`**, **`Electronics & Accessories`**, and custom categories (`+ Add Custom Category...`), plus **`Services`** / **`Stationery Items`** when enabled in Settings.
 - **Product Images:** Upload product images to the catalog for visual identification at the POS.
+- **Services Toggle (`Settings`):** Businesses that do not offer services can turn off the Services toggle in Settings to hide service items and service tabs from POS, Inventory, Dashboard, and Storefront.
+- **Two-Stage Trash & Backups:** Soft-deleted items move to Trash before permanent purge, and full JSON backups can be exported or restored from **Settings → Data Management**.
 
 ---
 

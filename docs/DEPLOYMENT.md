@@ -1,11 +1,11 @@
 # Production Deployment Operations Guide
 ## MsikaFlo — CI/CD Automation, Firebase Hosting & Cloudflare Workers
 
-**Document Reference:** DEP-MSIKAFLO-2026-V3.0  
-**Version:** 3.0.0  
+**Document Reference:** DEP-MSIKAFLO-2026-V3.1  
+**Version:** 3.1.0  
 **Developer:** Indelible Technologies  
 **Target Environments:** Firebase Hosting (`jefinvestment-e1fc1`), Cloudflare Workers (`saas-worker` & `passkey-worker`)  
-**Date:** 13 December 2026
+**Date:** 29 December 2026
 
 ---
 
@@ -14,11 +14,11 @@
 ```mermaid
 flowchart LR
     Developer["Push to main"] --> GH["GitHub Actions CI/CD"]
-    GH --> WorkerCheck["saas-worker: typecheck + 6 tests"]
+    GH --> WorkerCheck["saas-worker: typecheck + 37 tests"]
     WorkerCheck --> DeploySaaS["Deploy saas-worker (Cloudflare)"]
     DeploySaaS --> BuildFE["Vite 6 + SaaS Frontend Build"]
     BuildFE --> Firebase["Firebase Hosting + Firestore Rules (jefinvestment-e1fc1)"]
-    GH -->|passkey-worker/**| PasskeyCheck["passkey-worker: typecheck + 7 tests"]
+    GH -->|passkey-worker/**| PasskeyCheck["passkey-worker: typecheck + 9 tests"]
     PasskeyCheck --> DeployPasskey["Deploy passkey-worker (Cloudflare)"]
 ```
 
@@ -34,7 +34,7 @@ flowchart LR
 5. Deploys `frontend/dist` and `firestore.rules` to `jefinvestment-e1fc1` via `firebase-tools@15.34.0`.
 
 ### 2.2 Passkey Worker Pipeline (`.github/workflows/deploy-passkey-worker.yml`)
-Runs automatically on changes inside `passkey-worker/**`: validates TypeScript + 7 tests, runs D1 migrations (when `Account.D1` permission is attached to token), and deploys `msikaflo-passkeys`.
+Runs automatically on changes inside `passkey-worker/**`: validates TypeScript + 9 tests, runs D1 migrations (when `Account.D1` permission is attached to token), and deploys `msikaflo-passkeys`.
 
 ---
 

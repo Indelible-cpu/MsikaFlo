@@ -1,11 +1,11 @@
 # Quality Assurance & Testing Plan
 ## MsikaFlo — Worker Tests, Build Gates & E2E Verification
 
-**Document Reference:** QA-MSIKAFLO-2026-V3.0  
-**Version:** 3.0.0  
+**Document Reference:** QA-MSIKAFLO-2026-V3.1  
+**Version:** 3.1.0  
 **Target Environment:** Production (`https://msikaflo.web.app`, `saas-worker`, `passkey-worker`)  
 **Jurisdiction:** Republic of Malawi  
-**Date:** 13 December 2026
+**Date:** 29 December 2026
 
 ---
 
@@ -14,10 +14,11 @@
 | Subsystem | Command | Coverage |
 |---|---|---|
 | **SaaS Worker TypeScript** | `npm --prefix saas-worker run typecheck` | Strict `tsc --noEmit` across control-plane handlers, types, lease & payment logic |
-| **SaaS Worker Suite** | `npm --prefix saas-worker test` | **6 automated tests**: `/health`, CORS origin allow/deny, Super Admin 401 guard, Billing 401 guard, weak registration rejection, 7-day HMAC offline lease sign/verify/tamper reject |
+| **SaaS Worker Suite** | `npm --prefix saas-worker test` | **37 automated tests**: health, CORS, auth/tenant isolation, transactional sales/restock, trash/backup/restore, Lifetime Licence atomic approval & expiry exclusion, Legal acceptance SHA-256 anti-bypass & versioning, personalised Monthly/Annual/Lifetime/rejection notifications, and trial-to-lifetime upgrades |
 | **Passkey Worker TypeScript** | `npm --prefix passkey-worker run typecheck` | Strict `tsc --noEmit` across WebAuthn + D1 bindings |
-| **Passkey Worker Suite** | `npm --prefix passkey-worker test` | **7 automated tests**: `/health`, CORS enforcement, rate limits, D1 challenge flows, custom token safeguards |
-| **Frontend Build Gate** | `npm --prefix frontend run build` | `tsc -b && vite build` + Workbox PWA manifest generation (`~58` precache entries) |
+| **Passkey Worker Suite** | `npm --prefix passkey-worker test` | **9 automated tests**: `/health`, CORS enforcement, empty/unknown email checks, rate limits, stale challenge cleanup, auth guards, and `passkeysEnabled` plan gate |
+| **Frontend Unit Tests** | `npx tsx` on unit suites + `src/lib/entitlements.test.ts` | Entitlements (`5` checks), stock validation, app session guards, and profit utils |
+| **Frontend Build Gate** | `npm --prefix frontend run build` | `tsc -b && vite build` + Workbox PWA manifest generation (`61` precache entries) |
 
 ---
 

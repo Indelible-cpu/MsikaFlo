@@ -4,7 +4,8 @@
 
 > **Jurisdiction:** Republic of Malawi  
 > **Developer:** Indelible Technologies — [indelibletechnologiesmw@gmail.com](mailto:indelibletechnologiesmw@gmail.com)  
-> **Last updated:** 13 December 2026
+> **Version:** 3.1.0  
+> **Last updated:** 29 December 2026
 
 ---
 
@@ -33,18 +34,20 @@ Written exclusively by `saas-worker` via Firebase Admin REST credentials; strict
 | `ownerEmail` / `ownerPhone` | string | Primary owner contact details |
 | `storeSlug` | string | Public storefront URL slug (`/s/:slug`) |
 | `packageId` | string | `basic` \| `professional` \| `enterprise` |
-| `billingCycle` | string | `monthly` \| `annual` |
+| `billingCycle` | string | `monthly` \| `annual` \| `lifetime` |
 | `subscriptionStatus` | string | `trial` \| `active` \| `grace` \| `suspended` |
+| `licenceType` / `isLifetime` | string / boolean | `LIFETIME` + `true` when permanently licensed on hosted MsikaFlo (`expiryDisabled: true`) |
 | `trialEndsAt` / `currentPeriodEnd` / `graceEndsAt` | number | Unix millisecond timestamps |
 | `entitlements` | map | Effective feature flags & quota limits |
 | `createdAt` / `updatedAt` | number | Audit timestamps |
 
 ### Other Control-Plane Collections
 - **`storeSlugs/{slug}`:** Maps public storefront slugs to `{ tenantId, businessName, isActive }`.
-- **`payments/{txRef}`:** External payment submissions (`tenantId`, `channel` [`AIRTEL_MONEY` | `TNM_MPAMBA` | `NBS_BANK` | `NBM_BANK`], `referenceCode`, `payerPhoneOrAccount`, `amountMwk`, `packageId`, `billingCycle`, `status` [`PENDING` | `APPROVED` | `REJECTED`], `reviewedBy`, `reviewedAt`).
+- **`payments/{txRef}`:** External payment submissions (`tenantId`, `channel` [`AIRTEL_MONEY` | `TNM_MPAMBA` | `NBS_BANK` | `NBM_BANK`], `referenceCode`, `payerPhoneOrAccount`, `amountMwk`, `packageId`, `billingCycle`, `planType` [`MONTHLY_SUBSCRIPTION` | `ANNUAL_SUBSCRIPTION` | `LIFETIME_LICENCE`], `proofDataUrl`, `legalAcceptanceId`, `status` [`PENDING` | `APPROVED` | `REJECTED`], `reviewedBy`, `reviewedAt`, `rejectionReason`).
 - **`supportTickets/{ticketId}`:** Tenant support requests (`tenantId`, `subject`, `message`, `status`, `adminNote`).
-- **`platformConfig/billingAccounts`:** Receiving Airtel Money, TNM Mpamba, NBS Bank, and National Bank (Mo626) numbers configured via Super Admin.
-- **`trialPhones/{normalizedPhone}`**, **`provisioningLogs`**, **`platformAuditLogs`:** Anti-trial-abuse and platform audit records (worker-only access).
+- **`platformConfig/billingAccounts` & `platformConfig/lifetimeConfig`:** Receiving Airtel Money, TNM Mpamba, NBS Bank, and National Bank (Mo626) numbers plus configurable Lifetime Licence pricing, currency, and instructions.
+- **`legalDocuments/{docKey}` (+ `/versions/{versionId}`) & `legalAcceptances/{acceptanceId}`:** Managed legal policies (`DRAFT`, `PUBLISHED`, `SUPERSEDED`, `ARCHIVED`), immutable historical snapshots with `SHA-256` hashes, and tenant legal consent audit trail.
+- **`platformNotifications/{notifId}`**, **`trialPhones/{normalizedPhone}`**, **`provisioningLogs`**, **`platformAuditLogs`:** Anti-trial-abuse, Super Admin alerts, and platform audit records (worker-only client writes blocked via `firestore.rules`).
 
 ---
 
@@ -69,6 +72,8 @@ Every operational document lives strictly inside `/tenants/{tenantId}/`:
 | `auditLogs` | `{logId}` | Tenant operational & security audit trail |
 | `passwordRequests` | `{requestId}` | Staff password change requests (`PENDING`/`APPROVED`/`REJECTED`) |
 | `mraPayments` | `{paymentId}` | Optional monthly & annual Malawi Revenue Authority (MRA) tax payment logs (`year`, `month`, `taxType`, `amount`, `prnNumber`, `receiptNumber`) when `mraTaxEnabled` is turned on |
+| `notifications` | `{notifId}` | Customer Notification Centre entries (Monthly/Annual/Lifetime approval congratulations, rejections, legal updates, expiry reminders) |
+| `legalAcceptances` | `{acceptanceId}` | Tenant-scoped mirror of legal consent acceptances (`documentId`, `documentVersion`, `documentHash`, `acceptedAt`, `userId`) |
 
 ---
 

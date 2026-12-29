@@ -59,7 +59,7 @@ jobs:
           echo "VITE_FIREBASE_MEASUREMENT_ID=G-9J35QQ7V6C" >> .env.production.local
           echo "VITE_RECAPTCHA_SITE_KEY=6LckhlIuAAAAAOey126HoY7cBWVMt2VfCFpdXUwP" >> .env.production.local
           echo "VITE_PASSKEY_API_URL=https://msikaflo-passkeys.dicksonpetroj1.workers.dev" >> .env.production.local
-          echo "VITE_APP_VERSION=3.0.1" >> .env.production.local
+          echo "VITE_APP_VERSION=3.1.0" >> .env.production.local
           echo "VITE_BUILD_DATE=${BUILD_DATE}" >> .env.production.local
           npm ci --no-audit --no-fund
           ../saas-worker/node_modules/.bin/tsx src/lib/entitlements.test.ts

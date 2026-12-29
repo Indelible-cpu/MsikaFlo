@@ -5,8 +5,8 @@
 Built and maintained by **Indelible Technologies** — [indelibletechnologiesmw@gmail.com](mailto:indelibletechnologiesmw@gmail.com).
 
 > **Jurisdiction:** Republic of Malawi  
-> **Version:** 3.0.0 (Multi-Tenant Free-Tier SaaS Release)  
-> **Last updated:** 13 December 2026
+> **Version:** 3.1.0 (Multi-Tenant Commercial SaaS Release)  
+> **Last updated:** 29 December 2026
 
 ---
 
@@ -45,7 +45,8 @@ Built and maintained by **Indelible Technologies** — [indelibletechnologiesmw@
 ## 4. Payments & Super Admin Safety
 
 - **External Manual Verification Only:** Customers pay externally via **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (NBM / Mo626)**. No payment status is ever trusted from client redirects or URL parameters.
-- **Idempotent Reference Reviews:** Duplicate `txRef` submissions are blocked; only authenticated `isSuperAdmin` callers can approve/reject payments and extend subscription periods.
+- **Idempotent Reference Reviews & Lifetime Locks:** Duplicate `txRef` submissions are blocked; only authenticated `isSuperAdmin` callers can approve/reject payments or grant/revoke Lifetime Licences (with mandatory reason and audit logs).
+- **Backend Legal Compliance Enforcement:** Mandatory legal document acceptances (`/v1/legal/accept`) hash document text (`SHA-256`) and validate explicit user confirmation on registration and paid checkout—frontend UI states alone are never trusted.
 
 ---
 

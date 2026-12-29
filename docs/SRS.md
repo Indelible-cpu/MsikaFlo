@@ -2,12 +2,12 @@
 ## MsikaFlo — Multi-Tenant Business Management & POS SaaS Platform
 
 **Standard:** Aligned with ISO/IEC/IEEE 29148:2018 & IEEE 830  
-**Document Reference:** SRS-MSIKAFLO-2026-V3.0  
+**Document Reference:** SRS-MSIKAFLO-2026-V3.1  
 **Developer:** Indelible Technologies  
 **Jurisdiction:** Republic of Malawi  
-**Version:** 3.0.0  
+**Version:** 3.1.0  
 **Status:** Active Production Release  
-**Date:** 13 December 2026
+**Date:** 29 December 2026
 
 ---
 
@@ -16,7 +16,7 @@
 **MsikaFlo** is a multi-tenant, offline-first SaaS Business Management & Point of Sale (POS) platform serving Malawian SMEs, retail shops, stationery & print centers, and multi-branch enterprises from [https://msikaflo.web.app](https://msikaflo.web.app).
 
 Core capabilities:
-- **Multi-Tenant Onboarding & Billing:** Self-service business registration (`/register`), 14-day free trial, plan entitlements (**Basic** MK 10k, **Professional** MK 20k, **Enterprise** MK 40k), external Malawi payments (**Airtel Money**, **TNM Mpamba**, **NBS Bank**, **NBM / Mo626**), and Indelible Super Admin oversight (`/admin`).
+- **Multi-Tenant Onboarding, Legal & Billing:** Self-service business registration (`/register`), mandatory Legal Acceptance gates, 14-day free trial, plan entitlements (**Basic** MK 10k, **Professional** MK 20k, **Enterprise** MK 40k), one-time **Lifetime Hosted Licence**, external Malawi payments (**Airtel Money**, **TNM Mpamba**, **NBS Bank**, **NBM / Mo626**), personalised customer Notification Centre, and Indelible Super Admin oversight (`/admin`).
 - **Offline-First POS & Lease Security:** Local transaction queuing (`syncQueueStore` + Firestore persistence) bounded by server-signed 7-day HMAC offline entitlement leases.
 - **Inventory, Stationery, Credit & HR/Payroll:** Stock tracking, barcode scanning, OCR, unit-costing raw material deduction, customer credit ledgers, attendance/advances/payslips, and AI Visual Product Finder (`TensorFlow.js` + MobileNet).
 - **Biometrics & Public Storefront:** Tenant-scoped WebAuthn/FIDO2 passkeys (`passkey-worker` + D1) and stripped public WhatsApp storefronts (`/s/:slug`).

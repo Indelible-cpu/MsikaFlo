@@ -1,11 +1,11 @@
 # Security Policy, Tenant Isolation & Threat Protections
 ## MsikaFlo — Information Security & Multi-Tenant Safeguards
 
-**Document Reference:** SEC-MSIKAFLO-2026-V3.0  
-**Version:** 3.0.0  
+**Document Reference:** SEC-MSIKAFLO-2026-V3.1  
+**Version:** 3.1.0  
 **Developer:** Indelible Technologies  
 **Jurisdiction:** Republic of Malawi  
-**Date:** 13 December 2026
+**Date:** 29 December 2026
 
 ---
 
@@ -50,4 +50,4 @@ If you identify a security vulnerability within MsikaFlo, **do not open a public
 - **Zero Hardcoded Secrets:** Firebase service accounts and `OFFLINE_LEASE_SECRET` live solely in GitHub Secrets and Cloudflare Worker secrets.
 - **Prepared SQL in Cloudflare D1:** Every query in `passkey-worker/src/index.ts` binds parameters safely via `.prepare(...).bind(...)`.
 - **Clean Session Unmount:** Signing out runs `unsubscribeAllListeners()` before `signOut(auth)` so unauthenticated tabs never leak listeners or cache state on shared terminals.
-- **Manual Payment Verification:** External Airtel Money, TNM Mpamba, NBS Bank, and National Bank references require explicit `isSuperAdmin` review inside `/admin` before extending billing periods.
+- **Manual Payment Verification & Lifetime Guards:** External Airtel Money, TNM Mpamba, NBS Bank, and National Bank references require explicit `isSuperAdmin` review inside `/admin` before extending billing periods or activating permanent Lifetime Licences. Global transaction-reference locking and backend SHA-256 legal acceptance validation prevent replay or checkout bypass.

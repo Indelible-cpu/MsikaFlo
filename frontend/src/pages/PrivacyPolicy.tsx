@@ -1,5 +1,5 @@
 import { ShieldCheck, ArrowLeft } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 export default function PrivacyPolicy() {
   const navigate = useNavigate();
@@ -75,7 +75,20 @@ export default function PrivacyPolicy() {
           </section>
         </div>
       </div>
-      <div className="text-center text-xs text-gray-400 py-4">MsikaFlo · Powered by Indelible Technologies</div>
+      <footer className="text-center text-xs text-gray-500 py-5 px-4 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-medium text-gray-600">
+          <Link to="/terms" className="hover:text-gray-900 hover:underline">Terms of Service</Link>
+          <span>&bull;</span>
+          <Link to="/privacy" className="text-[#004bb4] font-semibold hover:underline">Privacy Policy</Link>
+          <span>&bull;</span>
+          <Link to="/subscription-billing-policy" className="hover:text-gray-900 hover:underline">Subscription &amp; Billing</Link>
+          <span>&bull;</span>
+          <Link to="/refund-cancellation-policy" className="hover:text-gray-900 hover:underline">Refund &amp; Cancellation</Link>
+          <span>&bull;</span>
+          <Link to="/lifetime-licence" className="hover:text-gray-900 hover:underline">Lifetime Licence</Link>
+        </div>
+        <div className="text-gray-400">MsikaFlo · Powered by Indelible Technologies</div>
+      </footer>
     </div>
   );
 }

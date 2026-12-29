@@ -24,6 +24,7 @@ const Login = lazyWithRetry(() => import('./pages/Login'));
 const Settings = lazyWithRetry(() => import('./pages/Settings'));
 const TermsOfService = lazyWithRetry(() => import('./pages/TermsOfService'));
 const PrivacyPolicy = lazyWithRetry(() => import('./pages/PrivacyPolicy'));
+const LegalDocumentPage = lazyWithRetry(() => import('./pages/LegalDocumentPage'));
 const ProductFinder = lazyWithRetry(() => import('./pages/ProductFinder'));
 const ChangePassword = lazyWithRetry(() => import('./pages/ChangePassword'));
 const NotFound = lazyWithRetry(() => import('./pages/NotFound'));
@@ -82,6 +83,11 @@ function App() {
           <Route path="/change-password" element={<ChangePassword />} />
           <Route path="/terms" element={<TermsOfService />} />
           <Route path="/privacy" element={<PrivacyPolicy />} />
+          <Route path="/legal" element={<LegalDocumentPage />} />
+          <Route path="/legal/:docId" element={<LegalDocumentPage />} />
+          <Route path="/subscription-billing-policy" element={<LegalDocumentPage defaultDocId="subscription_and_billing_policy" />} />
+          <Route path="/refund-cancellation-policy" element={<LegalDocumentPage defaultDocId="refund_and_cancellation_policy" />} />
+          <Route path="/lifetime-licence" element={<LegalDocumentPage defaultDocId="lifetime_licence_agreement" />} />
           {/* Public Customer Storefront (WhatsApp Commerce) */}
           <Route path="/s/:slug" element={<Storefront />} />
           <Route path="/store" element={<Storefront />} />

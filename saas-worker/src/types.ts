@@ -184,6 +184,9 @@ export interface LegalAcceptanceSubmission {
   consentWording: string;
   accepted: boolean;
   scope?: LegalAcceptanceScope;
+  privacyAcknowledged?: boolean;
+  privacyVersion?: string;
+  privacyHash?: string;
   acceptedDocuments: Array<{
     documentId: LegalDocumentKey;
     version: string;

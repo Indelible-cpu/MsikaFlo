@@ -1476,8 +1476,45 @@ async function runTests() {
       console.log('✓ Test 33 Passed: Manual Lifetime Grant & Revoke require explicit reason/confirmation and preserve audit logs');
     }
 
-    // 34. Backend legal acceptance enforcement blocks bypass on registration & payment submission
+    // 34. Contextual legal scopes preserve all 5+ documents while requiring only Terms of Service at signup & enforcing bypass guards
     {
+      const signupDocsRes = await worker.fetch(new Request('http://worker.internal/v1/legal/documents?scope=signup', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app' },
+      }), realEnv);
+      assert.equal(signupDocsRes.status, 200);
+      const signupDocsJson = await signupDocsRes.json();
+      assert.deepEqual(signupDocsJson.requiredKeys, ['terms_of_service']);
+      assert.equal(signupDocsJson.privacyPolicy?.id, 'privacy_policy');
+      const preservedIds = (signupDocsJson.allDocuments || []).map((d) => d.id);
+      for (const coreId of [
+        'terms_of_service',
+        'privacy_policy',
+        'subscription_and_billing_policy',
+        'refund_and_cancellation_policy',
+        'lifetime_licence_agreement',
+      ]) {
+        assert.equal(preservedIds.includes(coreId), true, `Missing preserved document ${coreId}`);
+      }
+
+      const monthlyDocsRes = await worker.fetch(new Request('http://worker.internal/v1/legal/documents?scope=monthly', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app' },
+      }), realEnv);
+      const monthlyDocsJson = await monthlyDocsRes.json();
+      assert.deepEqual(monthlyDocsJson.requiredKeys, ['subscription_and_billing_policy', 'refund_and_cancellation_policy']);
+
+      const lifetimeDocsRes = await worker.fetch(new Request('http://worker.internal/v1/legal/documents?scope=lifetime', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app' },
+      }), realEnv);
+      const lifetimeDocsJson = await lifetimeDocsRes.json();
+      assert.deepEqual(lifetimeDocsJson.requiredKeys, [
+        'lifetime_licence_agreement',
+        'subscription_and_billing_policy',
+        'refund_and_cancellation_policy',
+      ]);
+
       const noLegalRegRes = await worker.fetch(new Request('http://worker.internal/v1/auth/register-tenant', {
         method: 'POST',
         headers: {

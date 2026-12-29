@@ -4,7 +4,8 @@ This document outlines backup strategies, local offline recovery, and restoratio
 
 > **Developer:** Indelible Technologies — [indelibletechnologiesmw@gmail.com](mailto:indelibletechnologiesmw@gmail.com)  
 > **Jurisdiction:** Republic of Malawi  
-> **Last updated:** 13 December 2026
+> **Version:** 3.1.0  
+> **Last updated:** 29 December 2026
 
 ---
 
@@ -14,8 +15,10 @@ This document outlines backup strategies, local offline recovery, and restoratio
 - **Non-Destructive Legacy Backup:** During the SaaS cutover on `jefinvestment-e1fc1`, legacy root collections were retained untouched while migrating JEF Investment records into `/tenants/jef-investment/...`.
 - **Cloudflare D1 Backups (Passkeys):** Cloudflare D1 supports point-in-time Time Travel snapshots (`wrangler d1 time-travel`) and SQL export for the `msikaflo-passkeys` database.
 
-### Manual Tenant JSON Backup (Free-Tier Compatible)
-Because managed `gcloud firestore export` requires a Cloud Storage bucket on the Blaze billing plan, Spark Free Tier backups can be captured via Admin export or REST backup scripts using the Firebase Service Account:
+### Automated & Manual Tenant JSON Backup (Free-Tier Compatible)
+Because managed `gcloud firestore export` requires a Cloud Storage bucket on the Blaze billing plan, Spark Free Tier backups are captured automatically and manually:
+- **Nightly Automated Tenant Backups (`.github/workflows/daily-tenant-backup.yml`):** Captures full tenant snapshots daily pre-midnight (`23:35 CAT`).
+- **UI JSON Backup Export & Cloud Restore:** Tenant Admins (`Settings → Data Management`) and Super Admins (`/admin`) can export JSON backups and upload/restore them safely (`/v1/tenant/restore-backup` and `/v1/admin/tenants/restore-backup`).
 - **In-App CSV/Catalog Exports:** Tenant Admins can export Sales CSV (`Reports`), Product Catalog (`Inventory`), Employee directories (`HR`), and Payslip PDFs anytime.
 
 ---

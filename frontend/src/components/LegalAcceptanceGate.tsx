@@ -1,8 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, FileText, Loader2, ShieldCheck } from 'lucide-react';
 import {
-  LEGAL_CONSENT_WORDING,
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  FileText,
+  Loader2,
+  Lock,
+  ShieldCheck,
+} from 'lucide-react';
+import { Link } from 'react-router-dom';
+import {
   fetchScopedLegalDocuments,
+  getLegalConsentWordingForScope,
   type LegalAcceptanceScope,
   type LegalAcceptanceSubmission,
   type LegalDocumentItem,
@@ -23,7 +34,9 @@ export default function LegalAcceptanceGate({
   title = 'Applicable Legal Agreements',
 }: LegalAcceptanceGateProps) {
   const [docs, setDocs] = useState<LegalDocumentItem[]>(documentsOverride || []);
-  const [consentWording, setConsentWording] = useState(LEGAL_CONSENT_WORDING);
+  const [privacyDoc, setPrivacyDoc] = useState<LegalDocumentItem | null>(null);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [consentWording, setConsentWording] = useState(() => getLegalConsentWordingForScope(scope));
   const [activeDocId, setActiveDocId] = useState<LegalDocumentKey | null>(
     documentsOverride?.[0]?.id || null,
   );
@@ -47,13 +60,15 @@ export default function LegalAcceptanceGate({
     setError('');
     setScrolledDocs({});
     setChecked(false);
+    setPrivacyOpen(false);
     onChange(null);
 
     fetchScopedLegalDocuments(scope)
       .then((res) => {
         if (cancelled) return;
         setDocs(res.documents);
-        setConsentWording(res.consentWording || LEGAL_CONSENT_WORDING);
+        setPrivacyDoc(res.privacyPolicy || null);
+        setConsentWording(res.consentWording || getLegalConsentWordingForScope(scope));
         setActiveDocId(res.documents[0]?.id || null);
       })
       .catch((err: any) => {
@@ -71,6 +86,7 @@ export default function LegalAcceptanceGate({
 
   const activeDoc = docs.find((d) => d.id === activeDocId) || docs[0] || null;
   const allScrolled = docs.length > 0 && docs.every((d) => scrolledDocs[d.id] === true);
+  const privacyIncludedAsRequired = docs.some((d) => d.id === 'privacy_policy');
 
   // If a document fits cleanly inside the reader viewport without overflow, mark it viewed on display
   useEffect(() => {
@@ -95,6 +111,9 @@ export default function LegalAcceptanceGate({
       consentWording,
       accepted: true,
       scope,
+      privacyAcknowledged: Boolean(privacyDoc || privacyIncludedAsRequired),
+      privacyVersion: privacyDoc?.version,
+      privacyHash: privacyDoc?.documentHash,
       acceptedDocuments: docs.map((d) => ({
         documentId: d.id,
         version: d.version,
@@ -102,7 +121,7 @@ export default function LegalAcceptanceGate({
         scrolledToEnd: scrolledDocs[d.id] === true,
       })),
     });
-  }, [allScrolled, checked, docs, scrolledDocs, consentWording, scope]);
+  }, [allScrolled, checked, docs, scrolledDocs, consentWording, scope, privacyDoc, privacyIncludedAsRequired]);
 
   const handleReaderScroll = () => {
     if (!activeDoc || scrolledDocs[activeDoc.id]) return;
@@ -147,7 +166,7 @@ export default function LegalAcceptanceGate({
         </span>
       </div>
 
-      {/* Document Tabs */}
+      {/* Document Tabs (only shown when more than 1 contextual agreement applies, or keep clean single pill) */}
       <div className="flex flex-wrap gap-1.5">
         {docs.map((doc) => {
           const isRead = scrolledDocs[doc.id] === true;
@@ -166,7 +185,7 @@ export default function LegalAcceptanceGate({
               }`}
             >
               {isRead ? <CheckCircle2 size={12} className={isActive ? 'text-emerald-300' : 'text-emerald-600'} /> : <FileText size={12} />}
-              <span className="truncate max-w-[180px]">{doc.title}</span>
+              <span className="truncate max-w-[220px]">{doc.title}</span>
             </button>
           );
         })}
@@ -225,7 +244,7 @@ export default function LegalAcceptanceGate({
         </div>
       )}
 
-      {/* Explicit Mandatory Consent Checkbox (Never preselected) */}
+      {/* Explicit Mandatory Contractual Acceptance Checkbox (Never preselected) */}
       <label
         className={`flex items-start gap-2.5 p-3 rounded-xl border transition ${
           allScrolled
@@ -244,6 +263,79 @@ export default function LegalAcceptanceGate({
           {consentWording}
         </span>
       </label>
+
+      {/* Accessible Privacy Policy & Privacy Acknowledgement (not bundled into contractual acceptance) */}
+      {!privacyIncludedAsRequired && privacyDoc && (
+        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-bold text-slate-800">
+              <Lock size={13} className="text-emerald-600 shrink-0" />
+              <span>Privacy Notice &amp; Acknowledgement</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-[10px] text-slate-600">
+                v{privacyDoc.version}
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPrivacyOpen((v) => !v)}
+                className="text-blue-600 font-bold hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>{privacyOpen ? 'Hide Privacy Policy' : 'Read Privacy Policy'}</span>
+                {privacyOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              </button>
+              <Link
+                to="/privacy"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-slate-600 font-semibold hover:text-slate-900 inline-flex items-center gap-1"
+              >
+                <span>Full Page</span>
+                <ExternalLink size={11} />
+              </Link>
+            </div>
+          </div>
+
+          <p className="text-slate-600 leading-relaxed">
+            Personal and business data is processed as described in our{' '}
+            <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-blue-600 font-semibold hover:underline">
+              Privacy Policy
+            </Link>
+            . By continuing, you acknowledge notice of and access to the Privacy Policy (separate from contractual Terms).
+          </p>
+
+          {privacyOpen && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 max-h-44 overflow-y-auto whitespace-pre-wrap text-[11px] text-slate-700 leading-relaxed font-sans">
+              {privacyDoc.content}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Contextual Links to All Maintained Legal Policies */}
+      {scope !== 'reacceptance' && (
+        <div className="pt-0.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] text-slate-500">
+          <Link to="/terms" target="_blank" rel="noopener noreferrer" className="hover:text-slate-800 hover:underline">
+            Terms of Service
+          </Link>
+          <span>&bull;</span>
+          <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="hover:text-slate-800 hover:underline">
+            Privacy Policy
+          </Link>
+          <span>&bull;</span>
+          <Link to="/subscription-billing-policy" target="_blank" rel="noopener noreferrer" className="hover:text-slate-800 hover:underline">
+            Billing Policy
+          </Link>
+          <span>&bull;</span>
+          <Link to="/refund-cancellation-policy" target="_blank" rel="noopener noreferrer" className="hover:text-slate-800 hover:underline">
+            Refund &amp; Cancellation
+          </Link>
+          <span>&bull;</span>
+          <Link to="/lifetime-licence" target="_blank" rel="noopener noreferrer" className="hover:text-slate-800 hover:underline">
+            Lifetime Licence
+          </Link>
+        </div>
+      )}
     </div>
   );
 }

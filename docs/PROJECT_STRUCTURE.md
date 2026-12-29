@@ -1,10 +1,10 @@
 # Codebase & Project Filesystem Structure
 ## MsikaFlo — Guided Walkthrough of Directories & Modules
 
-**Document Reference:** STR-MSIKAFLO-2026-V3.0  
-**Version:** 3.0.0  
+**Document Reference:** STR-MSIKAFLO-2026-V3.1  
+**Version:** 3.1.0  
 **Developer:** Indelible Technologies  
-**Date:** 13 December 2026
+**Date:** 29 December 2026
 
 ---
 
@@ -33,8 +33,9 @@ c:\MsikaFlo\
 
 ## 2. `.github/workflows/` — CI/CD Pipelines
 
-- `firebase-deploy.yml`: Validates & deploys `saas-worker`, builds SaaS-enabled `frontend/`, and deploys Hosting + `firestore.rules` to `jefinvestment-e1fc1`.
+- `firebase-deploy.yml`: Validates & deploys `saas-worker` (37/37 tests), validates `passkey-worker` (9/9 tests), runs frontend unit tests + SaaS production Vite build, and deploys Hosting + `firestore.rules` + `firestore.indexes.json` to `jefinvestment-e1fc1`.
 - `deploy-passkey-worker.yml`: Validates, migrates D1 (when permitted), and deploys `msikaflo-passkeys`.
+- `daily-tenant-backup.yml`: Automated pre-midnight (`23:35 CAT`) tenant cloud backup workflow.
 - `passkey-feature-check.yml`: Validation checks for biometric passkeys.
 
 ---
@@ -50,10 +51,12 @@ saas-worker/
 │   ├── firebaseAdmin.ts             # Service Account JWT auth & Firestore/Auth REST bridge
 │   ├── index.ts                     # Hono-free Worker router, CORS, endpoints & daily Cron
 │   ├── lease.ts                     # 7-day HMAC offline entitlement lease signer/verifier
+│   ├── legal.ts                     # 7 legal document definitions, SHA-256 hashing & consent validator
+│   ├── notifications.ts             # Personalised pending, Monthly/Annual/Lifetime & rejection notifications
 │   ├── packages.ts                  # Basic / Professional / Enterprise pricing & quotas
 │   ├── payments.ts                  # External channels (Airtel, Mpamba, NBS, NBM) & billing math
 │   └── types.ts                     # Shared TypeScript interfaces & Env bindings
-├── test-worker.mjs                  # Automated security & contract tests (6/6)
+├── test-worker.mjs                  # Automated security & contract tests (37/37)
 └── wrangler.jsonc                   # Worker config, daily cron ("0 6 * * *") & runtime vars
 ```
 
@@ -68,7 +71,7 @@ passkey-worker/
 │   ├── 0002_multi_tenant.sql        # Adds tenant_id & idx_passkeys_tenant_user index
 │   └── 0003_backfill_legacy_tenant.sql
 ├── src/index.ts                     # WebAuthn registration/auth endpoints & rate limiting
-├── test-worker.mjs                  # Automated WebAuthn unit/security tests (7/7)
+├── test-worker.mjs                  # Automated WebAuthn unit/security tests (9/9)
 └── wrangler.jsonc                   # Worker config, DEFAULT_TENANT_ID & D1 PASSKEYS_DB binding
 ```
 
@@ -78,23 +81,25 @@ passkey-worker/
 
 ```text
 frontend/src/
-├── components/              # Layout, ProtectedRoute, BarcodeScanner, CameraCaptureModal, CameraOcrModal,
-│                            # MediaImage, ProfilePhotoModal, ReceiptPreviewModal, ShopMapModal, AuditLogs,
+├── components/              # Layout, ProtectedRoute, ActivationCelebrationModal, LegalAcceptanceGate,
+│                            # BarcodeScanner, CameraCaptureModal, CameraOcrModal, MediaImage,
+│                            # ProfilePhotoModal, ReceiptPreviewModal, ShopMapModal, AuditLogs,
 │                            # StorefrontAnalyticsWidget
 ├── hooks/                   # useSyncEngine, useImageEmbedding, useEmbeddingPrewarm
-├── lib/                     # firebase.ts (tenantCollection/tenantDoc), tenantContext.ts, entitlements.ts
+├── lib/                     # firebase.ts (tenantCollection/tenantDoc), tenantContext.ts, entitlements.ts, legal.ts
 ├── pages/
 │   ├── admin/SuperAdminDashboard.tsx # Indelible Technologies platform console (/admin)
 │   ├── Landing.tsx          # Public SaaS landing page (/welcome)
 │   ├── Register.tsx         # Tenant onboarding & 14-day trial registration (/register)
-│   ├── Billing.tsx          # External Malawi payments submission & plan view (/billing)
+│   ├── Billing.tsx          # External Malawi payments, Lifetime purchase & plan view (/billing)
 │   ├── Storefront.tsx       # Public WhatsApp storefront (/s/:slug, /store, /shop)
 │   ├── POS.tsx, Sales.tsx, Inventory.tsx, StationeryServices.tsx, CreditManagement.tsx,
 │   │   Expenses.tsx, OnlineOrders.tsx, Employees.tsx, EmployeeProfile.tsx, EmployeeHistory.tsx,
 │   │   EmployeePayslip.tsx, Branches.tsx, Reports.tsx, ProductFinder.tsx, Settings.tsx, Login.tsx
 ├── services/                # mediaService.ts (WebP + IndexedDB zero-egress), storefrontAnalytics.ts
 ├── store/                   # authStore, cartStore, dataStore, settingsStore, branchStore,
-│                            # stationeryStore, auditStore, syncQueueStore, storefrontCartStore, themeStore
+│                            # stationeryStore, auditStore, notificationStore, syncQueueStore,
+│                            # storefrontCartStore, themeStore
 └── utils/                   # passkeys.ts, pushNotifications.ts, profitUtils.ts, invoiceNumber.ts,
                              # pwaUpdate.ts, version.ts
 ```

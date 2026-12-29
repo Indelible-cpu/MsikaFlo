@@ -5,8 +5,8 @@ A production **Multi-Tenant SaaS** Enterprise Resource Planning (ERP), Point of 
 > **Live Platform:** [https://msikaflo.web.app](https://msikaflo.web.app)  
 > **Developer:** Indelible Technologies — [indelibletechnologiesmw@gmail.com](mailto:indelibletechnologiesmw@gmail.com)  
 > **Jurisdiction:** Republic of Malawi  
-> **Version:** 3.0.0 (Multi-Tenant Free-Tier SaaS Release)  
-> **Last updated:** 13 December 2026
+> **Version:** 3.1.0 (Multi-Tenant Commercial SaaS Release)  
+> **Last updated:** 29 December 2026
 
 ---
 
@@ -15,8 +15,8 @@ A production **Multi-Tenant SaaS** Enterprise Resource Planning (ERP), Point of 
 ### Multi-Tenant SaaS & Commercial Operations
 - **Self-Service Business Onboarding (`/welcome`, `/register`):** Public landing page with 14-day free trial signup, package selection (**Basic**, **Professional**, **Enterprise**), and automatic isolated tenant provisioning (`/tenants/{tenantId}/...` + custom auth claims).
 - **Strict Tenant Isolation:** Every business operates strictly inside `/tenants/{tenantId}/...` protected by [firestore.rules](file:///C:/MsikaFlo/firestore.rules) (`request.auth.token.tenantId == tenantId`).
-- **Malawi External Payments & Billing (`/billing`):** Businesses pay externally via **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (NBM / Mo626)** and submit transaction references for Super Admin verification—zero gateway fees.
-- **Indelible Super Admin Console (`/admin`):** Platform dashboard to monitor MRR/tenant metrics, approve/reject external payment references, extend or suspend tenants, configure receiving billing accounts, edit subscription packages, and manage support tickets.
+- **Malawi External Payments, Lifetime Licence & Billing (`/billing`):** Supports Monthly subscriptions, Annual subscriptions, and one-time **Lifetime Hosted Licences** via **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (NBM / Mo626)** with payment proof upload, mandatory scroll-gated Legal Acceptance, personalised post-approval notifications, and zero gateway fees.
+- **Indelible Super Admin Console (`/admin`):** Platform dashboard to monitor MRR/tenant metrics, approve/reject external payment references atomically, grant/revoke Lifetime Licences with audit reasons, manage 7 immutable versioned legal policies, configure receiving billing accounts & packages, restore backups, and resolve support tickets.
 - **Public Stripped Storefronts (`/s/:slug`, `/store`, `/shop`):** WhatsApp-integrated customer catalogs served via `saas-worker` (never exposing wholesale `costPrice`).
 
 ### Store Operations & Offline-First Modules
@@ -25,7 +25,7 @@ A production **Multi-Tenant SaaS** Enterprise Resource Planning (ERP), Point of 
 - **Inventory & Zero-Egress Media:** SKU tracking, barcode scanning (`html5-qrcode`), OCR receipt/item capture (`tesseract.js`), and compressed WebP media stored inside tenant media docs + IndexedDB cache (`mediaService.ts`) with optional R2 support.
 - **Stationery Costing, Credit, HR/Payroll & Multi-Branch:** Print/stationery raw-material deduction, customer credit ledgers, employee attendance/advances/payslips, and branch management (gated by package entitlements).
 - **AI Visual Product Finder (Enterprise):** Client-side product image matching powered by `TensorFlow.js` + MobileNet.
-- **Progressive Web App (PWA):** Workbox precaching (~58 entries) + Firebase Cloud Messaging (FCM) push notifications via `saas-worker`.
+- **Progressive Web App (PWA):** Workbox precaching (`61` entries) + Firebase Cloud Messaging (FCM) push notifications and in-app Customer Notification Centre via `saas-worker`.
 
 ---
 

@@ -1,11 +1,11 @@
 # System Architecture Blueprint
 ## MsikaFlo — Multi-Tenant Technical Architecture & Engineering Design
 
-**System Reference:** ARCH-MSIKAFLO-2026-V3.0  
-**Version:** 3.0.0  
+**System Reference:** ARCH-MSIKAFLO-2026-V3.1  
+**Version:** 3.1.0  
 **Developer:** Indelible Technologies  
 **Jurisdiction:** Republic of Malawi  
-**Date:** 13 December 2026
+**Date:** 29 December 2026
 
 ---
 
@@ -30,7 +30,7 @@ graph TB
         UI["React 19 + Tailwind CSS v4"]
         Router["React Router DOM v7 (/welcome, /register, /billing, /admin, /s/:slug)"]
         Stores["Zustand 5 Stores + Entitlements Guard"]
-        SW["Workbox Service Worker (58 precache entries)"]
+        SW["Workbox Service Worker (61 precache entries)"]
         LocalDB[("Firestore Persistent Cache + IndexedDB media/sync queue")]
         UI --> Router --> Stores <--> LocalDB
         SW <--> UI
@@ -64,14 +64,14 @@ graph TB
 
 ## 3. Control Plane vs Tenant Data Plane
 
-- **Control Plane (root collections, worker-written):** `packages`, `storeSlugs`, `tenants`, `payments`, `supportTickets`, `platformConfig`, `trialPhones`, `provisioningLogs`, `platformAuditLogs`.
-- **Tenant Data Plane (`/tenants/{tenantId}/...`):** `settings`, `users`, `products`, `media`, `sales`, `expenses`, `stationeryServices`, `employees`, `branches`, `onlineOrders`, `storefrontAnalytics`, `auditLogs`, `passwordRequests`.
+- **Control Plane (root collections, worker-written):** `packages`, `storeSlugs`, `tenants`, `payments`, `supportTickets`, `platformConfig`, `legalDocuments`, `legalAcceptances`, `platformNotifications`, `trialPhones`, `provisioningLogs`, `platformAuditLogs`.
+- **Tenant Data Plane (`/tenants/{tenantId}/...`):** `settings`, `users`, `products`, `media`, `sales`, `expenses`, `stationeryServices`, `employees`, `branches`, `onlineOrders`, `storefrontAnalytics`, `notifications`, `legalAcceptances`, `auditLogs`, `passwordRequests`, `mraPayments`.
 
 ---
 
-## 4. Subscription & Entitlement Flow
+## 4. Subscription, Lifetime & Entitlement Flow
 
-1. A new business signs up via `/register`, invoking `POST /v1/auth/register-tenant` on `saas-worker` for a 14-day trial (`trial` status, max 50 trial products).
+1. A new business signs up via `/register`, accepting required legal agreements (`/v1/legal/accept`) and invoking `POST /v1/auth/register-tenant` on `saas-worker` for a 14-day trial (`trial` status, max 50 trial products).
 2. `frontend/src/lib/tenantContext.ts` + `frontend/src/lib/entitlements.ts` enforce active package limits (`maxBranches`, `maxUsers`, `maxProducts`, `maxEmployees`) and module toggles (`creditsEnabled`, `payrollEnabled`, `stationeryEnabled`, `storefrontEnabled`, `passkeysEnabled`, `aiFinderEnabled`).
-3. Customers renew externally via **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (NBM / Mo626)** on `/billing`; Indelible Super Admin approves references in `/admin` to activate or extend the tenant period.
-4. A daily Cloudflare Cron trigger (`0 6 * * *`) moves overdue trials/subscriptions into `grace` and then `suspended`.
+3. Customers purchase Monthly, Annual, or permanent one-time **Lifetime Hosted Licences** externally via **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (NBM / Mo626)** on `/billing`; Indelible Super Admin verifies and approves references in `/admin` atomically, triggering personalised congratulatory customer notifications.
+4. A daily Cloudflare Cron trigger (`0 6 * * *`) moves overdue trials/recurring subscriptions into `grace` and then `suspended`, while **verified Lifetime tenants (`isLifetime: true`, `expiryDisabled: true`) are excluded from automatic expiry**.

@@ -1,11 +1,11 @@
 # Staff & Platform Administration Handbook
 ## MsikaFlo — Tenant Operations & Indelible Super Admin Runbook
 
-**Document Reference:** OPS-MSIKAFLO-2026-V3.0  
+**Document Reference:** OPS-MSIKAFLO-2026-V3.1  
 **Audience:** Indelible Super Admins, Tenant Business Admins, Store Managers, Staff  
 **Jurisdiction:** Republic of Malawi  
-**Version:** 3.0.0  
-**Last Updated:** 13 December 2026
+**Version:** 3.1.0  
+**Last Updated:** 29 December 2026
 
 ---
 
@@ -25,12 +25,13 @@ MsikaFlo separates **Indelible Technologies Platform Administration (`/admin`)**
 ## 2. Indelible Super Admin Operations (`/admin`)
 
 1. Sign in with the dedicated standalone Super Admin account (`indelibletechnologiesmw@gmail.com`). Users with `isSuperAdmin: true` and no `tenantId` are routed automatically to `/admin`.
-2. **Reviewing External Payments:**
-   - Open the **Pending Payments** queue on `/admin`.
-   - Verify the customer's **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (Mo626)** Transaction ID against your bank/mobile money statement.
-   - Click **Approve** (activates/extends tenant `currentPeriodEnd` by 30 days monthly or 365 days annual + 5-day paid grace) or **Reject** with a clear note.
-3. **Managing Tenants:** Suspend overdue/abusive accounts, extend trial/subscription periods manually, or adjust assigned package tiers (`basic`, `professional`, `enterprise`).
-4. **Updating Platform Billing Accounts & Pricing:** Update Indelible's receiving phone/account numbers or package prices/limits directly from the Super Admin tabs.
+2. **Reviewing External Payments (Monthly, Annual & Lifetime):**
+   - Open the **Payments** queue on `/admin` and filter by status (`Pending`, `Verified`, `Rejected`) or plan (`Monthly`, `Annual`, `Lifetime`).
+   - Click **View Proof** to inspect uploaded receipts and verify the customer's **Airtel Money**, **TNM Mpamba**, **NBS Bank**, or **National Bank (Mo626)** Transaction ID against your bank/mobile money statement.
+   - Click **Approve Payment** (activates Monthly 30d, Annual 365d, or permanent hosted **Lifetime Licence** atomically and dispatches the customer's personalised congratulatory notification) or **Reject Payment** with a required reason.
+3. **Managing Tenants & Lifetime Entitlements:** Suspend overdue/abusive accounts, extend trials/subscriptions, or grant/revoke a **Lifetime Licence** with a mandatory audit reason (note: Lifetime Hosted Licence grants permanent hosted access only—never source code or infrastructure ownership).
+4. **Legal & Compliance Console (`/admin` → Legal):** Edit draft policies, preview content, publish immutable versioned releases across the 7 legal agreements, trigger re-acceptance prompts, and inspect customer acceptance logs.
+5. **Updating Platform Billing Accounts & Pricing:** Update Indelible's receiving accounts, Lifetime Licence pricing/instructions, or package limits/prices directly from the Super Admin tabs.
 
 ---
 

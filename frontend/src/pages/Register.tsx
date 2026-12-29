@@ -411,7 +411,7 @@ export default function Register() {
 
           <LegalAcceptanceGate
             scope="signup"
-            title="Required Legal Agreements for Registration"
+            title="Terms of Service & Privacy Notice"
             onChange={setLegalAcceptance}
           />
 

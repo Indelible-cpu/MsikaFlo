@@ -9,12 +9,12 @@ Use this checklist before every deployment to `https://msikaflo.web.app` (`jefin
 Run all verification checks locally (enforced automatically in `.github/workflows/firebase-deploy.yml`):
 
 ```powershell
-# 1. SaaS Worker (typecheck + 14/14 security/transactional tests)
+# 1. SaaS Worker (typecheck + 37/37 security/transactional/licensing tests)
 cd saas-worker
 npm run typecheck
 npm test
 
-# 2. Passkey Worker (typecheck + 8/8 security/rate-limit tests)
+# 2. Passkey Worker (typecheck + 9/9 security/rate-limit tests)
 cd ..\passkey-worker
 npm run typecheck
 npm test
@@ -25,6 +25,7 @@ npx tsx ..\frontend\src\utils\stockValidation.test.ts
 npx tsx ..\frontend\src\utils\appSessionGuard.test.ts
 npx tsx ..\frontend\src\utils\profitUtils.test.ts
 cd ..\frontend
+..\saas-worker\node_modules\.bin\tsx src/lib/entitlements.test.ts
 npx tsc -b --noEmit
 npx vite build
 ```

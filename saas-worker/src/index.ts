@@ -41,6 +41,7 @@ import {
   buildLegalDocumentRecord,
   DEFAULT_LEGAL_DRAFTS,
   getAllEffectiveLegalDocuments,
+  getLegalConsentWordingForScope,
   getRequiredLegalKeysForScope,
   isResendEmailConfigured,
   LEGAL_CONSENT_WORDING,
@@ -1111,15 +1112,20 @@ export default {
         const { docs } = await getAllEffectiveLegalDocuments(() =>
           fsListAllDocs<LegalDocumentRecord>(env, 'legalDocuments'),
         );
-        const scopedKeys = (['signup', 'monthly', 'annual', 'lifetime', 'reacceptance'] as const).includes(scopeRaw as any)
+        const isValidScope = (['signup', 'monthly', 'annual', 'lifetime', 'reacceptance'] as const).includes(scopeRaw as any);
+        const scopedKeys = isValidScope
           ? getRequiredLegalKeysForScope(scopeRaw as LegalAcceptanceScope)
           : ALL_LEGAL_DOCUMENT_KEYS;
         const requiredDocs = docs.filter((d) => scopedKeys.includes(d.id));
+        const privacyPolicy = docs.find((d) => d.id === 'privacy_policy') || null;
         return jsonResponse(request, env, {
           documents: requiredDocs,
           allDocuments: docs,
+          privacyPolicy,
           requiredKeys: scopedKeys,
-          consentWording: LEGAL_CONSENT_WORDING,
+          consentWording: isValidScope
+            ? getLegalConsentWordingForScope(scopeRaw as LegalAcceptanceScope)
+            : LEGAL_CONSENT_WORDING,
         });
       }
 
@@ -1169,7 +1175,13 @@ export default {
           fsListAllDocs<LegalDocumentRecord>(env, 'legalDocuments'),
         );
         const sub = input.legalAcceptance;
-        if (!sub || sub.accepted !== true || String(sub.consentWording || '').trim() !== LEGAL_CONSENT_WORDING) {
+        const acceptedWording = String(sub?.consentWording || '').trim();
+        const reqScope = input.scope || 'reacceptance';
+        if (
+          !sub ||
+          sub.accepted !== true ||
+          (acceptedWording !== getLegalConsentWordingForScope(reqScope) && acceptedWording !== LEGAL_CONSENT_WORDING)
+        ) {
           return jsonResponse(request, env, { error: 'Explicit legal acceptance confirmation is required.' }, 400);
         }
         const nowMs = Date.now();
@@ -1206,8 +1218,8 @@ export default {
             acceptedAt: nowMs,
             status: 'ACCEPTED',
             selectedPlan: String(input.selectedPlan || tenant.licenceType || tenant.packageId),
-            consentWording: LEGAL_CONSENT_WORDING,
-            scope: input.scope || 'reacceptance',
+            consentWording: acceptedWording || getLegalConsentWordingForScope(reqScope),
+            scope: reqScope,
           };
           writes.push({
             docPath: `tenants/${caller.tenantId}/legalAcceptances/${acceptanceId}`,
@@ -2095,6 +2107,7 @@ export default {
             updatedAt: nowMs,
           };
 
+          const signupConsentWording = String(input.legalAcceptance?.consentWording || getLegalConsentWordingForScope('signup')).trim();
           const legalAcceptanceBatch = legalCheck.matchedDocs.flatMap((doc) => {
             const acceptanceId = `acc_${tenantId}_${doc.id}_${nowMs}`;
             const rec: LegalAcceptanceRecord = {
@@ -2112,7 +2125,7 @@ export default {
               acceptedAt: nowMs,
               status: 'ACCEPTED',
               selectedPlan: `${packageId}:${billingCycle}`,
-              consentWording: LEGAL_CONSENT_WORDING,
+              consentWording: signupConsentWording,
               scope: 'signup',
             };
             return [
@@ -2192,6 +2205,18 @@ export default {
                 packageId,
                 status: 'SUCCESS',
                 createdAt: nowMs,
+              },
+              createOnly: true,
+            },
+            {
+              docPath: `tenants/${tenantId}/auditLogs/${crypto.randomUUID()}`,
+              data: {
+                action: 'LEGAL_TERMS_ACCEPTED',
+                details: `Accepted Terms of Service (${legalCheck.matchedDocs.map((d) => `${d.id}@${d.version}`).join(', ')}). Privacy Policy notice acknowledged${input.legalAcceptance?.privacyVersion ? ` (v${String(input.legalAcceptance.privacyVersion)})` : ''}.`,
+                user: ownerEmail,
+                userId: uid,
+                privacyAcknowledged: Boolean(input.legalAcceptance?.privacyAcknowledged ?? true),
+                timestamp: nowMs,
               },
               createOnly: true,
             },
@@ -3098,6 +3123,7 @@ export default {
         const txRef = `EXT-${tenant.id.slice(-6).toUpperCase()}-${nowMs}`;
         const acceptanceWrites: Array<{ docPath: string; data: Record<string, unknown>; createOnly?: boolean }> = [];
         const legalAcceptanceIds: string[] = [];
+        const billingConsentWording = String(input.legalAcceptance?.consentWording || getLegalConsentWordingForScope(legalScope)).trim();
         for (const doc of legalCheck.matchedDocs) {
           const acceptanceId = `acc_${tenant.id}_${doc.id}_${nowMs}_${txRef.slice(-6)}`;
           legalAcceptanceIds.push(acceptanceId);
@@ -3117,7 +3143,7 @@ export default {
             status: 'ACCEPTED',
             selectedPlan: isLifetimePurchase ? `LIFETIME_LICENCE:${packageId}` : `${packageId}:${billingCycle}`,
             purchaseRef: txRef,
-            consentWording: LEGAL_CONSENT_WORDING,
+            consentWording: billingConsentWording,
             scope: legalScope,
           };
           acceptanceWrites.push({

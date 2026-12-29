@@ -1,11 +1,11 @@
 # Database Operations & Architecture Manual
 ## MsikaFlo — Multi-Tenant Firestore & Cloudflare D1 Datastores
 
-**Document Reference:** DB-MSIKAFLO-2026-V3.0  
-**Version:** 3.0.0  
+**Document Reference:** DB-MSIKAFLO-2026-V3.1  
+**Version:** 3.1.0  
 **Developer:** Indelible Technologies  
 **Jurisdiction:** Republic of Malawi  
-**Date:** 13 December 2026
+**Date:** 29 December 2026
 
 ---
 
@@ -14,7 +14,7 @@
 MsikaFlo runs without paid relational servers or Cloud Storage egress fees by combining two datastores:
 
 1. **Google Cloud Firestore (`jefinvestment-e1fc1`, Spark Free Tier):**
-   - **Control Plane:** Root collections (`packages`, `tenants`, `storeSlugs`, `payments`, `supportTickets`, `platformConfig`, `trialPhones`, `provisioningLogs`, `platformAuditLogs`) managed by `saas-worker`.
+   - **Control Plane:** Root collections (`packages`, `tenants`, `storeSlugs`, `payments`, `supportTickets`, `platformConfig`, `legalDocuments`, `legalAcceptances`, `platformNotifications`, `trialPhones`, `provisioningLogs`, `platformAuditLogs`) managed by `saas-worker`.
    - **Tenant Data Plane:** Path-isolated tenant collections under `/tenants/{tenantId}/...`, synced offline-first via Firestore `persistentLocalCache` (`CACHE_SIZE_UNLIMITED`, `persistentMultipleTabManager`).
 2. **Cloudflare D1 SQLite (`msikaflo-passkeys`):**
    - Stores WebAuthn/FIDO2 public keys (`passkeys`) and short-lived authentication challenges (`challenges`) scoped by `tenant_id`.
@@ -26,9 +26,12 @@ MsikaFlo runs without paid relational servers or Cloud Storage egress fees by co
 ```text
 /packages/{basic | professional | enterprise}
 /storeSlugs/{slug}
-/platformConfig/billingAccounts
+/platformConfig/{billingAccounts | lifetimeConfig}
 /payments/{txRef}
 /supportTickets/{ticketId}
+/legalDocuments/{docKey}/versions/{versionId}
+/legalAcceptances/{acceptanceId}
+/platformNotifications/{notifId}
 /trialPhones/{normalizedPhone}
 /provisioningLogs/{logId}
 /platformAuditLogs/{logId}
@@ -45,6 +48,8 @@ MsikaFlo runs without paid relational servers or Cloud Storage egress fees by co
   ├── branches/{branchId}
   ├── onlineOrders/{orderId}
   ├── storefrontAnalytics/{overview|YYYY-MM-DD}
+  ├── notifications/{notifId}
+  ├── legalAcceptances/{acceptanceId}
   ├── auditLogs/{logId}
   ├── passwordRequests/{requestId}
   └── mraPayments/{paymentId}       (optional MRA annual/monthly tax ledger)
