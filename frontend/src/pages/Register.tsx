@@ -267,6 +267,7 @@ export default function Register() {
                 <option value="Retail & General">Retail &amp; General Shop</option>
                 <option value="Accessories">Accessories</option>
                 <option value="Electronics">Electronics</option>
+                <option value="Electronics & Accessories">Electronics &amp; Accessories</option>
                 <option value="Stationery & Printing">Stationery &amp; Printing</option>
                 <option value="Phones & Tech Repairs">Phones &amp; Tech Repairs</option>
                 <option value="Hardware & Auto">Hardware &amp; Auto Spares</option>
@@ -439,13 +440,14 @@ export default function Register() {
             </span>
           </p>
 
-          <div className="text-center text-xs text-slate-500 pt-2 flex items-center justify-between flex-wrap gap-2">
-            <span className="inline-flex items-center gap-1">
-              <ShieldCheck size={14} className="text-emerald-600" /> Powered by Indelible Technologies
-            </span>
+          <div className="pt-2 flex flex-col items-center justify-center text-center gap-2 text-xs text-slate-500">
             <span>
               Already registered?{' '}
               <Link to="/login" className="text-blue-600 font-bold hover:underline">Sign In</Link>
+            </span>
+            <span className="inline-flex items-center justify-center gap-1">
+              <ShieldCheck size={14} className="text-emerald-600 shrink-0" />
+              <span>Powered by Indelible Technologies</span>
             </span>
           </div>
         </form>

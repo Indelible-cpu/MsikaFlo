@@ -82,6 +82,7 @@ export default function POS() {
     if (lower === 'stationery service') return 'Stationery Services';
     if (lower === 'stationery' || lower === 'stationery items') return 'Stationery Items';
     if (lower === 'accessories' || lower === 'accessory') return 'Accessories';
+    if (lower === 'electronics & accessories' || lower === 'electronics and accessories') return 'Electronics & Accessories';
     if (lower === 'services' || lower === 'service') return 'Services';
     if (lower === 'general') return 'General';
     return cat.trim();
@@ -91,10 +92,10 @@ export default function POS() {
   const productCategories = Array.from(new Set(visibleProducts.map(p => normalizeCategory(p.category)).filter(Boolean)))
     .filter(c => servicesEnabled || (c !== 'Services' && c !== 'Stationery Services'));
   const canonicalOrder = stationeryEnabled
-    ? ['All', 'Accessories', 'Services', 'Stationery Items', 'General']
+    ? ['All', 'Accessories', 'Electronics & Accessories', 'Services', 'Stationery Items', 'General']
     : servicesEnabled
-      ? ['All', 'Accessories', 'Services', 'General']
-      : ['All', 'Accessories', 'Stationery Items', 'General'];
+      ? ['All', 'Accessories', 'Electronics & Accessories', 'Services', 'General']
+      : ['All', 'Accessories', 'Electronics & Accessories', 'Stationery Items', 'General'];
   const categories = [
     'All',
     ...canonicalOrder.filter(c => c !== 'All' && productCategories.includes(c)),
@@ -698,14 +699,14 @@ const playSound = (type: 'success' | 'error') => {
           {/* Category Tabs & Quick Action Rows */}
           {/* Mobile View: 2 structured non-scrollable rows without truncation */}
           <div className="flex flex-col gap-1.5 mb-3 md:hidden">
-            {/* Row 1: Product Categories (All, Accessories, Services, Stationery Items) - 4 equal non-scrollable columns */}
+            {/* Row 1: Product Categories - 4 equal columns wrapping cleanly */}
             <div className="grid grid-cols-4 gap-1 w-full">
               {categories.map(c => (
                 <button
                   key={c}
                   type="button"
                   onClick={() => setCatFilter(c)}
-                  className={`w-full py-2 px-1 text-center rounded-xl text-[10px] xs:text-[11px] sm:text-xs font-semibold leading-tight transition flex items-center justify-center min-h-[38px] ${
+                  className={`w-full py-1.5 px-1 text-center rounded-xl text-[10px] xs:text-[11px] sm:text-xs font-semibold leading-tight break-words transition flex items-center justify-center min-h-[38px] ${
                     catFilter === c
                       ? 'bg-primary text-white shadow-xs'
                       : 'bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-200/60'

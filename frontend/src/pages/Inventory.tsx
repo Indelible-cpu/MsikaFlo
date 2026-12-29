@@ -100,6 +100,7 @@ export default function Inventory() {
 
   const CATEGORIES = Array.from(new Set([
     'Accessories',
+    'Electronics & Accessories',
     ...(stationeryEnabled ? ['Stationery Items', 'Stationery Service'] : []),
     ...(servicesEnabled ? ['Services'] : []),
     ...products
