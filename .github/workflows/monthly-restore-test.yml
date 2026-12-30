@@ -13,10 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -34,10 +34,40 @@ jobs:
         run: |
           npm run backup-tenants
           npm run verify-backup -- ./drill-backup-out
-          FIRST_SNAP=$(ls ./drill-backup-out | grep -v '^_' | head -n 1)
+          FIRST_SNAP=$(ls ./drill-backup-out | grep -v '^_' | grep -E '\.json(\.enc)?$' | head -n 1)
           if [ -n "$FIRST_SNAP" ]; then
             npm run restore-backup -- "./drill-backup-out/${FIRST_SNAP}"
           fi
+
+      - name: Alert Security Admin on Restore Drill Failure
+        if: failure()
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          ADMIN_EMAIL: ${{ secrets.SECURITY_ALERT_EMAIL || 'indelibletechnologiesmw@gmail.com' }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM || 'MsikaFlo Security <onboarding@resend.dev>' }}
+        run: |
+          if [ -z "${RESEND_API_KEY}" ]; then
+            echo "RESEND_API_KEY not configured; skipping email failure alert."
+            exit 0
+          fi
+          node -e '
+            (async () => {
+              const res = await fetch("https://api.resend.com/emails", {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  from: process.env.EMAIL_FROM,
+                  to: [process.env.ADMIN_EMAIL],
+                  subject: "[MsikaFlo CRITICAL] Monthly Backup Restore Drill Failed",
+                  html: `<p>Monthly Backup Restoration Verification Drill run #${process.env.GITHUB_RUN_NUMBER} failed. Inspect GitHub Actions immediately.</p>`,
+                }),
+              });
+              console.log("Resend alert status:", res.status);
+            })().catch((err) => console.error("Resend alert failed:", err));
+          '
 
       - name: Cleanup Drill Output
         if: always()

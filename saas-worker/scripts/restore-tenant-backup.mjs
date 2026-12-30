@@ -212,6 +212,20 @@ async function main() {
     if (!email) continue;
     const existingAuth = await lookupAuthByEmail(env, email);
     let uid = existingAuth?.localId || '';
+    if (uid && existingAuth?.customAttributes) {
+      let existingClaims = {};
+      try {
+        existingClaims = JSON.parse(existingAuth.customAttributes);
+      } catch {
+        existingClaims = {};
+      }
+      const existingTenantId = String(existingClaims?.tenantId || '').trim();
+      if ((existingTenantId && existingTenantId !== tenantId) || existingClaims?.isSuperAdmin === true) {
+        throw new Error(
+          `Cross-tenant restore blocked: Auth account ${email} already belongs to ${existingClaims?.isSuperAdmin ? 'SUPER_ADMIN' : `tenant ${existingTenantId}`}.`,
+        );
+      }
+    }
     if (!uid) {
       const tempPw = `MsikaFlo#${crypto.randomBytes(12).toString('base64url')}`;
       uid = await adminCreateAuthUser(env, {

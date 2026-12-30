@@ -42,6 +42,7 @@ Built and maintained by **Indelible Technologies** — [indelibletechnologiesmw@
   - `/v1/auth/options` returns uniform decoy WebAuthn options for unknown emails to prevent account enumeration.
   - Rate limiting protects D1 against brute-force challenge/verification requests, and localhost origins are disabled in production unless `ALLOW_LOCALHOST_ORIGINS === 'true'`.
 - **Centralized Security Intelligence & Containment (`/admin?tab=security`):** Captures security incidents with UTC + Malawi (CAT UTC+2) timestamps, source IP, edge-estimated geo (explicitly flagged as non-GPS estimates), UA summary, target tenant/endpoint, severity, and outcome; triggers automatic temporary IP/account containment and instant deduplicated Super Admin email/push alerts with durable retry queue (`securityAlertQueue`).
+- **Firebase App Check (Free Tier reCAPTCHA v3 Ready):** [firebase.ts](file:///c:/MsikaFlo/frontend/src/lib/firebase.ts) initializes `ReCaptchaV3Provider` automatically whenever `VITE_APP_CHECK_SITE_KEY` is set in GitHub Actions Variables (`vars.VITE_APP_CHECK_SITE_KEY`) and registered in Firebase Console → App Check.
 
 ---
 
