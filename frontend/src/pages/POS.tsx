@@ -1068,8 +1068,12 @@ const playSound = (type: 'success' | 'error') => {
                       )}
                     </div>
                     {itemIssue && (
-                      <div className="mt-1 space-y-1">
-                        {itemIssue.reason !== 'BELOW_MIN_WHOLESALE_QTY' && (
+                      <div className="mt-1">
+                        {itemIssue.reason === 'BELOW_MIN_WHOLESALE_QTY' ? (
+                          <div className="text-[11px] font-semibold text-amber-700">
+                            Add {Math.max(0, (itemIssue.minQty || 1) - item.quantity)} more to meet the wholesale minimum.
+                          </div>
+                        ) : (
                           <div className="text-[11px] font-semibold text-red-700">
                             {itemIssue.message}
                           </div>
