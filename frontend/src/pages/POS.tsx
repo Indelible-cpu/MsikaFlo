@@ -191,6 +191,11 @@ export default function POS() {
     () => validateCartForSellingMode(cart.items, products, sellingMode, wholesaleEnabled),
     [cart.items, products, sellingMode, wholesaleEnabled],
   );
+  // Keep checkout validation intact while avoiding repetitive minimum-quantity warnings in the cart.
+  const visibleCartModeIssues = cartModeCheck.issues.filter(
+    (issue) => issue.reason !== 'BELOW_MIN_WHOLESALE_QTY',
+  );
+  const visibleCartModeError = visibleCartModeIssues.map((issue) => issue.message).join(' ');
 
   // Enforce Retail mode automatically if Wholesale is disabled in settings
   useEffect(() => {
@@ -556,7 +561,6 @@ const playSound = (type: 'success' | 'error') => {
     }
     if (cart.items.length === 0) {
       cart.setSellingMode(targetMode);
-      toast.success(`Switched to ${targetMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'} Mode`);
       return;
     }
     const preview = previewModeSwitch(cart.items, products, targetMode, cart.globalDiscount);
@@ -568,11 +572,6 @@ const playSound = (type: 'success' | 'error') => {
     const { targetMode, eligibleItems } = modeSwitchPreview;
     cart.replaceCartForMode(eligibleItems, targetMode);
     setModeSwitchPreview(null);
-    toast.success(`Switched to ${targetMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'} Mode`, {
-      description: eligibleItems.length === 0
-        ? 'Ineligible items were removed and the cart is now empty.'
-        : 'Cart prices have been updated for the selected selling mode.',
-    });
   };
 
   const handleAddProductToCart = (product: typeof products[number]): boolean => {
@@ -1069,7 +1068,7 @@ const playSound = (type: 'success' | 'error') => {
                   itemIssue.minQty !== undefined &&
                   (!Number.isFinite(maxAllowedQty) || maxAllowedQty >= itemIssue.minQty);
                 return (
-                <div key={item.id} className={`flex justify-between items-start border-b pb-4 ${isOverStock || itemIssue ? 'bg-red-50/80 -mx-2 px-2 py-2 rounded-lg border-red-200' : ''}`}>
+                <div key={item.id} className={`flex justify-between items-start border-b pb-4 ${isOverStock || (itemIssue && itemIssue.reason !== 'BELOW_MIN_WHOLESALE_QTY') ? 'bg-red-50/80 -mx-2 px-2 py-2 rounded-lg border-red-200' : ''}`}>
                   <div className="flex-1">
                     <h4 className="font-medium">{item.name}</h4>
                     <div className="text-sm text-gray-500">
@@ -1080,9 +1079,11 @@ const playSound = (type: 'success' | 'error') => {
                     </div>
                     {itemIssue && (
                       <div className="mt-1 space-y-1">
-                        <div className="text-[11px] font-semibold text-red-700">
-                          {itemIssue.message}
-                        </div>
+                        {itemIssue.reason !== 'BELOW_MIN_WHOLESALE_QTY' && (
+                          <div className="text-[11px] font-semibold text-red-700">
+                            {itemIssue.message}
+                          </div>
+                        )}
                         {canQuickSetMin && itemIssue.minQty && (
                           <button
                             type="button"
@@ -1429,11 +1430,11 @@ const playSound = (type: 'success' | 'error') => {
               </div>
             )}
 
-            {cart.items.length > 0 && !cartModeCheck.ok && (
+            {cart.items.length > 0 && visibleCartModeIssues.length > 0 && (
               <div className="mx-4 mt-2 p-2.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-lg text-xs font-semibold flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
                   <AlertCircle size={16} className="shrink-0 text-amber-700 mt-0.5" />
-                  <span>{cartModeCheck.error}</span>
+                  <span>{visibleCartModeError}</span>
                 </div>
                 {sellingMode === 'WHOLESALE' && (
                   <button
