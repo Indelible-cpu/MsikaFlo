@@ -41,6 +41,7 @@ export interface CustomerNotificationItem {
   readAt?: number | null;
   emailSent?: boolean;
   createdAt: number;
+  expiresAt?: number;
 }
 
 interface CustomerNotificationState {

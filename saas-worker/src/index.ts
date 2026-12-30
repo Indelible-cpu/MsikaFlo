@@ -1603,34 +1603,52 @@ export default {
         });
         await fsBatchWriteChunked(env, writes);
 
-        // Mark unread legal reacceptance notifications as read for this tenant
+        // Remove only legal notifications whose exact document/version was accepted.
+        // Any notification for a still-pending or newer version remains visible.
+        const acceptedVersions = new Set(
+          (sub.acceptedDocuments || []).map((item) => `${item.documentId}::${item.version}`),
+        );
         const existingNotifs = await fsListAllDocs<CustomerNotificationRecord>(
           env,
           `tenants/${caller.tenantId}/notifications`,
           200,
         ).catch(() => []);
-        const legalNotifs = existingNotifs.filter(
-          (n) => !n.read && (n.type === 'LEGAL_REACCEPTANCE_REQUIRED' || n.type === 'LEGAL_DOCUMENT_PUBLISHED'),
+        const acknowledgedLegalNotifs = existingNotifs.filter(
+          (n) =>
+            (n.type === 'LEGAL_REACCEPTANCE_REQUIRED' || n.type === 'LEGAL_DOCUMENT_PUBLISHED') &&
+            n.documentId &&
+            n.documentVersion &&
+            acceptedVersions.has(`${n.documentId}::${n.documentVersion}`),
         );
-        if (legalNotifs.length > 0) {
-          await fsBatchWriteChunked(
-            env,
-            legalNotifs.map((n) => ({
-              docPath: `tenants/${caller.tenantId}/notifications/${n.id}`,
-              data: { read: true, readAt: nowMs },
-            })),
-          ).catch(() => {});
-        }
+        await Promise.all(
+          acknowledgedLegalNotifs.map((n) =>
+            fsDeleteDoc(env, `tenants/${caller.tenantId}/notifications/${n.id}`).catch(() => {}),
+          ),
+        );
         return jsonResponse(request, env, { ok: true, acceptanceIds: recordedIds });
       }
 
       if (url.pathname === '/v1/tenant/notifications' && request.method === 'GET') {
         const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
-        const list = (await fsListAllDocs<CustomerNotificationRecord>(
+        const nowMs = Date.now();
+        const stored = await fsListAllDocs<CustomerNotificationRecord>(
           env,
           `tenants/${caller.tenantId}/notifications`,
           250,
-        ).catch(() => []))
+        ).catch(() => []);
+        // Expired scheduled system notices must not be returned to any device/session.
+        const expiredSystemNotices = stored.filter(
+          (n) => n.type === 'SYSTEM_UPDATE_NOTICE' && Number(n.expiresAt || 0) > 0 && Number(n.expiresAt) <= nowMs,
+        );
+        if (expiredSystemNotices.length > 0) {
+          await Promise.all(
+            expiredSystemNotices.map((n) =>
+              fsDeleteDoc(env, `tenants/${caller.tenantId}/notifications/${n.id}`).catch(() => {}),
+            ),
+          );
+        }
+        const list = stored
+          .filter((n) => !expiredSystemNotices.some((expired) => expired.id === n.id))
           .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
         return jsonResponse(request, env, {
           notifications: list,
@@ -5695,6 +5713,7 @@ export default {
             scheduledTimeLabel,
             durationMinutes,
             durationLabel,
+            expiresAt: scheduledStartAt + durationMinutes * 60 * 1000,
             usabilityMode,
             canContinueUsing,
             usabilityGuidance,
@@ -5742,6 +5761,7 @@ export default {
                 read: false,
                 readAt: null,
                 createdAt: nowMs,
+                expiresAt: scheduledStartAt + durationMinutes * 60 * 1000,
               },
               createOnly: false,
             }));

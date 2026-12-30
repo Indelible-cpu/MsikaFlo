@@ -69,6 +69,7 @@ export default function Layout() {
   const [reacceptanceBusy, setReacceptanceBusy] = useState(false);
   const [liveSystemNotice, setLiveSystemNotice] = useState<SystemUpdateNoticeItem | null>(null);
   const [popupSystemNotice, setPopupSystemNotice] = useState<SystemUpdateNoticeItem | null>(null);
+  const [systemNoticeBadgeTick, setSystemNoticeBadgeTick] = useState(0);
   const systemNotifPushedRef = useRef<string>('');
   const customerNotifications = useCustomerNotificationStore((s) => s.notifications);
   const startCustomerNotifs = useCustomerNotificationStore((s) => s.startListening);
@@ -1057,16 +1058,63 @@ export default function Layout() {
 
   const trialReminderCount = !isPlatformAdminOnly && IS_SAAS_ENABLED && subBanner.isTrial && !subBanner.isBlocked ? 1 : 0;
   const isAdmin = user?.role === 'ADMIN';
-  const tenantCustomerNotifs = useMemo(
-    () =>
-      !isPlatformAdminOnly && IS_SAAS_ENABLED && isAdmin && tenantCtx?.tenantId
-        ? customerNotifications.filter((n) => !n.tenantId || n.tenantId === tenantCtx.tenantId)
-        : [],
-    [customerNotifications, isPlatformAdminOnly, isAdmin, tenantCtx?.tenantId],
+  const tenantCustomerNotifs = useMemo(() => {
+    if (isPlatformAdminOnly || !IS_SAAS_ENABLED || !isAdmin || !tenantCtx?.tenantId) return [];
+    const now = Date.now();
+    return customerNotifications.filter((n) => {
+      if (n.tenantId && n.tenantId !== tenantCtx.tenantId) return false;
+      // Expired system-update notices are removed from the centre, not merely the unread badge.
+      if (n.type === 'SYSTEM_UPDATE_NOTICE') {
+        const expiresAt = Number(n.expiresAt || (Number(n.createdAt || 0) + 15 * 60 * 1000));
+        if (expiresAt <= now) return false;
+      }
+      // The worker marks legal notices read only after acceptance is successfully persisted.
+      // Hide those acknowledged legal notices while retaining any still-pending legal notice.
+      if ((n.type === 'LEGAL_REACCEPTANCE_REQUIRED' || n.type === 'LEGAL_DOCUMENT_PUBLISHED') && n.read) {
+        return false;
+      }
+      return true;
+    });
+  }, [customerNotifications, isPlatformAdminOnly, isAdmin, tenantCtx?.tenantId]);
+  // Re-render at the nearest system-notice expiry so the item disappears immediately
+  // even when Firestore's notification snapshot remains cached on this device.
+  useEffect(() => {
+    const now = Date.now();
+    const expiries = customerNotifications
+      .filter((n) => n.type === 'SYSTEM_UPDATE_NOTICE')
+      .map((n) => Number(n.expiresAt || (Number(n.createdAt || 0) + 15 * 60 * 1000)))
+      .filter((expiresAt) => expiresAt > now);
+    if (liveSystemNotice?.id) {
+      expiries.push(
+        Number(liveSystemNotice.scheduledStartAt || 0) +
+        Math.max(1, Number(liveSystemNotice.durationMinutes) || 15) * 60 * 1000,
+      );
+    }
+    if (expiries.length === 0) return;
+    const nextExpiry = Math.min(...expiries);
+    const timer = window.setTimeout(
+      () => setSystemNoticeBadgeTick((tick) => tick + 1),
+      Math.max(25, nextExpiry - now + 25),
+    );
+    return () => window.clearTimeout(timer);
+  }, [customerNotifications, liveSystemNotice]);
+
+  const systemNoticeWithinWindow = Boolean(
+    liveSystemNotice?.id && Date.now() < (
+      Number(liveSystemNotice.scheduledStartAt || 0) +
+      Math.max(1, Number(liveSystemNotice.durationMinutes) || 15) * 60 * 1000
+    )
   );
   const unreadCustomerNotifCount = useMemo(
-    () => tenantCustomerNotifs.filter((n) => !n.read).length,
-    [tenantCustomerNotifs],
+    () => tenantCustomerNotifs.filter((n) => {
+      if (n.read) return false;
+      if (n.type !== 'SYSTEM_UPDATE_NOTICE') return true;
+      const matchingNotice = liveSystemNotice?.id && n.id === `sys_upd_${liveSystemNotice.id}`;
+      if (matchingNotice) return systemNoticeWithinWindow;
+      const expiresAt = Number(n.expiresAt || (Number(n.createdAt || 0) + 15 * 60 * 1000));
+      return Date.now() < expiresAt;
+    }).length,
+    [tenantCustomerNotifs, liveSystemNotice, systemNoticeWithinWindow, systemNoticeBadgeTick],
   );
   const pendingCelebration = useMemo(
     () =>
@@ -1111,7 +1159,7 @@ export default function Layout() {
 
   const notificationCount = isPlatformAdminOnly
     ? unreadAdminNotifications.length
-    : (lowStockCount + overdueCreditCount + passwordRequestCount + unacknowledgedWarnings.length + pendingOnlineOrdersCount + trialReminderCount + unreadCustomerNotifCount + (pendingReacceptanceDocs.length > 0 ? 1 : 0) + (liveSystemNotice?.status === 'ACTIVE' ? 1 : 0));
+    : (lowStockCount + overdueCreditCount + passwordRequestCount + unacknowledgedWarnings.length + pendingOnlineOrdersCount + trialReminderCount + unreadCustomerNotifCount + (pendingReacceptanceDocs.length > 0 ? 1 : 0) + (systemNoticeWithinWindow ? 1 : 0));
 
   // Close mobile menu on route change
   useEffect(() => {
