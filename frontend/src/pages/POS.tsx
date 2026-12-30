@@ -7,7 +7,7 @@ import { useStationeryStore, type StationeryService } from '../store/stationeryS
 import { useSettingsStore } from '../store/settingsStore';
 import { useAuthStore } from '../store/authStore';
 import { hasFeature } from '../lib/entitlements';
-import { Search, Plus, Minus, Trash2, AlertCircle, Clock, Save, X, ScanLine, Printer, PiggyBank } from 'lucide-react';
+import { Search, Plus, Minus, Trash2, AlertCircle, Clock, Save, X, ScanLine, Printer, PiggyBank, Layers, ArrowRightLeft } from 'lucide-react';
 import ReceiptPreviewModal from '../components/ReceiptPreviewModal';
 import BarcodeScanner from '../components/BarcodeScanner';
 import { generateInvoiceNumber } from '../utils/invoiceNumber';
@@ -22,6 +22,15 @@ import {
   getMaxAllowedQuantityForCartItem,
   canIncrementCartItem,
 } from '../utils/stockValidation';
+import {
+  getMinWholesaleQty,
+  getProductPriceForMode,
+  isProductWholesaleAvailable,
+  previewModeSwitch,
+  validateCartForSellingMode,
+  type ModeSwitchPreview,
+  type SellingMode,
+} from '../utils/wholesaleUtils';
 
 export default function POS() {
   const location = useLocation();
@@ -44,10 +53,11 @@ export default function POS() {
   const [receiptData, setReceiptData] = useState<null | {
     items: CartItem[]; subtotal: number; discount: number; taxAmount: number;
     taxName: string; taxType: string; total: number; paymentMethod: string;
-    amountPaid: number; customerName?: string; customerPhone?: string; customerId?: string; invoiceNumber: string; dueDate?: string; createdAt?: number;
+    amountPaid: number; customerName?: string; customerPhone?: string; customerId?: string; invoiceNumber: string; dueDate?: string; createdAt?: number; sellingMode?: SellingMode;
   }>(null);
   const [txStatus, setTxStatus] = useState<{ type: 'success' | 'error', message: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [modeSwitchPreview, setModeSwitchPreview] = useState<ModeSwitchPreview | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const cartSectionRef = useRef<HTMLDivElement>(null);
@@ -60,7 +70,9 @@ export default function POS() {
   const { expenses } = useExpenseStore();
   const { services: stationeryServices, loadStationeryServices } = useStationeryStore();
   const settings = useSettingsStore();
-  const servicesEnabled = settings.servicesEnabled !== false;
+  const wholesaleEnabled = settings.wholesaleEnabled === true;
+  const sellingMode: SellingMode = wholesaleEnabled ? cart.sellingMode : 'RETAIL';
+  const servicesEnabled = settings.servicesEnabled !== false && sellingMode === 'RETAIL';
   const stationeryEnabled = servicesEnabled && settings.stationeryServicesEnabled !== false && hasFeature('stationeryEnabled');
   const { user } = useAuthStore();
   const { taxRate, taxName, taxType } = settings;
@@ -175,6 +187,26 @@ export default function POS() {
     [cart.items, products],
   );
 
+  const cartModeCheck = useMemo(
+    () => validateCartForSellingMode(cart.items, products, sellingMode, wholesaleEnabled),
+    [cart.items, products, sellingMode, wholesaleEnabled],
+  );
+
+  // Enforce Retail mode automatically if Wholesale is disabled in settings
+  useEffect(() => {
+    if (!wholesaleEnabled && cart.sellingMode === 'WHOLESALE') {
+      if (cart.items.length === 0) {
+        cart.setSellingMode('RETAIL');
+      } else {
+        const preview = previewModeSwitch(cart.items, products, 'RETAIL', cart.globalDiscount);
+        cart.replaceCartForMode(preview.eligibleItems, 'RETAIL');
+        toast.warning('Wholesale mode was disabled in Business Settings', {
+          description: 'Cart has been switched to Retail mode and prices recalculated.',
+        });
+      }
+    }
+  }, [wholesaleEnabled, cart.sellingMode, cart.items.length, products]);
+
   // Load stationery services (when enabled) and products when POS mounts
   useEffect(() => {
     loadProducts();
@@ -256,6 +288,14 @@ const playSound = (type: 'success' | 'error') => {
       return;
     }
 
+    const modeCheck = validateCartForSellingMode(cart.items, products, sellingMode, wholesaleEnabled);
+    if (!modeCheck.ok) {
+      playSound('error');
+      setTxStatus({ type: 'error', message: modeCheck.error || 'One or more cart items do not qualify for the active selling mode.' });
+      toast.error(`${sellingMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'} validation failed`, { description: modeCheck.error });
+      return;
+    }
+
     if (paymentMethod === 'CREDIT') {
       if (!customerName.trim() || !customerPhone.trim()) {
         playSound('error');
@@ -328,6 +368,7 @@ const playSound = (type: 'success' | 'error') => {
       await addSale({
         createdAt: txTimestamp,
         invoiceNumber,
+        sellingMode,
         cashier: useAuthStore.getState().user?.name || 'Staff',
         items: cartSnapshot.map(i => {
           const itemObj: Record<string, any> = {
@@ -336,6 +377,7 @@ const playSound = (type: 'success' | 'error') => {
             unitPrice: i.unitPrice,
             costPrice: i.costPrice || 0,
             productId: i.id,
+            pricingMode: sellingMode,
             isService: !!i.isService,
             isOther: !!i.isOther,
           };
@@ -384,6 +426,7 @@ const playSound = (type: 'success' | 'error') => {
         dueDate: creditDue,
         invoiceNumber,
         createdAt: txTimestamp,
+        sellingMode,
       });
 
       const actuallyOnline =
@@ -436,6 +479,7 @@ const playSound = (type: 'success' | 'error') => {
           customerId: creditCustId,
           dueDate: creditDue,
           invoiceNumber,
+          sellingMode,
         });
         toast.success('Sale saved (Offline)', {
           description: 'No internet detected. Sale stored locally and will sync automatically.'
@@ -468,7 +512,7 @@ const playSound = (type: 'success' | 'error') => {
       showHeldCarts,
       setShowHeldCarts,
       isSubmitting,
-      canSell: cart.items.length > 0 && !isSubmitting && cartStockCheck.ok,
+      canSell: cart.items.length > 0 && !isSubmitting && cartStockCheck.ok && cartModeCheck.ok,
       searchInputRef,
       receiptData,
       handleHoldCart,
@@ -504,29 +548,87 @@ const playSound = (type: 'success' | 'error') => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  const handleRequestModeSwitch = (targetMode: SellingMode) => {
+    if (targetMode === sellingMode) return;
+    if (targetMode === 'WHOLESALE' && !wholesaleEnabled) {
+      toast.error('Wholesale is disabled', { description: 'Enable Wholesale Selling in Business Settings first.' });
+      return;
+    }
+    if (cart.items.length === 0) {
+      cart.setSellingMode(targetMode);
+      toast.success(`Switched to ${targetMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'} Mode`);
+      return;
+    }
+    const preview = previewModeSwitch(cart.items, products, targetMode, cart.globalDiscount);
+    setModeSwitchPreview(preview);
+  };
+
+  const handleConfirmModeSwitch = () => {
+    if (!modeSwitchPreview) return;
+    const { targetMode, eligibleItems } = modeSwitchPreview;
+    cart.replaceCartForMode(eligibleItems, targetMode);
+    setModeSwitchPreview(null);
+    toast.success(`Switched to ${targetMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'} Mode`, {
+      description: eligibleItems.length === 0
+        ? 'Ineligible items were removed and the cart is now empty.'
+        : 'Cart prices have been updated for the selected selling mode.',
+    });
+  };
+
+  const handleAddProductToCart = (product: typeof products[number]): boolean => {
+    const modePrice = getProductPriceForMode(product, sellingMode);
+    if (modePrice === null) {
+      playSound('error');
+      toast.error(
+        sellingMode === 'WHOLESALE' ? 'No Wholesale Price' : 'Wholesale Only Product',
+        {
+          description: sellingMode === 'WHOLESALE'
+            ? `"${product.name}" is configured for Retail Only and cannot be added in Wholesale mode.`
+            : `"${product.name}" is configured for Wholesale Only. Switch to Wholesale mode to sell it.`,
+        },
+      );
+      return false;
+    }
+
+    const inCartDemand = getInCartDemandForProduct(product.id, cart.items);
+    const availableStock = Math.max(0, Number(product.stock) || 0);
+    if (!product.isService && (availableStock <= 0 || inCartDemand >= availableStock)) {
+      playSound('error');
+      toast.error('Insufficient stock', {
+        description: availableStock <= 0
+          ? `${product.name} is out of stock.`
+          : `Maximum available (${availableStock}) already in cart.`,
+      });
+      return false;
+    }
+
+    const minWholesaleQty = sellingMode === 'WHOLESALE' ? getMinWholesaleQty(product) : null;
+    const res = cart.addItem({
+      id: product.id,
+      name: product.name,
+      sku: product.sku,
+      unitPrice: modePrice,
+      costPrice: product.costPrice || 0,
+      quantity: 1,
+      discount: 0,
+      isService: product.isService,
+      pricingMode: sellingMode,
+      minWholesaleQty,
+    });
+    if (!res.ok) {
+      playSound('error');
+      toast.error('Stock limit reached', { description: res.error });
+      return false;
+    }
+    return true;
+  };
+
   const handleBarcodeScan = (scannedSku: string) => {
     // Find the product that matches the SKU exactly
     const product = products.find(p => p.sku === scannedSku);
     if (product) {
-      if (!product.isService && (product.stock ?? 0) <= 0) {
-        toast.error('Out of stock', { description: `${product.name} has 0 stock remaining.` });
-      } else {
-        const res = cart.addItem({
-          id: product.id,
-          name: product.name,
-          sku: product.sku,
-          unitPrice: product.sellingPrice,
-          costPrice: product.costPrice || 0,
-          quantity: 1,
-          discount: 0,
-          isService: product.isService,
-        });
-        if (!res.ok) {
-          playSound('error');
-          toast.error('Stock limit reached', { description: res.error });
-        } else {
-          toast.success('Added to cart', { description: product.name });
-        }
+      if (handleAddProductToCart(product)) {
+        toast.success('Added to cart', { description: product.name });
       }
     } else {
       toast.error('Product not found', { description: `No product matches SKU: ${scannedSku}` });
@@ -569,8 +671,36 @@ const playSound = (type: 'success' | 'error') => {
 
   return (
     <div className="flex h-full flex-col p-1.5 sm:p-3 md:p-4 bg-background">
-      <div className="flex items-center justify-between mb-2 md:mb-4 px-1 sm:px-0">
-        <h1 className="text-xl md:text-3xl font-bold text-primary">Point of Sale</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 md:mb-4 px-1 sm:px-0">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-xl md:text-3xl font-bold text-primary">Point of Sale</h1>
+          {wholesaleEnabled && (
+            <div className="inline-flex items-center bg-gray-100 border border-gray-200 rounded-xl p-1 shadow-xs" role="group" aria-label="Selling Mode">
+              <button
+                type="button"
+                onClick={() => handleRequestModeSwitch('RETAIL')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold tracking-wide transition cursor-pointer ${
+                  sellingMode === 'RETAIL'
+                    ? 'bg-primary text-white shadow-sm'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                RETAIL
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRequestModeSwitch('WHOLESALE')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold tracking-wide transition flex items-center gap-1 cursor-pointer ${
+                  sellingMode === 'WHOLESALE'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-gray-600 hover:text-indigo-700'
+                }`}
+              >
+                <Layers size={13} /> WHOLESALE
+              </button>
+            </div>
+          )}
+        </div>
         {/* Manual savings target button — tap to see today's remittance without waiting for notification */}
         {settings.dailySavingsEnabled !== false && (
           <button
@@ -784,43 +914,61 @@ const playSound = (type: 'success' | 'error') => {
                   const inCartDemand = getInCartDemandForProduct(product.id, cart.items);
                   const availableStock = Math.max(0, Number(product.stock) || 0);
                   const outOfStock = !product.isService && (availableStock <= 0 || inCartDemand >= availableStock);
+                  const modePrice = getProductPriceForMode(product, sellingMode);
+                  const isModeEligible = modePrice !== null;
+                  const minWsQty = sellingMode === 'WHOLESALE' ? getMinWholesaleQty(product) : 1;
+                  const isDisabled = outOfStock || !isModeEligible;
+                  const hasWholesaleOpt = wholesaleEnabled && isProductWholesaleAvailable(product);
                   return (
                     <button
                       type="button"
                       key={product.id}
-                      disabled={outOfStock}
+                      disabled={isDisabled}
                       onClick={() => {
-                        if (outOfStock) {
-                          playSound('error');
-                          toast.error('Insufficient stock', {
-                            description: availableStock <= 0
-                              ? `${product.name} is out of stock.`
-                              : `Maximum available (${availableStock}) already in cart.`,
-                          });
-                          return;
+                        if (handleAddProductToCart(product)) {
+                          setSearchTerm('');
                         }
-                        const res = cart.addItem({ id: product.id, name: product.name, sku: product.sku, unitPrice: product.sellingPrice, costPrice: product.costPrice || 0, quantity: 1, discount: 0, isService: product.isService });
-                        if (!res.ok) {
-                          playSound('error');
-                          toast.error('Stock limit reached', { description: res.error });
-                          return;
-                        }
-                        setSearchTerm('');
                       }}
-                      className={`border p-3 rounded-lg flex flex-col justify-between h-32 text-left transition ${
-                        outOfStock
-                          ? 'opacity-50 cursor-not-allowed bg-gray-50'
-                          : 'cursor-pointer hover:border-primary hover:shadow-md bg-white'
+                      className={`border p-3 rounded-lg flex flex-col justify-between h-36 text-left transition ${
+                        !isModeEligible
+                          ? 'opacity-60 cursor-not-allowed bg-gray-50 border-dashed border-gray-300'
+                          : outOfStock
+                            ? 'opacity-50 cursor-not-allowed bg-gray-50'
+                            : sellingMode === 'WHOLESALE'
+                              ? 'cursor-pointer hover:border-indigo-500 hover:shadow-md bg-white border-indigo-100'
+                              : 'cursor-pointer hover:border-primary hover:shadow-md bg-white'
                       }`}
                     >
                       <div className="w-full">
-                        <h3 className="font-semibold text-sm line-clamp-2">{product.name}</h3>
+                        <div className="flex items-start justify-between gap-1">
+                          <h3 className="font-semibold text-sm line-clamp-2">{product.name}</h3>
+                          {hasWholesaleOpt && sellingMode === 'RETAIL' && (
+                            <span className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              WS
+                            </span>
+                          )}
+                        </div>
                         <span className="text-xs text-gray-500">{product.sku}</span>
                       </div>
-                      <div className="flex justify-between items-end w-full">
-                        <div className="font-bold text-primary text-sm">{settings.currency} {product.sellingPrice.toLocaleString()}</div>
+                      <div className="flex justify-between items-end w-full gap-1">
+                        <div>
+                          {isModeEligible ? (
+                            <div className={`font-bold text-sm ${sellingMode === 'WHOLESALE' ? 'text-indigo-700' : 'text-primary'}`}>
+                              {settings.currency} {modePrice.toLocaleString()}
+                            </div>
+                          ) : (
+                            <span className="inline-block text-[11px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                              {sellingMode === 'WHOLESALE' ? 'Retail Only' : 'Wholesale Only'}
+                            </span>
+                          )}
+                          {isModeEligible && sellingMode === 'WHOLESALE' && minWsQty > 1 && (
+                            <div className="text-[10px] font-semibold text-indigo-600">
+                              Min: {minWsQty} {product.unit || 'pcs'}
+                            </div>
+                          )}
+                        </div>
                         {!product.isService && (
-                          <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                          <span className={`px-2 py-0.5 rounded-full text-xs font-semibold shrink-0 ${
                             (!product.isEquipment && product.stock <= product.reorderLevel) ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'
                           }`}>
                             {product.isEquipment ? `Asset: ${product.stock}` : `${product.stock} in stock`}
@@ -828,7 +976,7 @@ const playSound = (type: 'success' | 'error') => {
                         )}
                         {product.isService && <span className="text-xs bg-purple-100 text-purple-600 px-1.5 py-0.5 rounded-full">Service</span>}
                       </div>
-                      {outOfStock && (
+                      {outOfStock && isModeEligible && (
                         <div className="text-xs text-red-500 font-semibold text-center w-full">
                           {availableStock <= 0 ? 'Out of Stock' : `Max in Cart (${inCartDemand}/${availableStock})`}
                         </div>
@@ -880,8 +1028,19 @@ const playSound = (type: 'success' | 'error') => {
         
         {/* Cart & Checkout Area */}
         <div ref={cartSectionRef} className="w-full lg:w-[400px] bg-card rounded-lg shadow border flex flex-col flex-shrink-0 min-h-[600px] lg:min-h-0">
-          <div className="p-4 border-b bg-gray-50 rounded-t-lg flex justify-between items-center">
-            <h2 className="font-bold text-lg">Current Sale</h2>
+          <div className={`p-4 border-b rounded-t-lg flex justify-between items-center ${sellingMode === 'WHOLESALE' ? 'bg-indigo-50/80 border-indigo-200' : 'bg-gray-50'}`}>
+            <div className="flex items-center gap-2">
+              <h2 className="font-bold text-lg">Current Sale</h2>
+              {wholesaleEnabled && (
+                <span className={`text-[11px] font-extrabold px-2 py-0.5 rounded-full border ${
+                  sellingMode === 'WHOLESALE'
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-blue-100 text-blue-800 border-blue-200'
+                }`}>
+                  {sellingMode === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL'}
+                </span>
+              )}
+            </div>
             <div className="flex gap-2">
               {cart.heldCarts.length > 0 && (
                 <button 
@@ -904,11 +1063,40 @@ const playSound = (type: 'success' | 'error') => {
                 const canIncrement = canIncrementCartItem(item, cart.items, products);
                 const isOverStock = Number.isFinite(maxAllowedQty) && item.quantity > maxAllowedQty;
                 const isAtStockLimit = Number.isFinite(maxAllowedQty) && item.quantity >= maxAllowedQty;
+                const itemIssue = cartModeCheck.issues.find((iss) => iss.itemId === item.id);
+                const canQuickSetMin =
+                  itemIssue?.reason === 'BELOW_MIN_WHOLESALE_QTY' &&
+                  itemIssue.minQty !== undefined &&
+                  (!Number.isFinite(maxAllowedQty) || maxAllowedQty >= itemIssue.minQty);
                 return (
-                <div key={item.id} className={`flex justify-between items-start border-b pb-4 ${isOverStock ? 'bg-red-50/80 -mx-2 px-2 py-2 rounded-lg border-red-200' : ''}`}>
+                <div key={item.id} className={`flex justify-between items-start border-b pb-4 ${isOverStock || itemIssue ? 'bg-red-50/80 -mx-2 px-2 py-2 rounded-lg border-red-200' : ''}`}>
                   <div className="flex-1">
                     <h4 className="font-medium">{item.name}</h4>
-                    <div className="text-sm text-gray-500">{settings.currency} {item.unitPrice.toLocaleString()}</div>
+                    <div className="text-sm text-gray-500">
+                      {settings.currency} {item.unitPrice.toLocaleString()}
+                      {sellingMode === 'WHOLESALE' && item.minWholesaleQty && item.minWholesaleQty > 1 && (
+                        <span className="ml-2 text-[11px] font-semibold text-indigo-700">(Min {item.minWholesaleQty})</span>
+                      )}
+                    </div>
+                    {itemIssue && (
+                      <div className="mt-1 space-y-1">
+                        <div className="text-[11px] font-semibold text-red-700">
+                          {itemIssue.message}
+                        </div>
+                        {canQuickSetMin && itemIssue.minQty && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = cart.updateQuantity(item.id, itemIssue.minQty!);
+                              if (!res.ok) toast.error('Cannot set minimum quantity', { description: res.error });
+                            }}
+                            className="text-[11px] font-bold px-2 py-0.5 rounded bg-indigo-600 text-white hover:bg-indigo-700 transition"
+                          >
+                            Set Qty to {itemIssue.minQty}
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {isAtStockLimit && (
                       <div className={`text-[11px] font-semibold mt-0.5 ${isOverStock ? 'text-red-600' : 'text-amber-600'}`}>
                         {isOverStock
@@ -1241,6 +1429,24 @@ const playSound = (type: 'success' | 'error') => {
               </div>
             )}
 
+            {cart.items.length > 0 && !cartModeCheck.ok && (
+              <div className="mx-4 mt-2 p-2.5 bg-amber-50 border border-amber-300 text-amber-900 rounded-lg text-xs font-semibold flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle size={16} className="shrink-0 text-amber-700 mt-0.5" />
+                  <span>{cartModeCheck.error}</span>
+                </div>
+                {sellingMode === 'WHOLESALE' && (
+                  <button
+                    type="button"
+                    onClick={() => handleRequestModeSwitch('RETAIL')}
+                    className="shrink-0 px-2 py-1 rounded bg-amber-700 text-white text-[11px] font-bold hover:bg-amber-800 transition"
+                  >
+                    Use Retail
+                  </button>
+                )}
+              </div>
+            )}
+
             <div ref={cartActionsRef} className="p-4 border-t grid grid-cols-3 gap-2 bg-gray-100 rounded-b-lg">
               <button 
                 onClick={cart.clearCart}
@@ -1265,7 +1471,7 @@ const playSound = (type: 'success' | 'error') => {
                 className={`p-3 text-white rounded-lg font-bold transition shadow-md disabled:opacity-50 disabled:cursor-not-allowed flex flex-col items-center justify-center gap-1 ${
                   paymentMethod === 'CREDIT' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-primary hover:bg-blue-700'
                 }`}
-                disabled={cart.items.length === 0 || isSubmitting || !cartStockCheck.ok}
+                disabled={cart.items.length === 0 || isSubmitting || !cartStockCheck.ok || !cartModeCheck.ok}
               >
                 <span>{isSubmitting ? 'Processing...' : paymentMethod === 'CREDIT' ? 'Complete Credit Sale' : 'Pay Now'}</span>
                 <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded text-white font-normal">F8</span>
@@ -1297,7 +1503,12 @@ const playSound = (type: 'success' | 'error') => {
                   <div key={hc.id} className="border rounded-lg p-3 hover:border-primary transition group">
                     <div className="flex justify-between items-start mb-2">
                       <div>
-                        <div className="font-bold">{hc.name}</div>
+                        <div className="font-bold flex items-center gap-2">
+                          <span>{hc.name}</span>
+                          {hc.sellingMode === 'WHOLESALE' && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700">Wholesale</span>
+                          )}
+                        </div>
                         <div className="text-xs text-gray-500">{new Date(hc.timestamp).toLocaleTimeString()} - {hc.items.length} items</div>
                       </div>
                       <div className="font-bold text-primary">{settings.currency} {(hc.items.reduce((s, i) => s + (i.unitPrice * i.quantity) - i.discount, 0) - hc.globalDiscount).toLocaleString()}</div>
@@ -1381,6 +1592,83 @@ const playSound = (type: 'success' | 'error') => {
                 Dismiss
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Mode Switch Review Modal */}
+      {modeSwitchPreview && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={() => setModeSwitchPreview(null)}>
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border" onClick={e => e.stopPropagation()}>
+            <div className="p-4 border-b bg-gray-50 flex items-center justify-between">
+              <div className="flex items-center gap-2 font-bold text-gray-900">
+                <ArrowRightLeft size={18} className="text-indigo-600" />
+                <span>Switch to {modeSwitchPreview.targetMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'} Mode?</span>
+              </div>
+              <button onClick={() => setModeSwitchPreview(null)} className="text-gray-400 hover:text-gray-600 p-1 rounded-full">
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-sm">
+              <p className="text-gray-600">
+                Switching modes will recalculate prices for all items currently in your cart.
+              </p>
+
+              <div className="grid grid-cols-2 gap-3 bg-gray-50 border rounded-xl p-3">
+                <div>
+                  <div className="text-[11px] uppercase font-semibold text-gray-500">Current Total</div>
+                  <div className="font-bold text-gray-800">{settings.currency} {modeSwitchPreview.currentTotal.toLocaleString()}</div>
+                </div>
+                <div>
+                  <div className="text-[11px] uppercase font-semibold text-indigo-600">New Total</div>
+                  <div className="font-bold text-indigo-700">{settings.currency} {modeSwitchPreview.nextTotalAllCompatible.toLocaleString()}</div>
+                </div>
+              </div>
+
+              {modeSwitchPreview.ineligibleItems.length > 0 && (
+                <div className="bg-red-50 border border-red-200 rounded-xl p-3 space-y-1.5">
+                  <div className="text-xs font-bold text-red-800">
+                    {modeSwitchPreview.ineligibleItems.length} item(s) cannot be sold in {modeSwitchPreview.targetMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'} mode and will be removed:
+                  </div>
+                  <ul className="text-xs text-red-700 list-disc pl-4 space-y-0.5">
+                    {modeSwitchPreview.ineligibleItems.map(({ item, reason }) => (
+                      <li key={item.id}><strong>{item.name}</strong> — {reason}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {modeSwitchPreview.belowMinQtyItems.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-1.5">
+                  <div className="text-xs font-bold text-amber-900">
+                    Minimum wholesale quantity required after switching:
+                  </div>
+                  <ul className="text-xs text-amber-800 list-disc pl-4 space-y-0.5">
+                    {modeSwitchPreview.belowMinQtyItems.map(({ item, minQty }) => (
+                      <li key={item.id}><strong>{item.name}</strong>: currently {item.quantity}, needs at least {minQty}.</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t bg-gray-50 flex gap-3 justify-end">
+              <button
+                type="button"
+                onClick={() => setModeSwitchPreview(null)}
+                className="px-4 py-2 border rounded-xl text-sm font-semibold text-gray-700 hover:bg-gray-100 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmModeSwitch}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold transition shadow-sm"
+              >
+                Confirm &amp; Recalculate
+              </button>
+            </div>
           </div>
         </div>
       )}

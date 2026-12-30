@@ -219,8 +219,10 @@ export default function Storefront() {
   }, [retryCount, activeSlug]);
 
   // Combine products and stationery services (when enabled) into a unified storefront catalog
+  // Public storefront is Retail-only: exclude equipment and wholesale-only products
   const catalogItems = useMemo<Product[]>(() => {
-    const visibleProducts = servicesEnabled ? products : products.filter((p) => !p.isService);
+    const visibleProducts = (servicesEnabled ? products : products.filter((p) => !p.isService))
+      .filter((p) => !p.isEquipment && p.retailAvailable !== false);
     if (!stationeryEnabled) return visibleProducts;
 
     const stationeryAsProducts: Product[] = activeServices.map((svc) => ({

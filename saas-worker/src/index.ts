@@ -1858,8 +1858,9 @@ export default {
         const stationeryServicesEnabled = servicesEnabled && settingsDoc?.stationeryServicesEnabled !== false;
 
         // Strip costPrice and internal warehouse fields before returning to public visitors
+        // Public storefront is Retail-only: exclude equipment and wholesale-only products
         const publicProducts = rawProducts
-          .filter((p) => !p.isEquipment && (servicesEnabled || !p.isService))
+          .filter((p) => !p.isEquipment && p.retailAvailable !== false && (servicesEnabled || !p.isService))
           .map((p) => ({
             id: p.id,
             name: p.name || 'Unnamed Item',
@@ -1993,8 +1994,8 @@ export default {
             });
           } else {
             const product = productMap.get(itemId);
-            if (!product || product.isEquipment) {
-              return jsonResponse(request, env, { error: `Product "${itemId}" is unavailable.` }, 400);
+            if (!product || product.isEquipment || product.retailAvailable === false) {
+              return jsonResponse(request, env, { error: `Product "${itemId}" is unavailable for retail online ordering.` }, 400);
             }
             if (!product.isService) {
               const available = Number(product.stock) || 0;
@@ -3061,6 +3062,20 @@ export default {
         if (!Array.isArray(saleInput.items) || saleInput.items.length === 0) {
           return jsonResponse(request, env, { error: 'Sale must include at least one line item.' }, 400);
         }
+        const sellingMode = String(saleInput.sellingMode || '').toUpperCase() === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL';
+        const settingsDoc = await fsGetDoc<Record<string, any>>(env, `tenants/${caller.tenantId}/settings/global`).catch(() => null);
+
+        if (sellingMode === 'WHOLESALE') {
+          const isWholesaleActive = settingsDoc?.wholesaleEnabled === true;
+          const isPreDisableOfflineSale =
+            typeof saleInput.createdAt === 'number' &&
+            typeof settingsDoc?.wholesaleDisabledAt === 'number' &&
+            saleInput.createdAt < settingsDoc.wholesaleDisabledAt;
+          if (!isWholesaleActive && !isPreDisableOfflineSale) {
+            return jsonResponse(request, env, { error: 'Wholesale selling is not enabled for this business.' }, 403);
+          }
+        }
+
         for (const item of saleInput.items) {
           const qty = Number(item?.quantity);
           if (!Number.isFinite(qty) || qty <= 0) {
@@ -3077,6 +3092,18 @@ export default {
             if (!Number.isFinite(disc) || disc < 0) {
               return jsonResponse(request, env, { error: 'Sale item discount must be non-negative.' }, 400);
             }
+          }
+          const rawItemPid = String(item?.productId || item?.id || '').trim();
+          const isServiceOrCustomItem =
+            Boolean(item?.isService) ||
+            Boolean(item?.isOther) ||
+            Boolean(item?.isStationeryService) ||
+            rawItemPid.startsWith('stationery_') ||
+            rawItemPid.startsWith('other_');
+          if (sellingMode === 'WHOLESALE' && isServiceOrCustomItem) {
+            return jsonResponse(request, env, {
+              error: `Item "${String(item?.name || rawItemPid || 'Service')}" is a service/custom item and is only available in Retail mode.`,
+            }, 400);
           }
         }
         const saleTotal = Number(saleInput.total);
@@ -3101,12 +3128,25 @@ export default {
         }
 
         const demandMap = computePhysicalDemand(saleInput);
+        const lineProductIds = Array.from(
+          new Set(
+            saleInput.items
+              .filter((item: any) => {
+                const pid = String(item?.productId || item?.id || '').trim();
+                return pid && !item?.isOther && !item?.isStationeryService && !pid.startsWith('other_') && !pid.startsWith('stationery_');
+              })
+              .map((item: any) => String(item.productId || item.id).trim()),
+          ),
+        );
+        const allProductIdsToRead = Array.from(new Set([...demandMap.keys(), ...lineProductIds]));
+
         const { syncStatus: _ignoredSync, backupAt: _ignoredBackup, ...cleanSaleInput } = saleInput;
         const nowMs = Date.now();
         const canonicalSale: Record<string, unknown> = {
           ...cleanSaleInput,
           id: saleId,
           branchId: requestedBranch,
+          sellingMode,
           status: 'completed',
           createdAt: typeof cleanSaleInput.createdAt === 'number' ? cleanSaleInput.createdAt : nowMs,
           recordedByUid: caller.uid,
@@ -3117,15 +3157,84 @@ export default {
           const tx = await fsBeginTransaction(env);
           try {
             const demandEntries = Array.from(demandMap.entries());
-            const [existingSale, ...productDocs] = await Promise.all([
+            const [existingSale, ...fetchedProductDocs] = await Promise.all([
               fsGetDocTx<any>(env, `tenants/${caller.tenantId}/sales/${saleId}`, tx),
-              ...demandEntries.map(([productId]) =>
+              ...allProductIdsToRead.map((productId) =>
                 fsGetDocTx<any>(env, `tenants/${caller.tenantId}/products/${productId}`, tx),
               ),
             ]);
             if (existingSale) {
               await fsRollbackTx(env, tx);
               return jsonResponse(request, env, { ok: true, id: saleId, alreadyExists: true }, 200);
+            }
+
+            const txProductMap = new Map<string, any>();
+            for (let i = 0; i < allProductIdsToRead.length; i++) {
+              txProductMap.set(allProductIdsToRead[i], fetchedProductDocs[i]);
+            }
+
+            // Validate selling mode eligibility, minimum wholesale qty, and price integrity
+            const saleCreatedAt = typeof canonicalSale.createdAt === 'number' ? canonicalSale.createdAt : nowMs;
+            for (const item of saleInput.items) {
+              const pid = String(item?.productId || item?.id || '').trim();
+              if (!pid || item?.isOther || item?.isStationeryService || pid.startsWith('other_') || pid.startsWith('stationery_')) {
+                continue;
+              }
+              const prod = txProductMap.get(pid);
+              if (!prod) continue;
+              const isPreEditOfflineSale = typeof prod.updatedAt === 'number' && saleCreatedAt < prod.updatedAt;
+              if (isPreEditOfflineSale) continue;
+
+              const itemQty = Number(item?.quantity) || 0;
+              const itemPrice = Number(item?.unitPrice);
+
+              if (sellingMode === 'WHOLESALE') {
+                if (prod.isService || prod.isEquipment) {
+                  await fsRollbackTx(env, tx);
+                  return jsonResponse(request, env, {
+                    error: 'MODE_NOT_ELIGIBLE',
+                    message: `"${prod.name || pid}" is only available for Retail sales.`,
+                  }, 400);
+                }
+                const hasWs = prod.wholesaleAvailable === true && typeof prod.wholesalePrice === 'number' && Number.isFinite(prod.wholesalePrice);
+                if (!hasWs) {
+                  await fsRollbackTx(env, tx);
+                  return jsonResponse(request, env, {
+                    error: 'WHOLESALE_PRICE_MISSING',
+                    message: `"${prod.name || pid}" does not have wholesale pricing configured.`,
+                  }, 400);
+                }
+                const minWsQty = typeof prod.minWholesaleQty === 'number' && prod.minWholesaleQty > 1 ? Math.floor(prod.minWholesaleQty) : 1;
+                if (itemQty < minWsQty) {
+                  await fsRollbackTx(env, tx);
+                  return jsonResponse(request, env, {
+                    error: 'WHOLESALE_MIN_QTY_NOT_MET',
+                    message: `"${prod.name || pid}" requires a minimum wholesale quantity of ${minWsQty} (requested ${itemQty}).`,
+                  }, 400);
+                }
+                if (Number.isFinite(itemPrice) && Math.abs(itemPrice - Number(prod.wholesalePrice)) > 0.01) {
+                  await fsRollbackTx(env, tx);
+                  return jsonResponse(request, env, {
+                    error: 'PRICE_MISMATCH',
+                    message: `Wholesale price mismatch for "${prod.name || pid}". Expected ${prod.wholesalePrice}, got ${itemPrice}.`,
+                  }, 400);
+                }
+              } else {
+                if (!prod.isService && prod.retailAvailable === false) {
+                  await fsRollbackTx(env, tx);
+                  return jsonResponse(request, env, {
+                    error: 'RETAIL_NOT_AVAILABLE',
+                    message: `"${prod.name || pid}" is configured for Wholesale Only and cannot be sold at Retail.`,
+                  }, 400);
+                }
+                if (!prod.isService && typeof prod.sellingPrice === 'number' && Number.isFinite(itemPrice) && Math.abs(itemPrice - Number(prod.sellingPrice)) > 0.01) {
+                  await fsRollbackTx(env, tx);
+                  return jsonResponse(request, env, {
+                    error: 'PRICE_MISMATCH',
+                    message: `Retail price mismatch for "${prod.name || pid}". Expected ${prod.sellingPrice}, got ${itemPrice}.`,
+                  }, 400);
+                }
+              }
             }
 
             const shortages: Array<{ productId: string; name: string; available: number; requested: number }> = [];
@@ -3145,7 +3254,7 @@ export default {
 
             for (let i = 0; i < demandEntries.length; i++) {
               const [productId, requestedQty] = demandEntries[i];
-              const prod = productDocs[i];
+              const prod = txProductMap.get(productId);
               if (!prod) {
                 await fsRollbackTx(env, tx);
                 return jsonResponse(request, env, {
@@ -3468,14 +3577,38 @@ export default {
         }
         const body = await readJsonBody<Record<string, any>>(request, 512 * 1024);
         const name = String(body.name || '').trim().slice(0, 160);
-        const price = Number(body.sellingPrice ?? body.price);
+        const isService = Boolean(body.isService);
+        const isEquipment = Boolean(body.isEquipment);
+        const retailAvailable = isEquipment ? false : (isService ? true : body.retailAvailable !== false);
+        const wholesaleAvailable = !isService && !isEquipment && body.wholesaleAvailable === true;
+        const price = retailAvailable ? Number(body.sellingPrice ?? body.price ?? 0) : 0;
+        const wholesalePriceRaw = body.wholesalePrice !== undefined && body.wholesalePrice !== null && body.wholesalePrice !== ''
+          ? Number(body.wholesalePrice)
+          : null;
+        const minWholesaleQtyRaw = body.minWholesaleQty !== undefined && body.minWholesaleQty !== null && body.minWholesaleQty !== ''
+          ? Number(body.minWholesaleQty)
+          : null;
         const costPrice = Number(body.costPrice ?? 0);
         const stock = Number(body.stock ?? 0);
         const callerBranch = String(callerUser?.branchId || 'main');
         const branchId = liveRole === 'ADMIN' ? String(body.branchId || callerBranch) : callerBranch;
-        if (!name || !Number.isFinite(price) || price < 0 || !Number.isFinite(costPrice) || costPrice < 0 || !Number.isFinite(stock) || stock < 0) {
-          return jsonResponse(request, env, { error: 'Valid product name and non-negative prices/stock are required.' }, 400);
+        if (!name || !Number.isFinite(costPrice) || costPrice < 0 || !Number.isFinite(stock) || stock < 0) {
+          return jsonResponse(request, env, { error: 'Valid product name and non-negative cost/stock are required.' }, 400);
         }
+        if (!isEquipment && !retailAvailable && !wholesaleAvailable) {
+          return jsonResponse(request, env, { error: 'Product must be enabled for Retail, Wholesale, or both.' }, 400);
+        }
+        if (retailAvailable && (!Number.isFinite(price) || price < 0)) {
+          return jsonResponse(request, env, { error: 'Retail selling price must be non-negative.' }, 400);
+        }
+        if (wholesaleAvailable && (wholesalePriceRaw === null || !Number.isFinite(wholesalePriceRaw) || wholesalePriceRaw < 0)) {
+          return jsonResponse(request, env, { error: 'Wholesale selling price must be a valid non-negative number.' }, 400);
+        }
+        if (minWholesaleQtyRaw !== null && (!Number.isFinite(minWholesaleQtyRaw) || minWholesaleQtyRaw < 1)) {
+          return jsonResponse(request, env, { error: 'Minimum wholesale quantity must be at least 1.' }, 400);
+        }
+        const wholesalePrice = wholesaleAvailable && wholesalePriceRaw !== null ? wholesalePriceRaw : null;
+        const minWholesaleQty = wholesaleAvailable && minWholesaleQtyRaw !== null && minWholesaleQtyRaw > 1 ? Math.floor(minWholesaleQtyRaw) : null;
         const prodId = String(body.id || '').trim() && /^[a-zA-Z0-9_-]{3,128}$/.test(String(body.id))
           ? String(body.id).trim()
           : `prod_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -3486,6 +3619,10 @@ export default {
           name,
           sellingPrice: price,
           price,
+          retailAvailable,
+          wholesaleAvailable,
+          wholesalePrice,
+          minWholesaleQty,
           costPrice,
           stock,
           branchId,

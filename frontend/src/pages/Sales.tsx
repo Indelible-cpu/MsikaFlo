@@ -12,6 +12,7 @@ import { useSyncEngine } from '../hooks/useSyncEngine';
 import ReceiptPreviewModal from '../components/ReceiptPreviewModal';
 import { toast } from 'sonner';
 import { useSettingsStore } from '../store/settingsStore';
+import { normalizeSellingMode } from '../utils/wholesaleUtils';
 
 const PAGE_SIZE = 15;
 
@@ -110,6 +111,9 @@ function SaleDetailModal({ sale, onClose, isAdmin, onUpdateStatus, onViewReceipt
             </button>
             <span className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 ${StatusCfg.cls} bg-white dark:bg-zinc-800`}>
               <StatusCfg.icon size={12} /> {StatusCfg.label}
+            </span>
+            <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${normalizeSellingMode(sale.sellingMode) === 'WHOLESALE' ? 'bg-indigo-100 text-indigo-800' : 'bg-blue-100 text-blue-800'}`}>
+              {normalizeSellingMode(sale.sellingMode) === 'WHOLESALE' ? 'Wholesale' : 'Retail'}
             </span>
             <button onClick={onClose} className="p-1.5 rounded-full hover:bg-white/20 transition"><X size={18} /></button>
           </div>
@@ -334,6 +338,7 @@ export default function Sales() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [paymentFilter, setPaymentFilter] = useState('ALL');
+  const [modeFilter, setModeFilter] = useState<'ALL' | 'RETAIL' | 'WHOLESALE'>('ALL');
   const [cashierFilter, setCashierFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
@@ -384,6 +389,10 @@ export default function Sales() {
   }, [sales, isAdmin, user?.name]);
 
   const cashiers = useMemo(() => ['ALL', ...Array.from(new Set(visibleSales.map(s => s.cashier).filter(Boolean)))], [visibleSales]);
+  const hasWholesaleActivity = useMemo(
+    () => settings.wholesaleEnabled === true || visibleSales.some((s) => normalizeSellingMode(s.sellingMode) === 'WHOLESALE'),
+    [settings.wholesaleEnabled, visibleSales],
+  );
 
   const filtered = useMemo(() => {
     let result = [...visibleSales];
@@ -399,6 +408,7 @@ export default function Sales() {
     if (dateFrom) result = result.filter(s => s.date >= dateFrom);
     if (dateTo) result = result.filter(s => s.date <= dateTo);
     if (paymentFilter !== 'ALL') result = result.filter(s => s.paymentMethod === paymentFilter);
+    if (modeFilter !== 'ALL') result = result.filter(s => normalizeSellingMode(s.sellingMode) === modeFilter);
     if (cashierFilter !== 'ALL') result = result.filter(s => s.cashier === cashierFilter);
     if (statusFilter !== 'ALL') result = result.filter(s => (s.status || 'completed').toLowerCase() === statusFilter.toLowerCase());
 
@@ -413,7 +423,7 @@ export default function Sales() {
     });
 
     return result;
-  }, [visibleSales, search, dateFrom, dateTo, paymentFilter, cashierFilter, statusFilter, sortOrder]);
+  }, [visibleSales, search, dateFrom, dateTo, paymentFilter, modeFilter, cashierFilter, statusFilter, sortOrder]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paginated = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -434,9 +444,9 @@ export default function Sales() {
   const handleExportCSV = () => {
     const csvCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
     const rows = [
-      ['Invoice No.', 'Date', 'Time', 'Cashier', 'Payment Method', 'Items', 'Total', 'Status'],
+      ['Invoice No.', 'Date', 'Time', 'Mode', 'Cashier', 'Payment Method', 'Items', 'Total', 'Status'],
       ...filtered.map(s => [
-        s.invoiceNumber, s.date, s.time, s.cashier,
+        s.invoiceNumber, s.date, s.time, normalizeSellingMode(s.sellingMode), s.cashier,
         PAYMENT_LABELS[s.paymentMethod] || s.paymentMethod,
         s.items.length, s.total, s.status
       ])
@@ -553,6 +563,18 @@ export default function Sales() {
             {PAYMENT_FILTER_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
           </select>
 
+          {hasWholesaleActivity && (
+            <select
+              value={modeFilter}
+              onChange={e => { setModeFilter(e.target.value as 'ALL' | 'RETAIL' | 'WHOLESALE'); setPage(1); }}
+              className="border rounded-lg px-3 py-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+            >
+              <option value="ALL">All Modes</option>
+              <option value="RETAIL">Retail Only</option>
+              <option value="WHOLESALE">Wholesale Only</option>
+            </select>
+          )}
+
           <select
             value={statusFilter}
             onChange={e => { setStatusFilter(e.target.value); setPage(1); }}
@@ -602,7 +624,7 @@ export default function Sales() {
               </div>
             )}
             <div className="flex items-end">
-              <button onClick={() => { setSearch(''); setDateFrom(''); setDateTo(''); setPaymentFilter('ALL'); setCashierFilter('ALL'); setStatusFilter('ALL'); setPage(1); }}
+              <button onClick={() => { setSearch(''); setDateFrom(''); setDateTo(''); setPaymentFilter('ALL'); setModeFilter('ALL'); setCashierFilter('ALL'); setStatusFilter('ALL'); setPage(1); }}
                 className="w-full px-3 py-2 text-sm border rounded-lg text-gray-500 hover:bg-gray-100 transition font-medium">
                 Clear Filters
               </button>
@@ -654,6 +676,15 @@ export default function Sales() {
                         <span className={`font-mono font-bold text-blue-700 text-xs ${isVoidedOrRefunded ? 'line-through' : ''}`}>
                           {sale.invoiceNumber}
                         </span>
+                        {hasWholesaleActivity && (
+                          <span className={`ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                            normalizeSellingMode(sale.sellingMode) === 'WHOLESALE'
+                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              : 'bg-blue-50 text-blue-700 border-blue-200'
+                          }`}>
+                            {normalizeSellingMode(sale.sellingMode) === 'WHOLESALE' ? 'WS' : 'RT'}
+                          </span>
+                        )}
                         {sale.syncStatus === 'pending' ? (
                           <span className="ml-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800 animate-pulse" title="Recorded offline, pending cloud sync">
                             <WifiOff size={10} /> Pending Sync
@@ -919,6 +950,7 @@ export default function Sales() {
           createdAt={reprintSale.createdAt}
           transactionDate={reprintSale.date}
           transactionTime={reprintSale.time}
+          sellingMode={normalizeSellingMode(reprintSale.sellingMode)}
           onClose={() => setReprintSale(null)}
         />
       )}

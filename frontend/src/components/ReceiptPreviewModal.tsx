@@ -25,6 +25,7 @@ interface ReceiptPreviewModalProps {
   transactionTime?: string;
   repayments?: Array<{ amount: number; method: string; date: string; cashier?: string }>;
   isSettledCredit?: boolean;
+  sellingMode?: 'RETAIL' | 'WHOLESALE';
   onClose: () => void;
   onNewSale?: () => void;
 }
@@ -60,7 +61,7 @@ export default function ReceiptPreviewModal({
   items, subtotal, discount, taxAmount, taxName, taxType, total,
   paymentMethod, amountPaid, customerName, customerPhone, customerId, invoiceNumber, dueDate,
   createdAt, transactionDate, transactionTime,
-  repayments, isSettledCredit,
+  repayments, isSettledCredit, sellingMode,
   onClose, onNewSale
 }: ReceiptPreviewModalProps) {
   const [view, setView] = useState<'receipt' | 'invoice'>('receipt');
@@ -69,6 +70,8 @@ export default function ReceiptPreviewModal({
   const previewRef = useRef<HTMLDivElement>(null);
   const date = formatTransactionDate(createdAt, transactionDate, transactionTime);
   const change = paymentMethod === 'CASH' ? amountPaid - total : 0;
+  const resolvedSellingMode = sellingMode === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL';
+  const showSellingMode = settings.wholesaleEnabled === true || resolvedSellingMode === 'WHOLESALE';
   
   // Clean incoming ID to prevent double prefixing if old data had INV- hardcoded
   const rawId = invoiceNumber.replace(/^(RCP-|INV-)/, '');
@@ -167,6 +170,11 @@ export default function ReceiptPreviewModal({
                 {settings.taxNumber && <div style={{ fontSize: '11px', color: '#374151' }}>TPIN: {settings.taxNumber}</div>}
                 <div style={{ marginTop: '6px', fontSize: '11px', color: '#4b5563', fontWeight: '500' }}>{date}</div>
                 <div style={{ fontWeight: 'bold', fontSize: '12px', marginTop: '2px', color: '#111827' }}>{docNumber}</div>
+                {showSellingMode && (
+                  <div style={{ marginTop: '4px', display: 'inline-block', padding: '1px 6px', border: '1px solid #111827', borderRadius: '3px', fontSize: '10px', fontWeight: 'bold', letterSpacing: '0.05em', color: '#111827' }}>
+                    {resolvedSellingMode === 'WHOLESALE' ? 'WHOLESALE SALE' : 'RETAIL SALE'}
+                  </div>
+                )}
               </div>
 
               {customerName && (
@@ -292,6 +300,11 @@ export default function ReceiptPreviewModal({
                   <div style={{ fontSize: '22px', fontWeight: 'bold', color: '#1d4ed8' }}>INVOICE</div>
                   <div style={{ color: '#111827', fontSize: '12px', fontWeight: 'bold' }}>{docNumber}</div>
                   <div style={{ color: '#4b5563', fontSize: '12px', marginTop: '4px' }}>{date}</div>
+                  {showSellingMode && (
+                    <div style={{ marginTop: '6px', display: 'inline-block', padding: '2px 8px', borderRadius: '4px', fontSize: '10px', fontWeight: 'bold', letterSpacing: '0.04em', background: resolvedSellingMode === 'WHOLESALE' ? '#e0e7ff' : '#dbeafe', color: resolvedSellingMode === 'WHOLESALE' ? '#3730a3' : '#1e40af' }}>
+                      {resolvedSellingMode === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL'}
+                    </div>
+                  )}
                 </div>
               </div>
 

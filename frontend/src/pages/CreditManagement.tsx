@@ -87,6 +87,7 @@ export default function CreditManagement() {
       transactionTime: c.time,
       repayments: paymentHistory,
       isSettledCredit: true,
+      sellingMode: c.sellingMode || 'RETAIL',
     });
   };
 

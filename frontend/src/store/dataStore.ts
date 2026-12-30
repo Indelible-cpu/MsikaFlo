@@ -39,7 +39,9 @@ import {
   useSyncQueueStore 
 } from './syncQueueStore';
 import { validateCartStock } from '../utils/stockValidation';
+import { normalizeSellingMode, validateCartForSellingMode } from '../utils/wholesaleUtils';
 import { useProductStore } from './cartStore';
+import { useSettingsStore } from './settingsStore';
 
 // ─── Local Date Utility ───────────────────────────────────────────────────────
 export const getLocalDateString = (d: Date = new Date()): string => {
@@ -317,7 +319,8 @@ export interface SaleRecord {
   time: string;
   createdAt?: number;
   cashier: string;
-  items: Array<{ name: string; quantity: number; unitPrice: number; costPrice?: number }>;
+  sellingMode?: 'RETAIL' | 'WHOLESALE';
+  items: Array<{ name: string; quantity: number; unitPrice: number; costPrice?: number; productId?: string; id?: string; isService?: boolean; isOther?: boolean; pricingMode?: 'RETAIL' | 'WHOLESALE' }>;
   subtotal: number;
   discount: number;
   taxAmount: number;
@@ -505,6 +508,7 @@ function reconcileSalesSnapshot(snapshot: QuerySnapshot, branchId: string): {
       time: s.time || d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
       createdAt: typeof s.createdAt === 'number' ? s.createdAt : (d ? d.getTime() : undefined),
       cashier: s.cashier || 'Unknown',
+      sellingMode: String(s.sellingMode || '').toUpperCase() === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
       items: s.items || [],
       subtotal: Number(s.subtotal),
       discount: Number(s.discount),
@@ -546,6 +550,7 @@ function reconcileSalesSnapshot(snapshot: QuerySnapshot, branchId: string): {
         time: b.time || new Date(b.createdAt || b.backupAt || Date.now()).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
         createdAt: typeof b.createdAt === 'number' ? b.createdAt : (b.backupAt || Date.now()),
         cashier: b.cashier || 'Staff',
+        sellingMode: String(b.sellingMode || '').toUpperCase() === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
         items: b.items || [],
         subtotal: Number(b.subtotal) || Number(b.total) || 0,
         discount: Number(b.discount) || 0,
@@ -743,6 +748,12 @@ export const useSaleStore = create<SaleState>()(
         if (!stockCheck.ok) {
           throw new Error(stockCheck.error || 'Insufficient stock to complete this sale.');
         }
+        const requestedMode = normalizeSellingMode(sale.sellingMode);
+        const wholesaleEnabled = useSettingsStore.getState().wholesaleEnabled === true;
+        const modeCheck = validateCartForSellingMode(cartItemsForValidation, liveProducts, requestedMode, wholesaleEnabled);
+        if (!modeCheck.ok) {
+          throw new Error(modeCheck.error || 'One or more items do not qualify for the selected selling mode.');
+        }
       }
 
       // Recursively remove any undefined values from payload (Firestore strictly throws on undefined fields)
@@ -782,6 +793,7 @@ export const useSaleStore = create<SaleState>()(
         ...cleanedSale,
         id: saleId,
         branchId,
+        sellingMode: String(cleanedSale.sellingMode || '').toUpperCase() === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
         date: saleDate,
         time: saleTime,
         createdAt: txCreatedAt,
@@ -1185,6 +1197,7 @@ export interface CreditRecord {
   taxAmount?: number;
   taxName?: string;
   taxType?: string;
+  sellingMode?: 'RETAIL' | 'WHOLESALE';
 }
 
 interface CreditState {
@@ -1295,6 +1308,7 @@ export const useCreditStore = create<CreditState>()(
             taxName: c.taxName || 'VAT',
             taxType: c.taxType || 'INCLUSIVE',
             customerId: c.customerId || '',
+            sellingMode: normalizeSellingMode(c.sellingMode),
           });
         }
 

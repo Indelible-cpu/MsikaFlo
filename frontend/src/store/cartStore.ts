@@ -23,6 +23,7 @@ import { validateCartStock } from '../utils/stockValidation';
 import { setActiveCartItemCount } from '../utils/appSessionGuard';
 import { registerListener } from './authStore';
 import { useSyncQueueStore } from './syncQueueStore';
+import type { SellingMode } from '../utils/wholesaleUtils';
 
 const idleProductStorage = createTenantStorage({ debouncedMs: 200 });
 const cartStorage = createTenantStorage();
@@ -40,6 +41,10 @@ export interface Product {
   category: string;
   costPrice: number;
   sellingPrice: number;
+  retailAvailable?: boolean;
+  wholesaleAvailable?: boolean;
+  wholesalePrice?: number | null;
+  minWholesaleQty?: number | null;
   stock: number;
   reorderLevel: number;
   isService: boolean;
@@ -50,6 +55,7 @@ export interface Product {
   displayLocationText?: string;
   images?: string[];
   createdAt?: number;
+  updatedAt?: number;
 }
 
 interface ProductState {
@@ -97,6 +103,10 @@ export const useProductStore = create<ProductState>()(
               category: p.category || p.categoryId || 'General',
               costPrice: Number(p.costPrice) || 0,
               sellingPrice: Number(p.sellingPrice) || 0,
+              retailAvailable: p.retailAvailable !== false,
+              wholesaleAvailable: p.wholesaleAvailable === true,
+              wholesalePrice: typeof p.wholesalePrice === 'number' && Number.isFinite(p.wholesalePrice) ? p.wholesalePrice : null,
+              minWholesaleQty: typeof p.minWholesaleQty === 'number' && Number.isFinite(p.minWholesaleQty) && p.minWholesaleQty > 0 ? Math.floor(p.minWholesaleQty) : null,
               stock: p.stock ?? 0,
               reorderLevel: p.reorderLevel || 0,
               isService: !!p.isService,
@@ -107,6 +117,7 @@ export const useProductStore = create<ProductState>()(
               displayLocationText: p.displayLocationText || '',
               images: p.images || [],
               createdAt: p.createdAt,
+              updatedAt: p.updatedAt,
             };
           });
           set({ products: mapped, isLoading: false });
@@ -160,12 +171,26 @@ export const useProductStore = create<ProductState>()(
           }
         }
 
+        const isServiceOrEquip = !!product.isService || !!product.isEquipment;
+        const retailAvailable = product.isEquipment ? false : (product.isService ? true : product.retailAvailable !== false);
+        const wholesaleAvailable = !isServiceOrEquip && product.wholesaleAvailable === true;
+        const wholesalePrice = wholesaleAvailable && typeof product.wholesalePrice === 'number' && Number.isFinite(product.wholesalePrice)
+          ? Math.max(0, product.wholesalePrice)
+          : null;
+        const minWholesaleQty = wholesaleAvailable && typeof product.minWholesaleQty === 'number' && Number.isFinite(product.minWholesaleQty) && product.minWholesaleQty > 1
+          ? Math.floor(product.minWholesaleQty)
+          : null;
+
         const payload = {
           name: product.name.trim(),
           sku: product.sku.trim(),
           category: product.category,
           costPrice: product.costPrice,
-          sellingPrice: product.sellingPrice,
+          sellingPrice: retailAvailable ? product.sellingPrice : 0,
+          retailAvailable,
+          wholesaleAvailable,
+          wholesalePrice,
+          minWholesaleQty,
           reorderLevel: product.reorderLevel,
           isService: product.isService,
           isEquipment: !!product.isEquipment,
@@ -176,6 +201,7 @@ export const useProductStore = create<ProductState>()(
           displayLocationText: product.displayLocationText || '',
           images: product.images || [],
           createdAt: Date.now(),
+          updatedAt: Date.now(),
         };
 
         if (IS_SAAS_ENABLED && SAAS_API_URL && typeof navigator !== 'undefined' && navigator.onLine && auth.currentUser) {
@@ -221,12 +247,26 @@ export const useProductStore = create<ProductState>()(
           }
         }
 
+        const isServiceOrEquip = !!product.isService || !!product.isEquipment;
+        const retailAvailable = product.isEquipment ? false : (product.isService ? true : product.retailAvailable !== false);
+        const wholesaleAvailable = !isServiceOrEquip && product.wholesaleAvailable === true;
+        const wholesalePrice = wholesaleAvailable && typeof product.wholesalePrice === 'number' && Number.isFinite(product.wholesalePrice)
+          ? Math.max(0, product.wholesalePrice)
+          : (typeof product.wholesalePrice === 'number' && Number.isFinite(product.wholesalePrice) ? Math.max(0, product.wholesalePrice) : null);
+        const minWholesaleQty = typeof product.minWholesaleQty === 'number' && Number.isFinite(product.minWholesaleQty) && product.minWholesaleQty > 1
+          ? Math.floor(product.minWholesaleQty)
+          : null;
+
         const payload = {
           name: product.name.trim(),
           sku: product.sku.trim(),
           category: product.category,
           costPrice: product.costPrice,
-          sellingPrice: product.sellingPrice,
+          sellingPrice: retailAvailable ? product.sellingPrice : 0,
+          retailAvailable,
+          wholesaleAvailable,
+          wholesalePrice,
+          minWholesaleQty,
           reorderLevel: product.reorderLevel,
           isService: product.isService,
           isEquipment: !!product.isEquipment,
@@ -236,6 +276,7 @@ export const useProductStore = create<ProductState>()(
           mapCoordinates: product.mapCoordinates || null,
           displayLocationText: product.displayLocationText || '',
           images: product.images || [],
+          updatedAt: Date.now(),
         };
 
         updateDoc(tenantDoc('products', product.id), payload).catch((e) => console.warn('Offline write deferred or failed:', e));
@@ -297,6 +338,8 @@ export interface CartItem {
   isOther?: boolean;
   category?: string;
   costPrice?: number;
+  pricingMode?: SellingMode;
+  minWholesaleQty?: number | null;
   materialsConsumed?: { inventoryItemId: string; quantityPerUnit: number; name: string }[];
 }
 
@@ -305,18 +348,22 @@ export interface HeldCart {
   name: string;
   items: CartItem[];
   globalDiscount: number;
+  sellingMode?: SellingMode;
   timestamp: number;
 }
 
 interface CartState {
   items: CartItem[];
   globalDiscount: number;
+  sellingMode: SellingMode;
   heldCarts: HeldCart[];
   addItem: (item: CartItem) => { ok: boolean; error?: string };
   updateQuantity: (id: string, quantity: number) => { ok: boolean; error?: string };
   updateItemDiscount: (id: string, discount: number) => void;
   removeItem: (id: string) => void;
   setGlobalDiscount: (discount: number) => void;
+  setSellingMode: (mode: SellingMode) => void;
+  replaceCartForMode: (items: CartItem[], mode: SellingMode, globalDiscount?: number) => void;
   clearCart: () => void;
   getSubtotal: () => number;
   getTotal: () => number;
@@ -331,6 +378,7 @@ export const useCartStore = create<CartState>()(
     (set, get) => ({
       items: [],
       globalDiscount: 0,
+      sellingMode: 'RETAIL' as SellingMode,
       heldCarts: [],
 
       addItem: (newItem: CartItem) => {
@@ -385,6 +433,17 @@ export const useCartStore = create<CartState>()(
 
       setGlobalDiscount: (discount: number) => set({ globalDiscount: Math.max(0, discount) }),
 
+      setSellingMode: (sellingMode: SellingMode) => set({ sellingMode }),
+
+      replaceCartForMode: (items: CartItem[], sellingMode: SellingMode, globalDiscount?: number) => {
+        set((state) => ({
+          items,
+          sellingMode,
+          globalDiscount: globalDiscount !== undefined ? Math.max(0, globalDiscount) : state.globalDiscount,
+        }));
+        setActiveCartItemCount(items.length);
+      },
+
       clearCart: () => {
         setActiveCartItemCount(0);
         set({ items: [], globalDiscount: 0 });
@@ -400,7 +459,7 @@ export const useCartStore = create<CartState>()(
       },
 
       holdCart: async (userId: string, name: string) => {
-        const { items, globalDiscount, clearCart } = get();
+        const { items, globalDiscount, sellingMode, clearCart } = get();
         if (items.length === 0) return;
 
         const newHeldCart = {
@@ -408,6 +467,7 @@ export const useCartStore = create<CartState>()(
           name: name || `Cart ${get().heldCarts.length + 1}`,
           items: [...items],
           globalDiscount,
+          sellingMode,
           timestamp: Date.now(),
         };
 
@@ -433,6 +493,7 @@ export const useCartStore = create<CartState>()(
         set(() => ({
           items: cartToRestore.items,
           globalDiscount: cartToRestore.globalDiscount,
+          sellingMode: cartToRestore.sellingMode === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
         }));
         setActiveCartItemCount(cartToRestore.items.length);
 
@@ -490,7 +551,7 @@ export const useCartStore = create<CartState>()(
     {
       name: 'jef-cart-storage',
       storage: createJSONStorage(() => cartStorage),
-      partialize: (state) => ({ items: state.items, globalDiscount: state.globalDiscount }),
+      partialize: (state) => ({ items: state.items, globalDiscount: state.globalDiscount, sellingMode: state.sellingMode }),
       onRehydrateStorage: () => (state) => {
         setActiveCartItemCount(state?.items?.length || 0);
       },
@@ -514,7 +575,7 @@ registerTenantResetHandler((nextTenantId) => {
     currentHeldCartsKey = null;
   }
   useProductStore.setState({ products: [], isLoading: false });
-  useCartStore.setState({ items: [], globalDiscount: 0, heldCarts: [] });
+  useCartStore.setState({ items: [], globalDiscount: 0, sellingMode: 'RETAIL', heldCarts: [] });
   if (nextTenantId) {
     void useProductStore.persist.rehydrate();
     void useCartStore.persist.rehydrate();

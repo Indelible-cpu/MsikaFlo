@@ -53,7 +53,7 @@ export default function OnlineOrders() {
   const navigate = useNavigate();
   const settings = useSettingsStore();
   const user = useAuthStore((s) => s.user);
-  const { addItem: addPosItem, clearCart: clearPosCart } = useCartStore();
+  const { addItem: addPosItem, clearCart: clearPosCart, setSellingMode: setPosSellingMode } = useCartStore();
   const { products } = useProductStore();
   const { services: stationeryServices, loadStationeryServices } = useStationeryStore();
 
@@ -138,9 +138,10 @@ export default function OnlineOrders() {
     }
   };
 
-  // Convert to POS Cart
+  // Convert to POS Cart (Online orders are always Retail)
   const handleTransferToPOS = (order: OnlineOrder) => {
     clearPosCart();
+    setPosSellingMode('RETAIL');
     let loadedCount = 0;
 
     order.items.forEach((item) => {
@@ -180,7 +181,7 @@ export default function OnlineOrders() {
         loadedCount++;
       } else {
         const match = products.find((p) => p.id === item.id);
-        if (match) {
+        if (match && match.retailAvailable !== false) {
           // Add existing inventory item respecting available stock
           let addedAll = true;
           for (let i = 0; i < item.quantity; i++) {

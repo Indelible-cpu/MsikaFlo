@@ -2440,11 +2440,227 @@ async function runTests() {
       assert.equal((await afterComplete.json()).activeNotice, null);
       console.log('✓ Test 46 Passed: Scheduled system update broadcast, usability guidance, read receipts & completion verified');
     }
+
+    // 47. Wholesale & Dual Pricing Server Enforcement, Storefront Filtering & Shared Stock
+    {
+      setMockDoc('tenants/t_A/products/prod_oil_dual', {
+        id: 'prod_oil_dual',
+        name: 'Cooking Oil 1L',
+        sku: 'OIL-1L',
+        costPrice: 3500,
+        sellingPrice: 5000,
+        retailAvailable: true,
+        wholesaleAvailable: true,
+        wholesalePrice: 4500,
+        minWholesaleQty: 12,
+        stock: 50,
+        isService: false,
+        branchId: 'main',
+      });
+      setMockDoc('tenants/t_A/products/prod_soap_ws_only', {
+        id: 'prod_soap_ws_only',
+        name: 'Soap Carton',
+        sku: 'SOAP-CTN',
+        costPrice: 16000,
+        sellingPrice: 0,
+        retailAvailable: false,
+        wholesaleAvailable: true,
+        wholesalePrice: 20000,
+        minWholesaleQty: null,
+        stock: 10,
+        isService: false,
+        branchId: 'main',
+      });
+      setMockDoc('tenants/t_A/products/prod_svc_print', {
+        id: 'prod_svc_print',
+        name: 'Printing Service',
+        sku: 'SVC-PRT',
+        costPrice: 100,
+        sellingPrice: 1000,
+        retailAvailable: true,
+        wholesaleAvailable: false,
+        stock: 0,
+        isService: true,
+        branchId: 'main',
+      });
+
+      // 47a. Wholesale disabled by default -> 403
+      const disabledWsRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_ws_blocked_disabled',
+          sale: {
+            invoiceNumber: 'WS-001',
+            sellingMode: 'WHOLESALE',
+            items: [{ productId: 'prod_oil_dual', name: 'Cooking Oil 1L', quantity: 12, unitPrice: 4500, isService: false }],
+            total: 54000,
+          },
+        }),
+      }), realEnv);
+      assert.equal(disabledWsRes.status, 403);
+
+      // 47b. Enable wholesale in settings/global
+      setMockDoc('tenants/t_A/settings/global', {
+        ...(fsDocs.get('tenants/t_A/settings/global')?.data || {}),
+        wholesaleEnabled: true,
+        storefrontEnabled: true,
+      });
+
+      // 47c. Storefront hides wholesale-only products and rejects direct order for them
+      const sfGetRes = await worker.fetch(new Request('http://worker.internal/v1/storefront/tenant-a', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app' },
+      }), realEnv);
+      assert.equal(sfGetRes.status, 200);
+      const sfData = await sfGetRes.json();
+      assert.equal(sfData.products.some((p) => p.id === 'prod_oil_dual'), true);
+      assert.equal(sfData.products.some((p) => p.id === 'prod_soap_ws_only'), false);
+
+      const sfWsOrderRes = await worker.fetch(new Request('http://worker.internal/v1/storefront/tenant-a/orders', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: 'Retail Shopper',
+          customerPhone: '0999222333',
+          deliveryMethod: 'PICKUP',
+          items: [{ id: 'prod_soap_ws_only', quantity: 1 }],
+        }),
+      }), realEnv);
+      assert.equal(sfWsOrderRes.status, 400);
+
+      // 47d. Reject below-min-qty wholesale sale (5 < 12) & service in wholesale & wholesale-only in retail
+      const belowMinRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_ws_below_min',
+          sale: {
+            invoiceNumber: 'WS-002',
+            sellingMode: 'WHOLESALE',
+            items: [{ productId: 'prod_oil_dual', name: 'Cooking Oil 1L', quantity: 5, unitPrice: 4500, isService: false }],
+            total: 22500,
+          },
+        }),
+      }), realEnv);
+      assert.equal(belowMinRes.status, 400);
+
+      const svcInWsRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_ws_svc',
+          sale: {
+            invoiceNumber: 'WS-003',
+            sellingMode: 'WHOLESALE',
+            items: [{ productId: 'prod_svc_print', name: 'Printing Service', quantity: 2, unitPrice: 1000, isService: true }],
+            total: 2000,
+          },
+        }),
+      }), realEnv);
+      assert.equal(svcInWsRes.status, 400);
+
+      const wsOnlyInRetailRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_rt_wsonly',
+          sale: {
+            invoiceNumber: 'RT-001',
+            sellingMode: 'RETAIL',
+            items: [{ productId: 'prod_soap_ws_only', name: 'Soap Carton', quantity: 1, unitPrice: 0, isService: false }],
+            total: 0,
+          },
+        }),
+      }), realEnv);
+      assert.equal(wsOnlyInRetailRes.status, 400);
+
+      // 47e. Valid wholesale sale + valid retail sale deduct from shared stock
+      const validWsRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_ws_valid_1',
+          sale: {
+            invoiceNumber: 'WS-004',
+            sellingMode: 'WHOLESALE',
+            items: [
+              { productId: 'prod_oil_dual', name: 'Cooking Oil 1L', quantity: 12, unitPrice: 4500, isService: false },
+              { productId: 'prod_soap_ws_only', name: 'Soap Carton', quantity: 1, unitPrice: 20000, isService: false },
+            ],
+            total: 74000,
+          },
+        }),
+      }), realEnv);
+      assert.equal(validWsRes.status, 201);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_oil_dual').data.stock, 38);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_soap_ws_only').data.stock, 9);
+      assert.equal(fsDocs.get('tenants/t_A/sales/sale_ws_valid_1').data.sellingMode, 'WHOLESALE');
+
+      const validRtRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_rt_valid_1',
+          sale: {
+            invoiceNumber: 'RT-002',
+            sellingMode: 'RETAIL',
+            items: [{ productId: 'prod_oil_dual', name: 'Cooking Oil 1L', quantity: 2, unitPrice: 5000, isService: false }],
+            total: 10000,
+          },
+        }),
+      }), realEnv);
+      assert.equal(validRtRes.status, 201);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_oil_dual').data.stock, 36);
+      assert.equal(fsDocs.get('tenants/t_A/sales/sale_rt_valid_1').data.sellingMode, 'RETAIL');
+
+      // 47f. Disabling wholesale blocks new wholesale sales while accepting pre-disable offline sales
+      const disabledAt = Date.now() + 5000;
+      setMockDoc('tenants/t_A/settings/global', {
+        ...(fsDocs.get('tenants/t_A/settings/global')?.data || {}),
+        wholesaleEnabled: false,
+        wholesaleDisabledAt: disabledAt,
+      });
+
+      const liveAfterDisableRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_ws_after_disable',
+          sale: {
+            invoiceNumber: 'WS-005',
+            sellingMode: 'WHOLESALE',
+            createdAt: disabledAt + 1000,
+            items: [{ productId: 'prod_oil_dual', name: 'Cooking Oil 1L', quantity: 12, unitPrice: 4500, isService: false }],
+            total: 54000,
+          },
+        }),
+      }), realEnv);
+      assert.equal(liveAfterDisableRes.status, 403);
+
+      const offlineBeforeDisableRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierTokenA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          saleId: 'sale_ws_offline_grace',
+          sale: {
+            invoiceNumber: 'WS-006',
+            sellingMode: 'WHOLESALE',
+            createdAt: disabledAt - 2000,
+            items: [{ productId: 'prod_oil_dual', name: 'Cooking Oil 1L', quantity: 12, unitPrice: 4500, isService: false }],
+            total: 54000,
+          },
+        }),
+      }), realEnv);
+      assert.equal(offlineBeforeDisableRes.status, 201);
+      assert.equal(fsDocs.get('tenants/t_A/products/prod_oil_dual').data.stock, 24);
+      console.log('✓ Test 47 Passed: Wholesale enforcement, min qty, retail-only services, storefront filtering, shared stock & offline grace verified');
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (46/46) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (47/47) ---');
 }
 
 runTests().catch((err) => {

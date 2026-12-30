@@ -6,6 +6,12 @@ import { useSettingsStore } from '../store/settingsStore';
 import { useProductStore, type Product } from '../store/cartStore';
 import { useStationeryStore } from '../store/stationeryStore';
 import { hasFeature } from '../lib/entitlements';
+import {
+  getMinWholesaleQty,
+  getProductValuationUnitPrice,
+  isProductRetailAvailable,
+  isProductWholesaleAvailable,
+} from '../utils/wholesaleUtils';
 import BarcodeScanner from '../components/BarcodeScanner';
 import StationeryServices from './StationeryServices';
 
@@ -14,6 +20,7 @@ const SHEETS_PER_REAM = 500;
 
 const emptyForm: Omit<Product, 'id'> = {
   name: '', sku: '', category: 'Accessories', costPrice: 0, sellingPrice: 0,
+  retailAvailable: true, wholesaleAvailable: false, wholesalePrice: null, minWholesaleQty: null,
   stock: 0, reorderLevel: 5, isService: false, isEquipment: false, unit: 'pcs',
 };
 
@@ -129,22 +136,82 @@ export default function Inventory() {
   // Resale Inventory Valuation (Excludes Services & Equipment)
   const resaleProducts = products.filter(p => !p.isService && !p.isEquipment && p.stock > 0);
   const totalInventoryCost = resaleProducts.reduce((sum, p) => sum + (p.stock * p.costPrice), 0);
-  const expectedRevenue = resaleProducts.reduce((sum, p) => sum + (p.stock * p.sellingPrice), 0);
+  const expectedRevenue = resaleProducts.reduce((sum, p) => sum + (p.stock * getProductValuationUnitPrice(p)), 0);
   const expectedProfit = expectedRevenue - totalInventoryCost;
 
   const openAdd = () => { setForm(emptyForm); setEditId(null); setShowModal(true); };
-  const openEdit = (p: Product) => { const { id, ...rest } = p; setForm(rest); setEditId(id); setShowModal(true); };
+  const openEdit = (p: Product) => {
+    const { id, ...rest } = p;
+    setForm({
+      ...rest,
+      retailAvailable: p.retailAvailable !== false,
+      wholesaleAvailable: p.wholesaleAvailable === true,
+      wholesalePrice: p.wholesalePrice ?? null,
+      minWholesaleQty: p.minWholesaleQty ?? null,
+    });
+    setEditId(id);
+    setShowModal(true);
+  };
 
   const handleSave = async () => {
     if (!form.name.trim() || !form.sku.trim()) return;
 
+    const isServiceOrEquip = !!form.isService || !!form.isEquipment;
+    const retailAvailable = form.isEquipment ? false : (form.isService ? true : form.retailAvailable !== false);
+    const wholesaleAvailable = !isServiceOrEquip && form.wholesaleAvailable === true;
+
+    const parsedCost = Number(form.costPrice) || 0;
+    const parsedRetail = Number(form.sellingPrice) || 0;
+    const rawWsPrice = (form.wholesalePrice as any) === '' || form.wholesalePrice === null || form.wholesalePrice === undefined
+      ? null
+      : Number(form.wholesalePrice);
+    const rawMinWsQty = (form.minWholesaleQty as any) === '' || form.minWholesaleQty === null || form.minWholesaleQty === undefined
+      ? null
+      : Number(form.minWholesaleQty);
+
+    if (parsedCost < 0) {
+      toast.error('Invalid cost price', { description: 'Cost price cannot be negative.' });
+      return;
+    }
+
+    if (!form.isEquipment) {
+      if (!retailAvailable && !wholesaleAvailable) {
+        toast.error('Select at least one selling mode', {
+          description: 'Enable Retail pricing, Wholesale pricing, or both for this product.',
+        });
+        return;
+      }
+      if (retailAvailable && (Number.isNaN(parsedRetail) || parsedRetail < 0)) {
+        toast.error('Invalid retail price', { description: 'Retail selling price cannot be negative.' });
+        return;
+      }
+      if (wholesaleAvailable) {
+        if (rawWsPrice === null || !Number.isFinite(rawWsPrice) || rawWsPrice < 0) {
+          toast.error('Wholesale price required', {
+            description: 'Enter a valid non-negative wholesale selling price or disable wholesale for this product.',
+          });
+          return;
+        }
+        if (rawMinWsQty !== null && (!Number.isFinite(rawMinWsQty) || rawMinWsQty < 1)) {
+          toast.error('Invalid minimum wholesale quantity', {
+            description: 'Minimum wholesale quantity must be at least 1 (or leave blank for no minimum).',
+          });
+          return;
+        }
+      }
+    }
+
     // Ensure equipment doesn't save a reorder level
-    const submitForm = { 
+    const submitForm: Omit<Product, 'id'> = { 
       ...form,
       name: form.name.trim(),
       sku: form.sku.trim(),
-      costPrice: Number(form.costPrice) || 0,
-      sellingPrice: Number(form.sellingPrice) || 0,
+      costPrice: parsedCost,
+      sellingPrice: retailAvailable ? parsedRetail : 0,
+      retailAvailable,
+      wholesaleAvailable,
+      wholesalePrice: wholesaleAvailable ? rawWsPrice : (typeof rawWsPrice === 'number' && Number.isFinite(rawWsPrice) ? rawWsPrice : null),
+      minWholesaleQty: wholesaleAvailable && rawMinWsQty !== null && rawMinWsQty > 1 ? Math.floor(rawMinWsQty) : null,
       stock: Number(form.stock) || 0,
       reorderLevel: Number(form.reorderLevel) || 0
     };
@@ -204,11 +271,29 @@ export default function Inventory() {
       }
     };
 
-    // Warn if selling below cost — let admin confirm but don't block
-    if (!submitForm.isService && !submitForm.isEquipment && submitForm.sellingPrice > 0 && submitForm.sellingPrice < submitForm.costPrice) {
+    // Warn if selling below cost (retail or wholesale) — let admin confirm without blocking
+    const retailLoss =
+      !submitForm.isService &&
+      !submitForm.isEquipment &&
+      submitForm.retailAvailable !== false &&
+      submitForm.sellingPrice > 0 &&
+      submitForm.sellingPrice < submitForm.costPrice;
+    const wholesaleLoss =
+      !submitForm.isService &&
+      !submitForm.isEquipment &&
+      submitForm.wholesaleAvailable === true &&
+      typeof submitForm.wholesalePrice === 'number' &&
+      submitForm.wholesalePrice > 0 &&
+      submitForm.wholesalePrice < submitForm.costPrice;
+
+    if (retailLoss || wholesaleLoss) {
+      const lossDetails = [
+        retailLoss ? `Retail (${submitForm.sellingPrice.toLocaleString()})` : '',
+        wholesaleLoss ? `Wholesale (${Number(submitForm.wholesalePrice).toLocaleString()})` : '',
+      ].filter(Boolean).join(' & ');
       setIsSubmitting(false);
       toast.warning('Selling at a loss', {
-        description: `Price (${submitForm.sellingPrice.toLocaleString()}) is below cost (${submitForm.costPrice.toLocaleString()}). Continue?`,
+        description: `${lossDetails} below cost (${submitForm.costPrice.toLocaleString()}). Continue?`,
         duration: 10000,
         action: {
           label: 'Yes, Save',
@@ -263,7 +348,10 @@ export default function Inventory() {
     setForm(prev => ({
       ...prev,
       [name]: type === 'checkbox' ? (e.target as HTMLInputElement).checked
-        : ['costPrice', 'sellingPrice', 'stock', 'reorderLevel'].includes(name) ? (value === '' ? '' : (parseFloat(value) || 0))
+        : ['costPrice', 'sellingPrice', 'stock', 'reorderLevel', 'wholesalePrice'].includes(name)
+          ? (value === '' ? '' : (parseFloat(value) || 0))
+        : name === 'minWholesaleQty'
+          ? (value === '' ? null : (Math.max(1, parseInt(value, 10) || 1)))
         : value
     }));
   };
@@ -497,14 +585,43 @@ export default function Inventory() {
                   <td className="p-4 text-gray-600">{p.category}</td>
                   <td className="p-4 text-right text-gray-600">{p.costPrice.toLocaleString()}</td>
                   <td className="p-4 text-right font-semibold text-primary">
-                    {p.isEquipment ? <span className="text-gray-400 text-sm">—</span> : p.sellingPrice.toLocaleString()}
+                    {p.isEquipment ? (
+                      <span className="text-gray-400 text-sm">—</span>
+                    ) : (
+                      <div className="flex flex-col items-end gap-1">
+                        {isProductRetailAvailable(p) ? (
+                          <span>{p.sellingPrice.toLocaleString()}</span>
+                        ) : (
+                          <span className="text-[11px] font-medium text-gray-400">No Retail</span>
+                        )}
+                        {isProductWholesaleAvailable(p) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            WS: {Number(p.wholesalePrice).toLocaleString()}
+                            {getMinWholesaleQty(p) > 1 ? ` (Min ${getMinWholesaleQty(p)})` : ''}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </td>
                   <td className="p-4 text-right font-semibold">
                     {p.isEquipment ? <span className="text-gray-400 text-sm">—</span> : (() => {
-                      const profit = p.sellingPrice - p.costPrice;
-                      if (profit > 0) return <span className="text-green-600">+{profit.toLocaleString()}</span>;
-                      if (profit < 0) return <span className="text-red-600">{profit.toLocaleString()}</span>;
-                      return <span className="text-gray-400">0</span>;
+                      const refPrice = isProductRetailAvailable(p) ? p.sellingPrice : Number(p.wholesalePrice || 0);
+                      const profit = refPrice - p.costPrice;
+                      const wsProfit = isProductWholesaleAvailable(p) ? Number(p.wholesalePrice || 0) - p.costPrice : null;
+                      return (
+                        <div className="flex flex-col items-end gap-0.5">
+                          {(isProductRetailAvailable(p) || wsProfit === null) && (
+                            <span className={profit > 0 ? 'text-green-600' : profit < 0 ? 'text-red-600' : 'text-gray-400'}>
+                              {profit > 0 ? `+${profit.toLocaleString()}` : profit.toLocaleString()}
+                            </span>
+                          )}
+                          {wsProfit !== null && (
+                            <span className={`text-[11px] ${wsProfit > 0 ? 'text-indigo-600' : wsProfit < 0 ? 'text-red-500' : 'text-gray-400'}`}>
+                              WS: {wsProfit > 0 ? `+${wsProfit.toLocaleString()}` : wsProfit.toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      );
                     })()}
                   </td>
                   <td className="p-4 text-center">
@@ -634,16 +751,105 @@ export default function Inventory() {
                     <p className="text-xs text-amber-700 mt-1">This is the amount paid to acquire the equipment. It is <strong>not</strong> added to resale inventory or expected profit.</p>
                   </div>
                 </div>
+              ) : form.isService ? (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-semibold text-gray-700 mb-1">Cost Price ({settings.currency})</label>
+                      <input name="costPrice" type="number" value={form.costPrice} onChange={handleFormChange} onFocus={(e) => e.target.select()} className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none" min={0} />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-gray-700 mb-1">Retail Selling Price ({settings.currency}) *</label>
+                      <input name="sellingPrice" type="number" value={form.sellingPrice} onChange={handleFormChange} onFocus={(e) => e.target.select()} className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none" min={0} />
+                    </div>
+                  </div>
+                  <p className="text-xs text-purple-700">Services are offered for Retail sales only.</p>
+                </div>
               ) : (
-                <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-3">
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-1">Cost Price ({settings.currency})</label>
                     <input name="costPrice" type="number" value={form.costPrice} onChange={handleFormChange} onFocus={(e) => e.target.select()} className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none" min={0} />
                   </div>
-                  <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-1">Selling Price ({settings.currency}) *</label>
-                    <input name="sellingPrice" type="number" value={form.sellingPrice} onChange={handleFormChange} onFocus={(e) => e.target.select()} className="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-primary outline-none" min={0} />
+
+                  {/* Retail Pricing */}
+                  <div className="p-3 rounded-lg border bg-gray-50/70 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="retailAvailable" className="text-sm font-semibold text-gray-800 cursor-pointer">
+                        Offer on Retail
+                      </label>
+                      <input
+                        id="retailAvailable"
+                        type="checkbox"
+                        checked={form.retailAvailable !== false}
+                        onChange={e => setForm(prev => ({ ...prev, retailAvailable: e.target.checked }))}
+                        className="w-4 h-4 accent-blue-600"
+                      />
+                    </div>
+                    {form.retailAvailable !== false && (
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-600 mb-1">Retail Selling Price ({settings.currency}) *</label>
+                        <input name="sellingPrice" type="number" value={form.sellingPrice} onChange={handleFormChange} onFocus={(e) => e.target.select()} className="w-full p-2.5 border rounded-lg bg-white focus:ring-2 focus:ring-primary outline-none" min={0} />
+                      </div>
+                    )}
                   </div>
+
+                  {/* Wholesale Pricing (shown when enabled in Settings OR already configured on product) */}
+                  {(settings.wholesaleEnabled === true || form.wholesaleAvailable === true) && (
+                    <div className="p-3 rounded-lg border border-indigo-200 bg-indigo-50/60 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <label htmlFor="wholesaleAvailable" className="text-sm font-semibold text-indigo-900 cursor-pointer block">
+                            Offer on Wholesale
+                          </label>
+                          <span className="text-[11px] text-indigo-700">
+                            {settings.wholesaleEnabled !== true
+                              ? 'Wholesale is currently disabled in Business Settings (preserving config).'
+                              : 'Enable wholesale price and optional minimum quantity'}
+                          </span>
+                        </div>
+                        <input
+                          id="wholesaleAvailable"
+                          type="checkbox"
+                          checked={form.wholesaleAvailable === true}
+                          onChange={e => setForm(prev => ({ ...prev, wholesaleAvailable: e.target.checked }))}
+                          className="w-4 h-4 accent-indigo-600"
+                        />
+                      </div>
+
+                      {form.wholesaleAvailable === true && (
+                        <div className="grid grid-cols-2 gap-3 pt-1">
+                          <div>
+                            <label className="block text-xs font-semibold text-indigo-900 mb-1">Wholesale Price ({settings.currency}) *</label>
+                            <input
+                              name="wholesalePrice"
+                              type="number"
+                              value={form.wholesalePrice ?? ''}
+                              onChange={handleFormChange}
+                              onFocus={(e) => e.target.select()}
+                              placeholder="e.g. 4500"
+                              className="w-full p-2.5 border border-indigo-200 rounded-lg bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                              min={0}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-indigo-900 mb-1">Min Wholesale Qty</label>
+                            <input
+                              name="minWholesaleQty"
+                              type="number"
+                              value={form.minWholesaleQty ?? ''}
+                              onChange={handleFormChange}
+                              onFocus={(e) => e.target.select()}
+                              placeholder="No minimum"
+                              className="w-full p-2.5 border border-indigo-200 rounded-lg bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                              min={1}
+                              step={1}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
               {/* Stock / Asset Quantity */}
@@ -667,7 +873,11 @@ export default function Inventory() {
                   <div className="flex items-center gap-3 p-3 bg-purple-50 border border-purple-100 rounded-lg">
                     <input type="checkbox" id="isService" name="isService" checked={form.isService} onChange={e => {
                       const checked = e.target.checked;
-                      setForm(prev => ({ ...prev, isService: checked, ...(checked ? { isEquipment: false } : {}) }));
+                      setForm(prev => ({
+                        ...prev,
+                        isService: checked,
+                        ...(checked ? { isEquipment: false, retailAvailable: true, wholesaleAvailable: false, wholesalePrice: null, minWholesaleQty: null } : {}),
+                      }));
                     }} className="w-5 h-5 accent-purple-600" />
                     <label htmlFor="isService" className="text-sm font-medium text-purple-800">This is a Service (not a physical product)</label>
                   </div>
@@ -677,7 +887,11 @@ export default function Inventory() {
                   <div className="flex items-center gap-3 p-3 bg-amber-50 border border-amber-100 rounded-lg">
                     <input type="checkbox" id="isEquipment" name="isEquipment" checked={form.isEquipment || false} onChange={e => {
                       const checked = e.target.checked;
-                      setForm(prev => ({ ...prev, isEquipment: checked, ...(checked ? { isService: false } : {}) }));
+                      setForm(prev => ({
+                        ...prev,
+                        isEquipment: checked,
+                        ...(checked ? { isService: false, retailAvailable: false, wholesaleAvailable: false, wholesalePrice: null, minWholesaleQty: null } : { retailAvailable: true }),
+                      }));
                     }} className="w-5 h-5 accent-amber-600" />
                     <div>
                       <label htmlFor="isEquipment" className="text-sm font-semibold text-amber-900 block">Business Equipment / Asset</label>

@@ -14,6 +14,7 @@ import { useAuthStore } from '../store/authStore';
 import { useSaleStore, useExpenseStore, type SaleRecord, type Expense } from '../store/dataStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { calcSaleProfit, isSalaryAdvanceExpense } from '../utils/profitUtils';
+import { normalizeSellingMode } from '../utils/wholesaleUtils';
 
 // ─── Date Filter Types & Helpers ───────────────────────────────────────────────
 
@@ -257,6 +258,7 @@ export default function Reports() {
             time: s.time || d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
             createdAt: typeof s.createdAt === 'number' ? s.createdAt : d.getTime(),
             cashier: s.cashier || 'Unknown',
+            sellingMode: normalizeSellingMode(s.sellingMode),
             items: s.items || [],
             subtotal: Number(s.subtotal || 0),
             discount: Number(s.discount || 0),
@@ -459,10 +461,40 @@ export default function Reports() {
 
     const txCount = periodSales.length;
 
+    const modeStats = {
+      RETAIL: { txCount: 0, revenue: 0, accrualTotal: 0, grossProfit: 0 },
+      WHOLESALE: { txCount: 0, revenue: 0, accrualTotal: 0, grossProfit: 0 },
+    };
+
+    periodSales.forEach(s => {
+      const m = normalizeSellingMode(s.sellingMode);
+      modeStats[m].txCount += 1;
+      modeStats[m].accrualTotal += Number(s.total) || 0;
+      modeStats[m].grossProfit += calcSaleProfit(s);
+      if (s.paymentMethod === 'CREDIT' || s.isCredit) {
+        modeStats[m].revenue += Number(s.amountPaid) || 0;
+      } else {
+        modeStats[m].revenue += Number(s.total) || 0;
+      }
+    });
+
+    completedSales.forEach(s => {
+      if ((s.paymentMethod === 'CREDIT' || s.isCredit) && (s as any).repayments) {
+        const m = normalizeSellingMode(s.sellingMode);
+        (s as any).repayments.forEach((rep: any) => {
+          if (rep.date && inRange(rep.date.slice(0, 10), dateRange)) {
+            modeStats[m].revenue += Number(rep.amount) || 0;
+          }
+        });
+      }
+    });
+
     return {
       cashSales, bankSales, momoSales, transferSales,
       totalSales, realizedRevenue, creditSales: newCreditIssued,
       totalExpenses, grossProfit, netProfit, netRevenue, txCount,
+      retail: modeStats.RETAIL,
+      wholesale: modeStats.WHOLESALE,
     };
   }, [periodSales, periodExpenses, completedSales, dateRange]);
 
@@ -508,19 +540,35 @@ export default function Reports() {
 
   // ── Item analytics for selected period ──
   const itemData = useMemo(() => {
-    const byItem: Record<string, { revenue: number; cost: number; profit: number; count: number }> = {};
+    const byItem: Record<string, {
+      revenue: number; cost: number; profit: number; count: number;
+      retailCount: number; retailRevenue: number; wholesaleCount: number; wholesaleRevenue: number;
+    }> = {};
 
     for (const sale of periodSales) {
       if (!sale.items) continue;
+      const saleMode = normalizeSellingMode(sale.sellingMode);
       for (const item of sale.items) {
         const name = item.name || 'Unknown';
-        if (!byItem[name]) byItem[name] = { revenue: 0, cost: 0, profit: 0, count: 0 };
+        if (!byItem[name]) {
+          byItem[name] = {
+            revenue: 0, cost: 0, profit: 0, count: 0,
+            retailCount: 0, retailRevenue: 0, wholesaleCount: 0, wholesaleRevenue: 0,
+          };
+        }
         const rev  = item.quantity * item.unitPrice;
         const cst  = (item.costPrice || 0) * item.quantity;
         byItem[name].revenue += rev;
         byItem[name].cost    += cst;
         byItem[name].profit  += rev - cst;
         byItem[name].count   += item.quantity;
+        if (saleMode === 'WHOLESALE') {
+          byItem[name].wholesaleCount += item.quantity;
+          byItem[name].wholesaleRevenue += rev;
+        } else {
+          byItem[name].retailCount += item.quantity;
+          byItem[name].retailRevenue += rev;
+        }
       }
     }
 
@@ -534,6 +582,8 @@ export default function Reports() {
 
     return { itemRows, chartData };
   }, [periodSales]);
+
+  const showWholesaleBreakdown = settings.wholesaleEnabled === true || summary.wholesale.txCount > 0;
 
   // ── Period transactions (paginated, sorted newest first) ──
   const periodTransactions = useMemo(() => {
@@ -859,6 +909,46 @@ export default function Reports() {
         </div>
       </div>
 
+      {/* ── Retail vs Wholesale Sales Breakdown ── */}
+      {showWholesaleBreakdown && (
+        <div className="bg-white rounded-xl border shadow-sm p-5 mb-6">
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+            <h2 className="font-bold text-gray-800 flex items-center gap-2">
+              <ShoppingBag size={18} className="text-indigo-600" /> Retail vs Wholesale Breakdown
+            </h2>
+            <span className="text-xs text-gray-400">
+              Combined without double-counting ({summary.txCount} transactions)
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/50">
+              <div className="flex justify-between items-center mb-1">
+                <span className="text-xs font-bold uppercase tracking-wider text-blue-700">Retail Sales</span>
+                <span className="text-xs font-semibold text-blue-700">{summary.retail.txCount} txns</span>
+              </div>
+              <div className="text-2xl font-extrabold text-blue-900">{cur} {summary.retail.revenue.toLocaleString()}</div>
+              <div className="text-xs text-blue-700 mt-1">Gross Profit: {cur} {summary.retail.grossProfit.toLocaleString()}</div>
+            </div>
+            <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/50">
+              <div className="flex justify-between items-center mb-1">
+                <span className="text-xs font-bold uppercase tracking-wider text-indigo-700">Wholesale Sales</span>
+                <span className="text-xs font-semibold text-indigo-700">{summary.wholesale.txCount} txns</span>
+              </div>
+              <div className="text-2xl font-extrabold text-indigo-900">{cur} {summary.wholesale.revenue.toLocaleString()}</div>
+              <div className="text-xs text-indigo-700 mt-1">Gross Profit: {cur} {summary.wholesale.grossProfit.toLocaleString()}</div>
+            </div>
+            <div className="p-4 rounded-xl border border-gray-200 bg-gray-50">
+              <div className="flex justify-between items-center mb-1">
+                <span className="text-xs font-bold uppercase tracking-wider text-gray-600">Combined Total</span>
+                <span className="text-xs font-semibold text-gray-600">{summary.txCount} txns</span>
+              </div>
+              <div className="text-2xl font-extrabold text-gray-900">{cur} {summary.totalSales.toLocaleString()}</div>
+              <div className="text-xs text-gray-600 mt-1">Gross Profit: {cur} {summary.grossProfit.toLocaleString()}</div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── Payment Method Breakdown & Revenue Reconciliation ── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
         {/* Payment Method Breakdown */}
@@ -962,6 +1052,8 @@ export default function Reports() {
                 <tr className="border-b text-xs text-gray-500 uppercase tracking-wider">
                   <th className="py-2 text-left">Item Name</th>
                   <th className="py-2 text-center">Units Sold</th>
+                  {showWholesaleBreakdown && <th className="py-2 text-right">Retail (Qty / Rev)</th>}
+                  {showWholesaleBreakdown && <th className="py-2 text-right">Wholesale (Qty / Rev)</th>}
                   <th className="py-2 text-right">Total Revenue</th>
                   <th className="py-2 text-right">Profit</th>
                 </tr>
@@ -971,6 +1063,16 @@ export default function Reports() {
                   <tr key={r.name} className="border-b hover:bg-gray-50">
                     <td className="py-2 font-medium text-gray-800">{r.name}</td>
                     <td className="py-2 text-center">{r.count}</td>
+                    {showWholesaleBreakdown && (
+                      <td className="py-2 text-right text-xs text-blue-700 font-medium">
+                        {r.retailCount} · {cur} {r.retailRevenue.toLocaleString()}
+                      </td>
+                    )}
+                    {showWholesaleBreakdown && (
+                      <td className="py-2 text-right text-xs text-indigo-700 font-medium">
+                        {r.wholesaleCount} · {cur} {r.wholesaleRevenue.toLocaleString()}
+                      </td>
+                    )}
                     <td className="py-2 text-right font-semibold">{cur} {r.revenue.toLocaleString()}</td>
                     <td className={`py-2 text-right font-bold ${r.profit >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
                       {cur} {r.profit.toLocaleString()}
@@ -1056,6 +1158,7 @@ export default function Reports() {
           <thead>
             <tr className="border-b">
               <th className="p-4 text-sm font-semibold text-gray-600">Invoice #</th>
+              {showWholesaleBreakdown && <th className="p-4 text-sm font-semibold text-gray-600">Mode</th>}
               <th className="p-4 text-sm font-semibold text-gray-600">Date</th>
               <th className="p-4 text-sm font-semibold text-gray-600">Time</th>
               <th className="p-4 text-sm font-semibold text-gray-600">Cashier</th>
@@ -1067,7 +1170,7 @@ export default function Reports() {
           <tbody>
             {isGlobalLoading && periodTransactions.length === 0 ? (
               <tr>
-                <td colSpan={7} className="p-12 text-center text-gray-500">
+                <td colSpan={showWholesaleBreakdown ? 8 : 7} className="p-12 text-center text-gray-500">
                   <div className="flex flex-col items-center justify-center">
                     <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mb-4" />
                     <p className="text-lg font-medium text-gray-600">Loading reports...</p>
@@ -1077,7 +1180,7 @@ export default function Reports() {
               </tr>
             ) : periodTransactions.length === 0 ? (
               <tr>
-                <td colSpan={7} className="p-8 text-center text-gray-500">
+                <td colSpan={showWholesaleBreakdown ? 8 : 7} className="p-8 text-center text-gray-500">
                   <div className="flex flex-col items-center gap-2">
                     <BarChart3 size={32} className="text-gray-300" />
                     <p className="font-medium">No completed transactions found for this period.</p>
@@ -1091,6 +1194,17 @@ export default function Reports() {
                 return (
                   <tr key={tx.id || tx.invoiceNumber} className="border-b hover:bg-gray-50">
                     <td className="p-4 font-mono text-sm text-primary font-semibold">{tx.invoiceNumber}</td>
+                    {showWholesaleBreakdown && (
+                      <td className="p-4">
+                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
+                          normalizeSellingMode(tx.sellingMode) === 'WHOLESALE'
+                            ? 'bg-indigo-100 text-indigo-700'
+                            : 'bg-blue-100 text-blue-700'
+                        }`}>
+                          {normalizeSellingMode(tx.sellingMode) === 'WHOLESALE' ? 'Wholesale' : 'Retail'}
+                        </span>
+                      </td>
+                    )}
                     <td className="p-4 text-gray-600 text-sm">{tx.date}</td>
                     <td className="p-4 text-gray-600">{tx.time}</td>
                     <td className="p-4">{tx.cashier}</td>

@@ -47,6 +47,8 @@ export interface CompanySettings {
   servicesEnabled?: boolean;
   stationeryServicesEnabled?: boolean;
   mraTaxEnabled?: boolean;
+  wholesaleEnabled?: boolean;
+  wholesaleDisabledAt?: number | null;
   updateSettings: (settings: Partial<CompanySettings>) => Promise<void>;
   loadSettings: () => Promise<void>;
 }
@@ -90,6 +92,8 @@ const getDefaultSettingsValues = (businessName?: string) => ({
   servicesEnabled: true,
   stationeryServicesEnabled: true,
   mraTaxEnabled: false,
+  wholesaleEnabled: false,
+  wholesaleDisabledAt: null as number | null,
 });
 
 let currentSettingsUnsub: (() => void) | null = null;

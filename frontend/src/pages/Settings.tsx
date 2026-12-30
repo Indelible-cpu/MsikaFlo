@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuthStore, unsubscribeAllListeners } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useBranchStore } from '../store/branchStore';
-import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer, CreditCard, Landmark } from 'lucide-react';
+import { Camera, Settings as SettingsIcon, User, Briefcase, Upload, Users, KeyRound, Trash2, Plus, Eye, EyeOff, ShieldCheck, Download, RefreshCw, AlertTriangle, Loader2, Lock, CheckCircle2, Edit2, Ban, BellRing, UserX, UserCheck, ShoppingBag, ExternalLink, Copy, PiggyBank, ChevronRight, ArrowLeft, Database, Printer, CreditCard, Landmark, Layers } from 'lucide-react';
 import { toast } from 'sonner';
 import { db, tenantCollection, auth, clearFirestoreCacheAndReload } from '../lib/firebase';
 import { collection, getDocs, getDocsFromServer, writeBatch } from 'firebase/firestore';
@@ -46,6 +46,7 @@ export default function Settings() {
     | 'storefront'
     | 'savings'
     | 'stationery'
+    | 'wholesale'
     | 'mraTax'
     | 'notifications'
     | 'users'
@@ -57,7 +58,7 @@ export default function Settings() {
     const params = new URLSearchParams(window.location.search);
     const sec = params.get('section') as SettingsSectionId | null;
     const valid: SettingsSectionId[] = [
-      'profile', 'branding', 'storefront', 'savings', 'stationery', 'mraTax', 'notifications', 'users', 'security', 'data', 'audit'
+      'profile', 'branding', 'storefront', 'savings', 'stationery', 'wholesale', 'mraTax', 'notifications', 'users', 'security', 'data', 'audit'
     ];
     return sec && valid.includes(sec) ? sec : null;
   });
@@ -1151,6 +1152,16 @@ export default function Settings() {
           visible: isAdmin,
         },
         {
+          id: 'wholesale',
+          title: 'Wholesale & Dual Pricing',
+          description: 'Enable or disable wholesale selling mode and dual pricing',
+          icon: <Layers size={20} className="text-indigo-600" />,
+          iconBg: 'bg-indigo-50 text-indigo-600 border border-indigo-100',
+          badge: settings.wholesaleEnabled === true ? 'Enabled' : 'Disabled',
+          badgeColor: settings.wholesaleEnabled === true ? 'bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold' : 'bg-gray-100 text-gray-600',
+          visible: isAdmin,
+        },
+        {
           id: 'mraTax',
           title: 'MRA Tax Payment Tracking',
           description: 'Track monthly & annual MRA tax remittances',
@@ -2043,6 +2054,79 @@ export default function Settings() {
                 <p className="text-[11px] text-blue-800 pt-1">
                   Existing configured services and past sales history remain safely preserved if you re-enable this later.
                 </p>
+              </div>
+            </div>
+          </div>
+        );
+
+      case 'wholesale':
+        if (!isAdmin) return null;
+        return (
+          <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
+            <div className="bg-gradient-to-r from-indigo-50 via-blue-50 to-sky-50 p-4 border-b font-bold text-gray-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-indigo-900">
+                <Layers size={20} className="text-indigo-600" />
+                <span>Wholesale &amp; Dual Pricing Mode</span>
+              </div>
+              <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                settings.wholesaleEnabled === true
+                  ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                  : 'bg-gray-100 text-gray-600 border-gray-200'
+              }`}>
+                {settings.wholesaleEnabled === true ? 'Enabled' : 'Disabled'}
+              </span>
+            </div>
+
+            <div className="p-6 space-y-5">
+              <div className="flex items-center justify-between p-4 rounded-xl border bg-gray-50/50 gap-4">
+                <div className="space-y-1">
+                  <div className="text-sm font-bold text-gray-800">Enable Wholesale Selling</div>
+                  <div className="text-xs text-gray-500 max-w-xl leading-relaxed">
+                    Allow your business to sell products at both retail and wholesale prices (or wholesale-only / retail-only per product) with optional minimum wholesale quantities from a single shared stock balance.
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={settings.wholesaleEnabled === true}
+                    onChange={async (e) => {
+                      const enabled = e.target.checked;
+                      try {
+                        await updateSettings({
+                          wholesaleEnabled: enabled,
+                          wholesaleDisabledAt: enabled ? null : Date.now(),
+                        });
+                        addLog(
+                          'WHOLESALE_SETTING_CHANGED',
+                          `Wholesale selling ${enabled ? 'enabled' : 'disabled'} by ${user?.name || 'Admin'}`,
+                        );
+                        toast.success(
+                          enabled
+                            ? 'Wholesale selling enabled across POS, Inventory & Reports.'
+                            : 'Wholesale selling disabled — POS is now Retail-only. Existing wholesale prices and sales history remain preserved.'
+                        );
+                      } catch (err: any) {
+                        if (err?.message === 'OFFLINE_QUEUED') {
+                          toast.warning('Offline', { description: 'Wholesale setting saved locally and will sync when online.' });
+                        } else {
+                          toast.error('Failed to update wholesale setting', { description: err?.message });
+                        }
+                      }
+                    }}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                </label>
+              </div>
+
+              <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-4 text-xs text-indigo-950 space-y-1.5">
+                <div className="font-bold text-indigo-900">How Wholesale Mode Works</div>
+                <ul className="list-disc pl-4 space-y-1 text-indigo-900/90">
+                  <li><strong>Flexible per-product pricing:</strong> Configure each physical product as <em>Retail Only</em>, <em>Wholesale Only</em>, or <em>Both</em>, with an optional minimum wholesale purchase quantity.</li>
+                  <li><strong>Single shared inventory:</strong> Both Retail and Wholesale sales deduct from the exact same stock count—no duplicate products needed.</li>
+                  <li><strong>Services stay Retail-only:</strong> Service and Stationery Service items remain strictly available in Retail POS mode.</li>
+                  <li><strong>Safe to toggle anytime:</strong> Disabling Wholesale hides the Wholesale POS option while safely preserving all configured wholesale prices and historical wholesale transactions.</li>
+                </ul>
               </div>
             </div>
           </div>
