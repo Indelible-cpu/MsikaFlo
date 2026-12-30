@@ -28,7 +28,6 @@ import {
   isProductWholesaleAvailable,
   previewModeSwitch,
   validateCartForSellingMode,
-  type ModeSwitchPreview,
   type SellingMode,
 } from '../utils/wholesaleUtils';
 
@@ -57,7 +56,6 @@ export default function POS() {
   }>(null);
   const [txStatus, setTxStatus] = useState<{ type: 'success' | 'error', message: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [modeSwitchPreview, setModeSwitchPreview] = useState<ModeSwitchPreview | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const cartSectionRef = useRef<HTMLDivElement>(null);
