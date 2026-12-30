@@ -224,13 +224,14 @@ export type CustomerNotificationType =
   | 'SUBSCRIPTION_REMINDER'
   | 'SUBSCRIPTION_EXPIRED'
   | 'LEGAL_DOCUMENT_PUBLISHED'
-  | 'LEGAL_REACCEPTANCE_REQUIRED';
+  | 'LEGAL_REACCEPTANCE_REQUIRED'
+  | 'SYSTEM_UPDATE_NOTICE';
 
 export interface CustomerNotificationRecord {
   id: string;
   tenantId: string;
   type: CustomerNotificationType;
-  category: 'BILLING' | 'LEGAL' | 'LIFETIME' | 'SUBSCRIPTION';
+  category: 'BILLING' | 'LEGAL' | 'LIFETIME' | 'SUBSCRIPTION' | 'SYSTEM';
   title: string;
   headline: string;
   message: string;
@@ -344,4 +345,40 @@ export interface SecurityBlockRecord {
   releasedAt?: number | null;
   releasedBy?: string;
   releaseNote?: string;
+}
+
+export type SystemUpdateUsabilityMode = 'CONTINUE_NORMALLY' | 'BRIEF_PAUSE' | 'MAINTENANCE_WINDOW';
+export type SystemUpdateSeverity = 'INFO' | 'MAINTENANCE' | 'CRITICAL';
+
+export interface SystemUpdateNoticeRecord {
+  id: string;
+  title: string;
+  message: string;
+  scheduledStartAt: number;
+  scheduledTimeLabel: string;
+  durationMinutes: number;
+  durationLabel: string;
+  usabilityMode: SystemUpdateUsabilityMode;
+  canContinueUsing: boolean;
+  usabilityGuidance: string;
+  severity: SystemUpdateSeverity;
+  status: 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
+  publishedBy: string;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number | null;
+  completedBy?: string;
+  acknowledgedCount?: number;
+}
+
+export interface SystemNoticeAcknowledgementRecord {
+  id: string;
+  noticeId: string;
+  tenantId: string;
+  businessName: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  userRole: UserRole;
+  acknowledgedAt: number;
 }

@@ -21,6 +21,7 @@ import {
   LayoutDashboard,
   LifeBuoy,
   Loader2,
+  Megaphone,
   RefreshCw,
   RotateCcw,
   Settings as SettingsIcon,
@@ -73,6 +74,11 @@ import {
 import { requestPushPermission, getPushPermissionState } from '../../utils/pushNotifications';
 import { useAuthStore } from '../../store/authStore';
 import { compressDataUrl } from '../../services/mediaService';
+import type {
+  SystemUpdateNoticeItem,
+  SystemUpdateSeverity,
+  SystemUpdateUsabilityMode,
+} from '../../components/SystemUpdateNoticeModal';
 
 interface OverviewResponse {
   kpis: {
@@ -241,7 +247,19 @@ interface AdminAnalyticsResponse {
   }>;
 }
 
-type AdminTab = 'dashboard' | 'tenants' | 'payments' | 'packages' | 'legal' | 'security' | 'settings' | 'support' | 'logs';
+type AdminTab = 'dashboard' | 'tenants' | 'payments' | 'packages' | 'legal' | 'updates' | 'security' | 'settings' | 'support' | 'logs';
+
+interface SystemNoticeAckItem {
+  id: string;
+  noticeId: string;
+  tenantId: string;
+  businessName: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  userRole: string;
+  acknowledgedAt: number;
+}
 
 interface SecurityOverviewResponse {
   kpis: {
@@ -361,7 +379,7 @@ function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<strin
   });
 }
 
-const VALID_ADMIN_TABS: AdminTab[] = ['dashboard', 'tenants', 'payments', 'packages', 'legal', 'security', 'settings', 'support', 'logs'];
+const VALID_ADMIN_TABS: AdminTab[] = ['dashboard', 'tenants', 'payments', 'packages', 'legal', 'updates', 'security', 'settings', 'support', 'logs'];
 
 const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = {
   dashboard: {
@@ -379,6 +397,10 @@ const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = 
   legal: {
     title: 'Legal & Compliance',
     subtitle: 'Manage MsikaFlo legal policies, publish versioned agreements for Malawi review, inspect customer acceptances, and trigger re-acceptance.',
+  },
+  updates: {
+    title: 'System Update Broadcasts',
+    subtitle: 'Alert all tenants immediately with scheduled update timing, duration, whether they can keep working normally, and read receipts.',
   },
   security: {
     title: 'Security Intelligence & Containment',
@@ -563,6 +585,24 @@ export default function SuperAdminDashboard() {
   const [revokeUidInput, setRevokeUidInput] = useState('');
   const [revokeUidReason, setRevokeUidReason] = useState('');
   const [disableRevokedAccount, setDisableRevokedAccount] = useState(false);
+  const [systemNoticesData, setSystemNoticesData] = useState<{
+    activeNotice: SystemUpdateNoticeItem | null;
+    notices: Array<SystemUpdateNoticeItem & { acknowledgedCount?: number; completedAt?: number | null }>;
+    inspectNoticeId: string;
+    acknowledgements: SystemNoticeAckItem[];
+  } | null>(null);
+  const [systemNoticesLoading, setSystemNoticesLoading] = useState(false);
+  const [noticeTitleDraft, setNoticeTitleDraft] = useState('Scheduled System Upgrade & Performance Improvements');
+  const [noticeMessageDraft, setNoticeMessageDraft] = useState(
+    'Indelible Technologies is deploying security and performance improvements. No action is needed from your shop.',
+  );
+  const [noticeScheduleDraft, setNoticeScheduleDraft] = useState(() => {
+    const dt = new Date(Date.now() + 15 * 60 * 1000 - new Date().getTimezoneOffset() * 60 * 1000);
+    return dt.toISOString().slice(0, 16);
+  });
+  const [noticeDurationMinutes, setNoticeDurationMinutes] = useState(15);
+  const [noticeUsabilityMode, setNoticeUsabilityMode] = useState<SystemUpdateUsabilityMode>('CONTINUE_NORMALLY');
+  const [noticeSeverity, setNoticeSeverity] = useState<SystemUpdateSeverity>('INFO');
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -779,6 +819,88 @@ export default function SuperAdminDashboard() {
       void fetchSecurityOverview();
     }
   }, [authReady, activeTab, fetchSecurityOverview]);
+
+  const fetchSystemNotices = useCallback(async (noticeId?: string) => {
+    if (!SAAS_API_URL || !auth.currentUser) return;
+    setSystemNoticesLoading(true);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const qs = noticeId ? `?noticeId=${encodeURIComponent(noticeId)}` : '';
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/system-notices${qs}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not load system notices.');
+      setSystemNoticesData(json);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to load system notices.');
+    } finally {
+      setSystemNoticesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authReady && activeTab === 'updates') {
+      void fetchSystemNotices();
+    }
+  }, [authReady, activeTab, fetchSystemNotices]);
+
+  const publishSystemNotice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!SAAS_API_URL || !auth.currentUser) return;
+    if (!noticeTitleDraft.trim() || !noticeMessageDraft.trim()) {
+      toast.error('Enter an update title and activity details.');
+      return;
+    }
+    setBusyKey('sys-notice:publish');
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const scheduledMs = noticeScheduleDraft ? Date.parse(noticeScheduleDraft) : Date.now();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/system-notices`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          title: noticeTitleDraft.trim(),
+          message: noticeMessageDraft.trim(),
+          scheduledStartAt: Number.isFinite(scheduledMs) ? scheduledMs : Date.now(),
+          durationMinutes: Number(noticeDurationMinutes) || 15,
+          usabilityMode: noticeUsabilityMode,
+          severity: noticeSeverity,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not publish system notice.');
+      toast.success(`Live popup sent to ${json.tenantsNotified ?? 0} active business(es).`);
+      await fetchSystemNotices(json.notice?.id);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to publish notice.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const completeSystemNotice = async (noticeId: string) => {
+    if (!SAAS_API_URL || !auth.currentUser) return;
+    setBusyKey(`sys-notice:complete:${noticeId}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/system-notices/${encodeURIComponent(noticeId)}/complete`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not mark update completed.');
+      toast.success('Update marked completed and active popup cleared.');
+      await fetchSystemNotices(noticeId);
+    } catch (err: any) {
+      toast.error(err?.message || 'Action failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const resolveSecurityIncident = async (incidentId: string) => {
     if (!SAAS_API_URL || !auth.currentUser) return;
@@ -1701,6 +1823,7 @@ export default function SuperAdminDashboard() {
                 {activeTab === 'payments' && <CreditCard size={19} />}
                 {activeTab === 'packages' && <Tag size={19} />}
                 {activeTab === 'legal' && <FileText size={19} />}
+                {activeTab === 'updates' && <Megaphone size={19} />}
                 {activeTab === 'security' && <ShieldAlert size={19} />}
                 {activeTab === 'settings' && <SettingsIcon size={19} />}
                 {activeTab === 'support' && <LifeBuoy size={19} />}
@@ -3599,6 +3722,283 @@ export default function SuperAdminDashboard() {
               </div>
             );
           })()}
+
+          {/* System Update & Maintenance Broadcasts Tab */}
+          {activeTab === 'updates' && (
+            <div className="space-y-6">
+              {systemNoticesData?.activeNotice && (
+                <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
+                  <div className="space-y-1 text-xs">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white font-black text-[10px] uppercase">
+                      Live Auto-Popup Active
+                    </div>
+                    <h3 className="text-sm sm:text-base font-black text-slate-900">
+                      {systemNoticesData.activeNotice.title}
+                    </h3>
+                    <p className="text-slate-700">
+                      <strong>When:</strong> {systemNoticesData.activeNotice.scheduledTimeLabel} •{' '}
+                      <strong>Duration:</strong> {systemNoticesData.activeNotice.durationLabel} •{' '}
+                      <strong>Mode:</strong>{' '}
+                      {systemNoticesData.activeNotice.canContinueUsing
+                        ? 'Tenants continue working normally'
+                        : systemNoticesData.activeNotice.usabilityMode}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busyKey === `sys-notice:complete:${systemNoticesData.activeNotice.id}`}
+                    onClick={() => void completeSystemNotice(systemNoticesData.activeNotice!.id)}
+                    className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    Mark Update Completed &amp; Clear Popup
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <form
+                  onSubmit={publishSystemNotice}
+                  className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div>
+                      <h3 className="font-black text-sm text-slate-900 flex items-center gap-2">
+                        <Megaphone size={16} className="text-blue-600" />
+                        <span>Broadcast Scheduled Update Notice</span>
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Auto-pops immediately across active tenant devices with a Dismiss read receipt.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Update Title *</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={140}
+                      value={noticeTitleDraft}
+                      onChange={(e) => setNoticeTitleDraft(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      placeholder="e.g. Scheduled Security & Speed Update"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Scheduled Date &amp; Time *</label>
+                      <input
+                        type="datetime-local"
+                        required
+                        value={noticeScheduleDraft}
+                        onChange={(e) => setNoticeScheduleDraft(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Estimated Duration (Minutes) *</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={1440}
+                        required
+                        value={noticeDurationMinutes}
+                        onChange={(e) => setNoticeDurationMinutes(Math.max(1, Number(e.target.value) || 15))}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
+                      Can Tenants Continue Using MsikaFlo During This Update? *
+                    </label>
+                    <div className="space-y-2">
+                      {([
+                        {
+                          value: 'CONTINUE_NORMALLY',
+                          title: 'YES — Keep Using MsikaFlo Normally (Zero Downtime)',
+                          desc: 'Shows a reassuring green banner telling shops NOT to stop selling or recording data.',
+                          tone: 'border-emerald-300 bg-emerald-50/70 text-emerald-950',
+                        },
+                        {
+                          value: 'BRIEF_PAUSE',
+                          title: 'Brief Reconnection Possible (Offline POS Keeps Working)',
+                          desc: 'Advises shops that brief reconnection may occur while offline POS queuing remains active.',
+                          tone: 'border-amber-300 bg-amber-50/70 text-amber-950',
+                        },
+                        {
+                          value: 'MAINTENANCE_WINDOW',
+                          title: 'Planned Maintenance Pause Required',
+                          desc: 'Advises shops to wrap up active checkouts and pause heavy exports during this window.',
+                          tone: 'border-rose-300 bg-rose-50/70 text-rose-950',
+                        },
+                      ] as const).map((opt) => (
+                        <label
+                          key={opt.value}
+                          className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${
+                            noticeUsabilityMode === opt.value
+                              ? `${opt.tone} ring-2 ring-blue-500`
+                              : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50 text-slate-700'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="usabilityMode"
+                            checked={noticeUsabilityMode === opt.value}
+                            onChange={() => setNoticeUsabilityMode(opt.value)}
+                            className="mt-0.5"
+                          />
+                          <div>
+                            <div className="text-xs font-black">{opt.title}</div>
+                            <div className="text-[11px] opacity-80">{opt.desc}</div>
+                          </div>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Severity Level</label>
+                    <select
+                      value={noticeSeverity}
+                      onChange={(e) => setNoticeSeverity(e.target.value as SystemUpdateSeverity)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white"
+                    >
+                      <option value="INFO">Informational / Zero-Downtime Update</option>
+                      <option value="MAINTENANCE">Scheduled Maintenance</option>
+                      <option value="CRITICAL">Urgent System Notice</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Update Activities &amp; Details *</label>
+                    <textarea
+                      required
+                      rows={4}
+                      maxLength={2000}
+                      value={noticeMessageDraft}
+                      onChange={(e) => setNoticeMessageDraft(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      placeholder="Describe what is being updated and reassure customers..."
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={busyKey === 'sys-notice:publish'}
+                    className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-50"
+                  >
+                    <Megaphone size={15} />
+                    <span>{busyKey === 'sys-notice:publish' ? 'Broadcasting to All Tenants...' : 'Send Live Popup Alert to All Tenants'}</span>
+                  </button>
+                </form>
+
+                <div className="lg:col-span-6 space-y-4">
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-black text-sm text-slate-900">
+                        Notice History &amp; Tenant Read Receipts
+                      </h3>
+                      <button
+                        type="button"
+                        disabled={systemNoticesLoading}
+                        onClick={() => void fetchSystemNotices(systemNoticesData?.inspectNoticeId)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw size={12} className={systemNoticesLoading ? 'animate-spin' : ''} />
+                        <span>Refresh</span>
+                      </button>
+                    </div>
+
+                    {(!systemNoticesData || systemNoticesData.notices.length === 0) ? (
+                      <div className="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-100">
+                        No system update broadcasts sent yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                        {systemNoticesData.notices.map((n) => {
+                          const selected = systemNoticesData.inspectNoticeId === n.id;
+                          return (
+                            <div
+                              key={n.id}
+                              onClick={() => void fetchSystemNotices(n.id)}
+                              className={`p-3 rounded-xl border text-xs cursor-pointer transition ${
+                                selected
+                                  ? 'border-blue-400 bg-blue-50/70'
+                                  : 'border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-black text-slate-900 truncate">{n.title}</span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
+                                    n.status === 'ACTIVE'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-slate-200 text-slate-700'
+                                  }`}
+                                >
+                                  {n.status}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-600 mt-1">
+                                {n.scheduledTimeLabel} • {n.durationLabel} •{' '}
+                                <strong>{n.acknowledgedCount || 0} read receipt(s)</strong>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                    <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
+                      <span className="font-black text-xs text-slate-800">
+                        Verified Read / Dismiss Receipts ({systemNoticesData?.acknowledgements?.length ?? 0})
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto max-h-72 overflow-y-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
+                          <tr>
+                            <th className="p-3">Business</th>
+                            <th className="p-3">User</th>
+                            <th className="p-3">Role</th>
+                            <th className="p-3">Dismissed At</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {(!systemNoticesData?.acknowledgements || systemNoticesData.acknowledgements.length === 0) ? (
+                            <tr>
+                              <td colSpan={4} className="p-5 text-center text-slate-400">
+                                No staff members have clicked Dismiss on the selected notice yet.
+                              </td>
+                            </tr>
+                          ) : (
+                            systemNoticesData.acknowledgements.map((ack) => (
+                              <tr key={ack.id} className="hover:bg-slate-50">
+                                <td className="p-3 font-bold text-slate-800">{ack.businessName}</td>
+                                <td className="p-3">
+                                  <div className="font-semibold text-slate-900">{ack.userName}</div>
+                                  <div className="text-[10px] text-slate-500">{ack.userEmail}</div>
+                                </td>
+                                <td className="p-3 text-[11px] font-bold text-slate-600">{ack.userRole}</td>
+                                <td className="p-3 text-[11px] text-slate-600">
+                                  {new Date(ack.acknowledgedAt).toLocaleString()}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Security Intelligence & Containment Tab */}
           {activeTab === 'security' && (

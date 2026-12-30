@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Sparkles, Landmark, Building2, LifeBuoy, ShieldAlert } from 'lucide-react';
+import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Sparkles, Landmark, Building2, LifeBuoy, ShieldAlert, Megaphone } from 'lucide-react';
 import { EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
-import { query, where } from 'firebase/firestore';
-import { auth, nudgeFirestoreNetwork, safeOnSnapshot, tenantCollection } from '../lib/firebase';
+import { doc, query, where } from 'firebase/firestore';
+import { auth, db, nudgeFirestoreNetwork, safeOnSnapshot, tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, useTenantContext } from '../lib/tenantContext';
 import { hasFeature, getSubscriptionBannerState } from '../lib/entitlements';
 import {
@@ -32,6 +32,7 @@ import { calcDailyRealizedProfit, getRemittanceAppreciation } from '../utils/pro
 import { APP_VERSION } from '../utils/version';
 import ProfilePhotoModal from './ProfilePhotoModal';
 import ActivationCelebrationModal from './ActivationCelebrationModal';
+import SystemUpdateNoticeModal, { type SystemUpdateNoticeItem } from './SystemUpdateNoticeModal';
 import LegalAcceptanceGate from './LegalAcceptanceGate';
 import type { LegalAcceptanceSubmission, LegalDocumentItem } from '../lib/legal';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -66,6 +67,9 @@ export default function Layout() {
   const [showReacceptanceModal, setShowReacceptanceModal] = useState(false);
   const [reacceptanceSub, setReacceptanceSub] = useState<LegalAcceptanceSubmission | null>(null);
   const [reacceptanceBusy, setReacceptanceBusy] = useState(false);
+  const [liveSystemNotice, setLiveSystemNotice] = useState<SystemUpdateNoticeItem | null>(null);
+  const [popupSystemNotice, setPopupSystemNotice] = useState<SystemUpdateNoticeItem | null>(null);
+  const systemNotifPushedRef = useRef<string>('');
   const customerNotifications = useCustomerNotificationStore((s) => s.notifications);
   const startCustomerNotifs = useCustomerNotificationStore((s) => s.startListening);
   const stopCustomerNotifs = useCustomerNotificationStore((s) => s.stopListening);
@@ -141,6 +145,136 @@ export default function Layout() {
       stopCustomerNotifs();
     };
   }, [authReady, isPlatformAdminOnly, tenantCtx?.tenantId, user?.role, startCustomerNotifs, stopCustomerNotifs, refreshCustomerNotifs]);
+
+  // Real-time Scheduled System Update / Maintenance Broadcast listener across all tenant staff
+  useEffect(() => {
+    if (!authReady || !IS_SAAS_ENABLED || isPlatformAdminOnly || !user?.id || !tenantCtx?.tenantId) {
+      setLiveSystemNotice(null);
+      setPopupSystemNotice(null);
+      return;
+    }
+
+    const ackKeyFor = (noticeId: string) => `msikaflo_ack_sys_notice_${user.id}_${noticeId}`;
+    const isLocallyAcked = (noticeId: string) => {
+      try {
+        return localStorage.getItem(ackKeyFor(noticeId)) != null;
+      } catch {
+        return false;
+      }
+    };
+
+    const handleIncomingNotice = async (notice: SystemUpdateNoticeItem | null) => {
+      if (!notice || notice.status !== 'ACTIVE' || !notice.id) {
+        setLiveSystemNotice(null);
+        setPopupSystemNotice(null);
+        return;
+      }
+      setLiveSystemNotice(notice);
+      if (isLocallyAcked(notice.id)) return;
+
+      // Cross-device check: confirm server hasn't already recorded dismissal for this user
+      let ackedRemotely = false;
+      if (SAAS_API_URL && auth.currentUser && typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          const idToken = await auth.currentUser.getIdToken();
+          const res = await fetch(`${SAAS_API_URL}/v1/tenant/system-notice`, {
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+          if (res.ok) {
+            const json = await res.json();
+            if (json?.acknowledged) {
+              ackedRemotely = true;
+              try {
+                localStorage.setItem(ackKeyFor(notice.id), String(json.acknowledgedAt || Date.now()));
+              } catch {
+                // ignore quota errors
+              }
+            }
+          }
+        } catch {
+          // Offline fallback shows notice cleanly
+        }
+      }
+
+      if (ackedRemotely) return;
+      setPopupSystemNotice(notice);
+
+      const pushSig = `${user.id}:${notice.id}`;
+      if (
+        systemNotifPushedRef.current !== pushSig &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted' &&
+        'serviceWorker' in navigator
+      ) {
+        systemNotifPushedRef.current = pushSig;
+        navigator.serviceWorker.ready
+          .then((reg) => {
+            reg.showNotification(`MsikaFlo Update: ${notice.title}`, {
+              body: `${notice.scheduledTimeLabel} (${notice.durationLabel}) — ${
+                notice.canContinueUsing ? 'You can continue using MsikaFlo normally.' : notice.usabilityGuidance
+              }`,
+              icon: '/pwa-192x192.png',
+              badge: '/pwa-192x192.png',
+              tag: `msikaflo-sys-${notice.id}`,
+              data: { url: '/pos' },
+            } as any);
+          })
+          .catch(() => {});
+      }
+    };
+
+    const noticeDocRef = doc(db, 'platformConfig', 'activeSystemNotice');
+    const unsub = safeOnSnapshot(
+      noticeDocRef,
+      (snap) => {
+        const data = snap.exists() ? (snap.data() as SystemUpdateNoticeItem) : null;
+        void handleIncomingNotice(data);
+      },
+      () => {
+        // Fallback via Worker if Firestore listener errors offline
+        if (SAAS_API_URL && auth.currentUser) {
+          auth.currentUser
+            .getIdToken()
+            .then((tok) => fetch(`${SAAS_API_URL}/v1/tenant/system-notice`, { headers: { Authorization: `Bearer ${tok}` } }))
+            .then((r) => (r.ok ? r.json() : null))
+            .then((j) => {
+              if (j?.activeNotice) {
+                void handleIncomingNotice(j.activeNotice);
+              }
+            })
+            .catch(() => {});
+        }
+      },
+    );
+
+    return () => {
+      unsub();
+    };
+  }, [authReady, isPlatformAdminOnly, user?.id, tenantCtx?.tenantId]);
+
+  const handleAcknowledgeSystemNotice = async () => {
+    const notice = popupSystemNotice || liveSystemNotice;
+    if (!notice?.id || !user?.id) return;
+    try {
+      localStorage.setItem(`msikaflo_ack_sys_notice_${user.id}_${notice.id}`, String(Date.now()));
+    } catch {
+      // ignore storage quota
+    }
+    setPopupSystemNotice(null);
+
+    if (SAAS_API_URL && auth.currentUser) {
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        await fetch(`${SAAS_API_URL}/v1/tenant/system-notices/${encodeURIComponent(notice.id)}/acknowledge`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+      } catch {
+        // Best-effort offline tolerance; local dismissal already prevents re-popup
+      }
+    }
+  };
 
   // Tenant 14-day free trial daily countdown notifications & auto-lock at exact expiry
   useEffect(() => {
@@ -944,9 +1078,40 @@ export default function Layout() {
       ) || null,
     [tenantCustomerNotifs],
   );
+  const renderActiveSystemNoticeBellBanner = () => {
+    if (!liveSystemNotice || liveSystemNotice.status !== 'ACTIVE') return null;
+    const isOkToUse = liveSystemNotice.usabilityMode === 'CONTINUE_NORMALLY' || liveSystemNotice.canContinueUsing;
+    return (
+      <div
+        onClick={() => {
+          setPopupSystemNotice(liveSystemNotice);
+          setShowNotifications(false);
+        }}
+        className={`p-2.5 mb-2 rounded-lg border text-xs cursor-pointer transition ${
+          isOkToUse
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-950 hover:bg-emerald-100'
+            : 'bg-amber-50 border-amber-200 text-amber-950 hover:bg-amber-100'
+        }`}
+      >
+        <div className="font-bold flex items-center justify-between gap-2">
+          <span className="truncate flex items-center gap-1.5">
+            <Megaphone size={13} className="shrink-0" />
+            <span>{liveSystemNotice.title}</span>
+          </span>
+          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-white/80 font-black shrink-0">
+            {liveSystemNotice.durationLabel}
+          </span>
+        </div>
+        <div className="text-[11px] mt-0.5 opacity-90">
+          {liveSystemNotice.scheduledTimeLabel} • {isOkToUse ? 'Keep using normally' : 'Tap to view'}
+        </div>
+      </div>
+    );
+  };
+
   const notificationCount = isPlatformAdminOnly
     ? unreadAdminNotifications.length
-    : (lowStockCount + overdueCreditCount + passwordRequestCount + unacknowledgedWarnings.length + pendingOnlineOrdersCount + trialReminderCount + unreadCustomerNotifCount + (pendingReacceptanceDocs.length > 0 ? 1 : 0));
+    : (lowStockCount + overdueCreditCount + passwordRequestCount + unacknowledgedWarnings.length + pendingOnlineOrdersCount + trialReminderCount + unreadCustomerNotifCount + (pendingReacceptanceDocs.length > 0 ? 1 : 0) + (liveSystemNotice?.status === 'ACTIVE' ? 1 : 0));
 
   // Close mobile menu on route change
   useEffect(() => {
@@ -1199,6 +1364,7 @@ export default function Layout() {
                    </>
                  ) : (
                  <>
+                 {renderActiveSystemNoticeBellBanner()}
                  {pendingReacceptanceDocs.length > 0 && (
                    <div
                      onClick={() => { setShowReacceptanceModal(true); setShowNotifications(false); }}
@@ -1430,6 +1596,7 @@ export default function Layout() {
                       </>
                     ) : (
                     <>
+                    {renderActiveSystemNoticeBellBanner()}
                     {pendingReacceptanceDocs.length > 0 && (
                       <div
                         onClick={() => { setShowReacceptanceModal(true); setShowNotifications(false); }}
@@ -1776,6 +1943,7 @@ export default function Layout() {
                 { id: 'payments', label: 'Payments', count: adminCounts.payments, icon: CreditCard },
                 { id: 'packages', label: 'Packages', count: adminCounts.packages, icon: Package },
                 { id: 'legal', label: 'Legal & Compliance', icon: Landmark },
+                { id: 'updates', label: 'System Updates', icon: Megaphone },
                 { id: 'security', label: 'Security Center', icon: ShieldAlert },
                 { id: 'logs', label: 'Provisioning', count: adminCounts.logs, icon: AlertTriangle },
                 { id: 'support', label: 'Help Requests', count: adminCounts.support, icon: LifeBuoy },
@@ -2056,6 +2224,14 @@ export default function Layout() {
         <ActivationCelebrationModal
           notification={pendingCelebration}
           onContinue={() => markCustomerNotifRead(pendingCelebration.id, true)}
+        />
+      )}
+
+      {/* Real-Time Scheduled System Update / Maintenance Auto-Popup */}
+      {IS_SAAS_ENABLED && popupSystemNotice && popupSystemNotice.status === 'ACTIVE' && !isPlatformAdminOnly && (
+        <SystemUpdateNoticeModal
+          notice={popupSystemNotice}
+          onAcknowledge={handleAcknowledgeSystemNotice}
         />
       )}
 

@@ -2321,11 +2321,130 @@ async function runTests() {
       assert.match(emailHtml, /Please do not reply to this email\./);
       console.log('✓ Test 45 Passed: Branded password reset email format and branding logo endpoint verified');
     }
+
+    // 46. Scheduled System Update Broadcast, Zero-Downtime Usability Flag, Tenant Read Receipts & Completion
+    {
+      const superToken = await mintFirebaseIdToken({
+        uid: 'super_notice_admin',
+        email: 'indelibletechnologiesmw@gmail.com',
+        isSuperAdmin: true,
+      });
+      const cashierToken = await mintFirebaseIdToken({
+        uid: 'cashier_t46',
+        email: 'cashier46@shop.mw',
+        tenantId: 'tenant_46',
+        role: 'CASHIER',
+      });
+      setMockDoc('tenants/tenant_46', {
+        id: 'tenant_46',
+        businessName: 'Zomba Mart',
+        slug: 'zomba-mart',
+        subscriptionStatus: 'active',
+        ownerEmail: 'owner46@shop.mw',
+      });
+      setMockDoc('tenants/tenant_46/users/cashier_t46', {
+        id: 'cashier_t46',
+        name: 'Grace Cashier',
+        email: 'cashier46@shop.mw',
+        role: 'CASHIER',
+        isActive: true,
+        isSuspended: false,
+      });
+
+      // Non-super-admin cannot publish system notice
+      const blockedPub = await worker.fetch(new Request('http://worker.internal/v1/admin/system-notices', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${cashierToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Unauthorized Notice',
+          message: 'Should be rejected by Super Admin guard.',
+          durationMinutes: 10,
+        }),
+      }), realEnv);
+      assert.equal(blockedPub.status, 403);
+
+      // Super Admin publishes scheduled zero-downtime notice
+      const pubRes = await worker.fetch(new Request('http://worker.internal/v1/admin/system-notices', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${superToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Database Speed & Security Update',
+          message: 'We are upgrading backend indexing smoothly.',
+          scheduledStartAt: Date.now() + 30 * 60 * 1000,
+          durationMinutes: 20,
+          usabilityMode: 'CONTINUE_NORMALLY',
+          severity: 'INFO',
+        }),
+      }), realEnv);
+      assert.equal(pubRes.status, 201);
+      const pubJson = await pubRes.json();
+      assert.equal(pubJson.notice.canContinueUsing, true);
+      assert.equal(pubJson.notice.durationLabel, '20 minutes');
+      assert.match(pubJson.notice.usabilityGuidance, /continue using MsikaFlo normally/i);
+      const noticeId = pubJson.notice.id;
+
+      // Tenant Cashier fetches active notice (not yet acknowledged)
+      const fetchTenantNotice1 = await worker.fetch(new Request('http://worker.internal/v1/tenant/system-notice', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierToken}` },
+      }), realEnv);
+      assert.equal(fetchTenantNotice1.status, 200);
+      const tNoticeJson1 = await fetchTenantNotice1.json();
+      assert.equal(tNoticeJson1.activeNotice.id, noticeId);
+      assert.equal(tNoticeJson1.acknowledged, false);
+
+      // Tenant Cashier clicks Dismiss (acknowledge read receipt)
+      const ackRes = await worker.fetch(new Request(`http://worker.internal/v1/tenant/system-notices/${noticeId}/acknowledge`, {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierToken}` },
+      }), realEnv);
+      assert.equal(ackRes.status, 200);
+      const ackJson = await ackRes.json();
+      assert.equal(ackJson.acknowledgement.businessName, 'Zomba Mart');
+      assert.equal(ackJson.acknowledgement.userRole, 'CASHIER');
+
+      // Re-fetching shows acknowledged: true and Super Admin sees read receipt
+      const fetchTenantNotice2 = await worker.fetch(new Request('http://worker.internal/v1/tenant/system-notice', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierToken}` },
+      }), realEnv);
+      assert.equal((await fetchTenantNotice2.json()).acknowledged, true);
+
+      const adminListRes = await worker.fetch(new Request(`http://worker.internal/v1/admin/system-notices?noticeId=${noticeId}`, {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}` },
+      }), realEnv);
+      assert.equal(adminListRes.status, 200);
+      const adminListJson = await adminListRes.json();
+      assert.equal(adminListJson.acknowledgements.some((a) => a.userId === 'cashier_t46'), true);
+
+      // Super Admin marks update completed and clears popup
+      const completeRes = await worker.fetch(new Request(`http://worker.internal/v1/admin/system-notices/${noticeId}/complete`, {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}` },
+      }), realEnv);
+      assert.equal(completeRes.status, 200);
+
+      const afterComplete = await worker.fetch(new Request('http://worker.internal/v1/tenant/system-notice', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${cashierToken}` },
+      }), realEnv);
+      assert.equal((await afterComplete.json()).activeNotice, null);
+      console.log('✓ Test 46 Passed: Scheduled system update broadcast, usability guidance, read receipts & completion verified');
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (45/45) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (46/46) ---');
 }
 
 runTests().catch((err) => {

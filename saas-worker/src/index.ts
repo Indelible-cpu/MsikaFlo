@@ -61,6 +61,7 @@ import {
   bumpStrikeCounter,
   checkActiveContainment,
   escapeHtml,
+  formatMalawiTimestamp,
   getClientIp,
   processSecurityAlertRetryQueue,
   recordSecurityIncident,
@@ -82,6 +83,10 @@ import type {
   SecurityIncidentRecord,
   SubscriptionPackage,
   SubscriptionStatus,
+  SystemNoticeAcknowledgementRecord,
+  SystemUpdateNoticeRecord,
+  SystemUpdateSeverity,
+  SystemUpdateUsabilityMode,
   TenantRecord,
   UserRole,
   VerifiedFirebaseUser,
@@ -1664,6 +1669,81 @@ export default {
           }
         }
         return jsonResponse(request, env, { ok: true });
+      }
+
+      if (url.pathname === '/v1/tenant/system-notice' && request.method === 'GET') {
+        const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
+        const activeDoc = await fsGetDoc<SystemUpdateNoticeRecord & { activeNoticeId?: string | null }>(
+          env,
+          'platformConfig/activeSystemNotice',
+        ).catch(() => null);
+        if (!activeDoc || activeDoc.status !== 'ACTIVE' || !activeDoc.id) {
+          return jsonResponse(request, env, { activeNotice: null, acknowledged: false });
+        }
+        const ack = await fsGetDoc<SystemNoticeAcknowledgementRecord>(
+          env,
+          `systemNotices/${activeDoc.id}/acknowledgements/${caller.uid}`,
+        ).catch(() => null);
+        return jsonResponse(request, env, {
+          activeNotice: activeDoc,
+          acknowledged: Boolean(ack),
+          acknowledgedAt: ack?.acknowledgedAt || null,
+        });
+      }
+
+      const tenantNoticeAckMatch = url.pathname.match(/^\/v1\/tenant\/system-notices\/([^/]+)\/acknowledge$/);
+      if (tenantNoticeAckMatch && request.method === 'POST') {
+        const { caller, callerUser, liveRole } = await verifyLiveRequestSession(request, env, { requireTenant: true });
+        const noticeId = decodeURIComponent(tenantNoticeAckMatch[1] || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!noticeId) {
+          return jsonResponse(request, env, { error: 'Invalid system notice ID.' }, 400);
+        }
+        const notice = await fsGetDoc<SystemUpdateNoticeRecord>(env, `systemNotices/${noticeId}`).catch(() => null);
+        if (!notice) {
+          return jsonResponse(request, env, { error: 'System notice not found.' }, 404);
+        }
+        const tenantId = String(caller.tenantId || '').trim();
+        const tenantDoc = await fsGetDoc<TenantRecord>(env, `tenants/${tenantId}`).catch(() => null);
+        const nowMs = Date.now();
+        const existingAck = await fsGetDoc<SystemNoticeAcknowledgementRecord>(
+          env,
+          `systemNotices/${noticeId}/acknowledgements/${caller.uid}`,
+        ).catch(() => null);
+
+        const ackRecord: SystemNoticeAcknowledgementRecord = {
+          id: caller.uid,
+          noticeId,
+          tenantId,
+          businessName: String(tenantDoc?.businessName || tenantId),
+          userId: caller.uid,
+          userName: String(callerUser?.name || caller.email.split('@')[0] || 'User'),
+          userEmail: caller.email,
+          userRole: liveRole,
+          acknowledgedAt: existingAck?.acknowledgedAt || nowMs,
+        };
+
+        await Promise.all([
+          fsSetDoc(
+            env,
+            `systemNotices/${noticeId}/acknowledgements/${caller.uid}`,
+            ackRecord as unknown as Record<string, unknown>,
+            false,
+          ),
+          ...(!existingAck
+            ? [
+                fsSetDoc(env, `systemNotices/${noticeId}`, {
+                  acknowledgedCount: Number(notice.acknowledgedCount || 0) + 1,
+                }).catch(() => {}),
+              ]
+            : []),
+          fsSetDoc(env, `tenants/${caller.tenantId}/notifications/sys_upd_${noticeId}`, {
+            read: true,
+            readAt: nowMs,
+            celebrationDismissed: true,
+          }).catch(() => {}),
+        ]);
+
+        return jsonResponse(request, env, { ok: true, acknowledgement: ackRecord });
       }
 
       // ── 3. Public Storefront Resolution (Hides costPrice!) ──────────────────
@@ -5527,6 +5607,205 @@ export default {
             }),
           ]);
           return jsonResponse(request, env, { ok: true, targetUid });
+        }
+
+        if (url.pathname === '/v1/admin/system-notices' && request.method === 'GET') {
+          const requestedNoticeId = String(url.searchParams.get('noticeId') || '').replace(/[^a-zA-Z0-9_-]/g, '');
+          const [activeRaw, allNotices] = await Promise.all([
+            fsGetDoc<SystemUpdateNoticeRecord & { status: string }>(env, 'platformConfig/activeSystemNotice').catch(() => null),
+            fsListAllDocs<SystemUpdateNoticeRecord>(env, 'systemNotices', 40).catch(() => []),
+          ]);
+          const notices = allNotices.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+          const activeNotice = activeRaw && activeRaw.status === 'ACTIVE' ? activeRaw : null;
+          const inspectNoticeId = requestedNoticeId || activeNotice?.id || notices[0]?.id || '';
+          const acknowledgements = inspectNoticeId
+            ? (await fsListAllDocs<SystemNoticeAcknowledgementRecord>(
+                env,
+                `systemNotices/${inspectNoticeId}/acknowledgements`,
+                250,
+              ).catch(() => []))
+                .sort((a, b) => Number(b.acknowledgedAt || 0) - Number(a.acknowledgedAt || 0))
+            : [];
+          return jsonResponse(request, env, {
+            activeNotice,
+            notices,
+            inspectNoticeId,
+            acknowledgements,
+          });
+        }
+
+        if (url.pathname === '/v1/admin/system-notices' && request.method === 'POST') {
+          const input = await readJsonBody<{
+            title?: string;
+            message?: string;
+            scheduledStartAt?: number | string;
+            durationMinutes?: number;
+            durationLabel?: string;
+            usabilityMode?: SystemUpdateUsabilityMode;
+            severity?: SystemUpdateSeverity;
+          }>(request);
+
+          const title = String(input.title || '').trim().slice(0, 140);
+          const message = String(input.message || '').trim().slice(0, 2000);
+          if (title.length < 4 || message.length < 8) {
+            return jsonResponse(request, env, { error: 'Notice title and update activity details are required.' }, 400);
+          }
+
+          const rawStart = input.scheduledStartAt;
+          const parsedStart =
+            typeof rawStart === 'number' && Number.isFinite(rawStart) && rawStart > 0
+              ? rawStart
+              : rawStart
+                ? Date.parse(String(rawStart))
+                : Date.now();
+          const scheduledStartAt = Number.isFinite(parsedStart) && parsedStart > 0 ? parsedStart : Date.now();
+          const durationMinutes = Math.max(1, Math.min(24 * 60, Math.round(Number(input.durationMinutes) || 15)));
+          const durationLabel =
+            String(input.durationLabel || '').trim().slice(0, 60) ||
+            (durationMinutes >= 60 && durationMinutes % 60 === 0
+              ? `${durationMinutes / 60} hour${durationMinutes === 60 ? '' : 's'}`
+              : `${durationMinutes} minutes`);
+
+          const usabilityMode: SystemUpdateUsabilityMode =
+            input.usabilityMode === 'BRIEF_PAUSE' || input.usabilityMode === 'MAINTENANCE_WINDOW'
+              ? input.usabilityMode
+              : 'CONTINUE_NORMALLY';
+          const canContinueUsing = usabilityMode === 'CONTINUE_NORMALLY';
+          const usabilityGuidance =
+            usabilityMode === 'CONTINUE_NORMALLY'
+              ? 'You can continue using MsikaFlo normally during this update. Your sales, stock, and customer records stay safe — do not stop serving customers.'
+              : usabilityMode === 'BRIEF_PAUSE'
+                ? 'A brief reconnection may occur during this window. Offline POS mode keeps recording sales automatically.'
+                : 'Planned maintenance window: please wrap up active checkouts and avoid starting bulk exports or resets during this period.';
+
+          const severity: SystemUpdateSeverity =
+            input.severity === 'CRITICAL' || input.severity === 'MAINTENANCE'
+              ? input.severity
+              : 'INFO';
+
+          const nowMs = Date.now();
+          const noticeId = `upd_${nowMs}_${crypto.randomUUID().slice(0, 6)}`;
+          const scheduledTimeLabel = formatMalawiTimestamp(scheduledStartAt);
+
+          const notice: SystemUpdateNoticeRecord = {
+            id: noticeId,
+            title,
+            message,
+            scheduledStartAt,
+            scheduledTimeLabel,
+            durationMinutes,
+            durationLabel,
+            usabilityMode,
+            canContinueUsing,
+            usabilityGuidance,
+            severity,
+            status: 'ACTIVE',
+            publishedBy: caller.email,
+            createdAt: nowMs,
+            updatedAt: nowMs,
+            completedAt: null,
+            completedBy: '',
+            acknowledgedCount: 0,
+          };
+
+          await Promise.all([
+            fsSetDoc(env, `systemNotices/${noticeId}`, notice as unknown as Record<string, unknown>, false),
+            fsSetDoc(env, 'platformConfig/activeSystemNotice', notice as unknown as Record<string, unknown>, false),
+            fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+              actor: caller.email,
+              action: 'ADMIN_SYSTEM_NOTICE_PUBLISHED',
+              noticeId,
+              title,
+              scheduledStartAt,
+              durationLabel,
+              usabilityMode,
+              timestamp: nowMs,
+            }, false),
+          ]);
+
+          const allTenants = await fsListAllDocs<TenantRecord>(env, 'tenants', 300).catch(() => []);
+          const activeTenants = allTenants.filter((t) => !t.deletedAt && t.subscriptionStatus !== 'suspended');
+          if (activeTenants.length > 0) {
+            const notifWrites = activeTenants.map((t) => ({
+              docPath: `tenants/${t.id}/notifications/sys_upd_${noticeId}`,
+              data: {
+                id: `sys_upd_${noticeId}`,
+                tenantId: t.id,
+                type: 'SYSTEM_UPDATE_NOTICE',
+                category: 'SYSTEM',
+                title,
+                headline: `${scheduledTimeLabel} • Duration: ${durationLabel} • ${canContinueUsing ? 'Continue working normally' : 'Maintenance window'}`,
+                message: `${usabilityGuidance}\n\nScheduled Time: ${scheduledTimeLabel}\nDuration: ${durationLabel}\n\n${message}`,
+                celebratory: false,
+                actionUrl: '/pos',
+                actionLabel: 'Back to Work',
+                read: false,
+                readAt: null,
+                createdAt: nowMs,
+              },
+              createOnly: false,
+            }));
+            await fsBatchWriteChunked(env, notifWrites).catch(() => {});
+
+            const pushTokens: string[] = [];
+            await Promise.all(
+              activeTenants.slice(0, 80).map(async (t) => {
+                const staff = await fsListAllDocs<any>(env, `tenants/${t.id}/users`, 50).catch(() => []);
+                for (const s of staff) {
+                  if (Array.isArray(s.fcmTokens)) {
+                    for (const tok of s.fcmTokens) {
+                      if (typeof tok === 'string' && tok.trim()) pushTokens.push(tok.trim());
+                    }
+                  }
+                }
+              }),
+            );
+            if (pushTokens.length > 0) {
+              await sendFcmMessages(env, Array.from(new Set(pushTokens)).slice(0, 300), {
+                title: `MsikaFlo Update: ${title}`,
+                body: `${scheduledTimeLabel} (${durationLabel}) — ${canContinueUsing ? 'Safe to continue using MsikaFlo normally.' : usabilityGuidance}`,
+                url: '/',
+                data: { noticeId, type: 'SYSTEM_UPDATE_NOTICE' },
+              }).catch(() => {});
+            }
+          }
+
+          return jsonResponse(request, env, { ok: true, notice, tenantsNotified: activeTenants.length }, 201);
+        }
+
+        const completeNoticeMatch = url.pathname.match(/^\/v1\/admin\/system-notices\/([^/]+)\/complete$/);
+        if (completeNoticeMatch && request.method === 'POST') {
+          const noticeId = decodeURIComponent(completeNoticeMatch[1] || '').replace(/[^a-zA-Z0-9_-]/g, '');
+          if (!noticeId) return jsonResponse(request, env, { error: 'Notice ID required.' }, 400);
+          const existing = await fsGetDoc<SystemUpdateNoticeRecord>(env, `systemNotices/${noticeId}`).catch(() => null);
+          if (!existing) return jsonResponse(request, env, { error: 'System notice not found.' }, 404);
+          const nowMs = Date.now();
+          await Promise.all([
+            fsSetDoc(env, `systemNotices/${noticeId}`, {
+              status: 'COMPLETED',
+              completedAt: nowMs,
+              completedBy: caller.email,
+              updatedAt: nowMs,
+            }),
+            fsSetDoc(
+              env,
+              'platformConfig/activeSystemNotice',
+              {
+                id: noticeId,
+                status: 'COMPLETED',
+                completedAt: nowMs,
+                updatedAt: nowMs,
+              },
+              false,
+            ),
+            fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+              actor: caller.email,
+              action: 'ADMIN_SYSTEM_NOTICE_COMPLETED',
+              noticeId,
+              timestamp: nowMs,
+            }, false),
+          ]);
+          return jsonResponse(request, env, { ok: true, noticeId });
         }
 
         return jsonResponse(request, env, { error: 'Admin endpoint not found.' }, 404);

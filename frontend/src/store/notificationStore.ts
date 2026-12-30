@@ -13,13 +13,14 @@ export type CustomerNotificationType =
   | 'SUBSCRIPTION_REMINDER'
   | 'SUBSCRIPTION_EXPIRED'
   | 'LEGAL_DOCUMENT_PUBLISHED'
-  | 'LEGAL_REACCEPTANCE_REQUIRED';
+  | 'LEGAL_REACCEPTANCE_REQUIRED'
+  | 'SYSTEM_UPDATE_NOTICE';
 
 export interface CustomerNotificationItem {
   id: string;
   tenantId: string;
   type: CustomerNotificationType;
-  category: 'BILLING' | 'LEGAL' | 'LIFETIME' | 'SUBSCRIPTION';
+  category: 'BILLING' | 'LEGAL' | 'LIFETIME' | 'SUBSCRIPTION' | 'SYSTEM';
   title: string;
   headline: string;
   message: string;

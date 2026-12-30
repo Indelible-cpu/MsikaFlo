@@ -286,7 +286,7 @@ service cloud.firestore {
     }
 
     match /platformConfig/{docId} {
-      allow read: if isSuperAdmin() || docId == 'lifetimeLicence';
+      allow read: if isSuperAdmin() || docId == 'lifetimeLicence' || (isAuthenticated() && docId == 'activeSystemNotice');
       allow write: if false;
     }
 
@@ -342,6 +342,16 @@ service cloud.firestore {
         isTenantAdmin(resource.data.get('tenantId', '__none__'))
       );
       allow write: if false;
+    }
+
+    match /systemNotices/{noticeId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+
+      match /acknowledgements/{ackId} {
+        allow read: if isSuperAdmin();
+        allow write: if false;
+      }
     }
 
     match /{document=**} {
