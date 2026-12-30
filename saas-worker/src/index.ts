@@ -1637,8 +1637,18 @@ export default {
           250,
         ).catch(() => []);
         // Expired scheduled system notices must not be returned to any device/session.
+        const expiredSystemNotices = stored.filter(
+          (n) => n.type === 'SYSTEM_UPDATE_NOTICE' && Number(n.expiresAt || 0) > 0 && Number(n.expiresAt) <= nowMs,
+        );
+        if (expiredSystemNotices.length > 0) {
+          await Promise.all(
+            expiredSystemNotices.map((n) =>
+              fsDeleteDoc(env, `tenants/${caller.tenantId}/notifications/${n.id}`).catch(() => {}),
+            ),
+          );
+        }
         const list = stored
-          .filter((n) => n.type !== 'SYSTEM_UPDATE_NOTICE' || !Number(n.expiresAt || 0) || Number(n.expiresAt) > nowMs)
+          .filter((n) => !expiredSystemNotices.some((expired) => expired.id === n.id))
           .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
         return jsonResponse(request, env, {
           notifications: list,
