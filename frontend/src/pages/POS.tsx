@@ -1602,14 +1602,12 @@ const playSound = (type: 'success' | 'error') => {
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={() => setModeSwitchPreview(null)}>
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border" onClick={e => e.stopPropagation()}>
             <div className="p-5 space-y-4 text-sm">
-              <div className="grid grid-cols-2 gap-3 bg-gray-50 border rounded-xl p-4">
-                <div>
-                  <div className="text-[11px] uppercase font-semibold text-gray-500">Current Total</div>
-                  <div className="font-bold text-gray-800">{settings.currency} {modeSwitchPreview.currentTotal.toLocaleString()}</div>
+              <div className="bg-gray-50 border rounded-xl p-4">
+                <div className="text-[11px] uppercase font-semibold text-indigo-600">
+                  {modeSwitchPreview.targetMode === 'WHOLESALE' ? 'Wholesale Total' : 'Retail Total'}
                 </div>
-                <div>
-                  <div className="text-[11px] uppercase font-semibold text-indigo-600">New Total</div>
-                  <div className="font-bold text-indigo-700">{settings.currency} {modeSwitchPreview.nextTotalAllCompatible.toLocaleString()}</div>
+                <div className="text-xl font-bold text-indigo-700">
+                  {settings.currency} {modeSwitchPreview.nextTotalAllCompatible.toLocaleString()}
                 </div>
               </div>
 
