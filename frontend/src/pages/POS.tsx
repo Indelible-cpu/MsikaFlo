@@ -102,7 +102,7 @@ export default function POS() {
 
   const visibleProducts = products.filter(p => !p.isEquipment && (servicesEnabled || !p.isService));
   const productCategories = Array.from(new Set(visibleProducts.map(p => normalizeCategory(p.category)).filter(Boolean)))
-    .filter(c => servicesEnabled || (c !== 'Services' && c !== 'Stationery Services'));
+    .filter(c => c !== 'Stationery Services' && (servicesEnabled || c !== 'Services'));
   const canonicalOrder = stationeryEnabled
     ? ['All', 'Accessories', 'Electronics & Accessories', 'Services', 'Stationery Items', 'General']
     : servicesEnabled
@@ -111,6 +111,7 @@ export default function POS() {
   const categories = [
     'All',
     ...canonicalOrder.filter(c => c !== 'All' && productCategories.includes(c)),
+    ...(stationeryEnabled && stationeryServices.length > 0 ? ['Stationery Services'] : []),
     ...productCategories.filter(c => !canonicalOrder.includes(c))
   ];
 
@@ -829,13 +830,13 @@ const playSound = (type: 'success' | 'error') => {
           {/* Mobile View: 2 structured non-scrollable rows without truncation */}
           <div className="flex flex-col gap-1.5 mb-3 md:hidden">
             {/* Row 1: Product Categories - 4 equal columns wrapping cleanly */}
-            <div className="grid grid-cols-4 gap-1 w-full">
+            <div className="flex w-full items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1">
               {categories.map(c => (
                 <button
                   key={c}
                   type="button"
                   onClick={() => setCatFilter(c)}
-                  className={`w-full py-1.5 px-1 text-center rounded-xl text-[10px] xs:text-[11px] sm:text-xs font-semibold leading-tight break-words transition flex items-center justify-center min-h-[38px] ${
+                  className={`shrink-0 py-2 px-3 text-center rounded-xl text-[11px] xs:text-xs font-semibold leading-tight transition min-h-[38px] ${
                     catFilter === c
                       ? 'bg-primary text-white shadow-xs'
                       : 'bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-200/60'
@@ -846,23 +847,6 @@ const playSound = (type: 'success' | 'error') => {
                 </button>
               ))}
             </div>
-
-            {/* Row 2: Stationery Services (if enabled) */}
-            {stationeryEnabled && stationeryServices.length > 0 && (
-              <div className="grid grid-cols-1 gap-1.5 w-full">
-                <button
-                  type="button"
-                  onClick={() => setCatFilter('Stationery Services')}
-                  className={`w-full py-2 px-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition flex items-center justify-center gap-1.5 border shadow-xs min-h-[38px] leading-tight ${
-                    catFilter === 'Stationery Services'
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'bg-blue-50 text-blue-700 hover:bg-blue-100 border-blue-200'
-                  }`}
-                >
-                  <Printer size={13} className="shrink-0" /> <span>Stationery Services</span>
-                </button>
-              </div>
-            )}
           </div>
 
           {/* Desktop View: Single continuous row as before */}
@@ -881,19 +865,6 @@ const playSound = (type: 'success' | 'error') => {
                 {c}
               </button>
             ))}
-            {stationeryEnabled && stationeryServices.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setCatFilter('Stationery Services')}
-                className={`px-3 py-1 rounded-full text-xs font-semibold transition flex items-center gap-1.5 border shadow-xs ${
-                  catFilter === 'Stationery Services'
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-blue-50 text-blue-700 hover:bg-blue-100 border-blue-200'
-                }`}
-              >
-                <Printer size={12} /> Stationery Services
-              </button>
-            )}
           </div>
           
           <div className="flex-1 overflow-auto grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3 auto-rows-max">
