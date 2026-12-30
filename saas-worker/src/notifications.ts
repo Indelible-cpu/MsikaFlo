@@ -310,13 +310,13 @@ export function buildPasswordResetEmailHtml(params: {
 </head>
 <body style="margin:0;padding:24px;background-color:#f8fafc;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#0f172a;line-height:1.6;">
   <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:32px 28px;box-shadow:0 4px 16px rgba(15,23,42,0.06);">
-    <div style="text-align:center;margin-bottom:24px;">
-      <img src="${safeLogo}" alt="MsikaFlo" style="max-height:64px;max-width:180px;object-fit:contain;display:inline-block;" />
+    <div style="text-align:left;padding-bottom:20px;margin-bottom:24px;border-bottom:1px solid #f1f5f9;">
+      <img src="${safeLogo}" alt="MsikaFlo" style="max-height:48px;max-width:180px;object-fit:contain;display:block;" />
     </div>
     <p style="margin:0 0 16px;font-size:15px;font-weight:600;color:#0f172a;">Hello,</p>
     <p style="margin:0 0 16px;font-size:15px;color:#334155;">We received a request to reset your MsikaFlo account password.</p>
     <p style="margin:0 0 22px;font-size:15px;color:#334155;">To proceed, click the button below:</p>
-    <div style="text-align:center;margin:26px 0;">
+    <div style="text-align:left;margin:26px 0;">
       <a href="${safeResetUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#1d64ec;color:#ffffff;font-weight:700;font-size:14px;letter-spacing:0.6px;text-decoration:none;padding:13px 28px;border-radius:10px;">RESET PASSWORD</a>
     </div>
     <p style="margin:0 0 16px;font-size:14px;color:#475569;">If you did not request this password reset, you can safely ignore this email. Your account will remain secure.</p>
