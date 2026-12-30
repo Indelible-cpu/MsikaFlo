@@ -1,7 +1,7 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import { getDoc, setDoc } from 'firebase/firestore';
-import { auth, tenantDoc } from '../lib/firebase';
-import { SAAS_API_URL, getActiveTenantId } from '../lib/tenantContext';
+import { tenantDoc } from '../lib/firebase';
+import { getActiveTenantId } from '../lib/tenantContext';
 
 const MEDIA_PREFIX = 'media://';
 const DB_NAME = 'msikaflo-media-cache';
@@ -94,27 +94,6 @@ export async function uploadTenantMedia(
   const compressed = await compressDataUrl(dataUrl, maxDimension, 0.72);
   const assetId = (preferredId || `${folder}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`)
     .replace(/[^a-zA-Z0-9_-]/g, '_');
-
-  // Attempt Cloudflare R2 free-tier upload first when SaaS Worker is configured
-  if (SAAS_API_URL && auth.currentUser) {
-    try {
-      const token = await auth.currentUser.getIdToken();
-      const res = await fetch(`${SAAS_API_URL}/v1/media/upload`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ dataUrl: compressed, folder, assetId }),
-      });
-      if (res.ok) {
-        const body = (await res.json()) as { url?: string };
-        if (body.url) return body.url;
-      }
-    } catch {
-      // Fall through to Spark-native lazy media doc
-    }
-  }
 
   // Spark Free-Tier Safe Path: store in separate lazy-loaded media doc (`media://<assetId>`)
   const refUri = `${MEDIA_PREFIX}${assetId}`;

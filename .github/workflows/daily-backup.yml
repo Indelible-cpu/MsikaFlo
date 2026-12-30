@@ -92,20 +92,6 @@ jobs:
           path: msikaflo-backup-*.tar.gz
           retention-days: 90
 
-      - name: Replicate Encrypted Snapshot Outside GitHub (Cloudflare R2 Free Tier)
-        if: success() && env.HAS_BACKUP == 'true'
-        working-directory: saas-worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          R2_BACKUP_BUCKET: ${{ secrets.R2_BACKUP_BUCKET }}
-        run: |
-          if [ -n "${R2_BACKUP_BUCKET}" ]; then
-            npx wrangler r2 object put "${R2_BACKUP_BUCKET}/daily/${{ env.ARCHIVE_NAME }}" --file "../${{ env.ARCHIVE_NAME }}" --remote
-          else
-            echo "R2_BACKUP_BUCKET not configured; skipping optional R2 replication."
-          fi
-
       - name: Alert Security Admin on Backup Failure
         if: failure()
         env:

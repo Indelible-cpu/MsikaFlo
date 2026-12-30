@@ -780,6 +780,41 @@ export async function adminDeleteAuthUser(env: Env, uid: string): Promise<void> 
   });
 }
 
+export async function adminGeneratePasswordResetLink(
+  env: Env,
+  email: string,
+  continueUrl?: string,
+  sendByGoogleFallback = false,
+): Promise<{ oobLink?: string; emailNotFound?: boolean }> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:sendOobCode`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      requestType: 'PASSWORD_RESET',
+      email: email.trim().toLowerCase(),
+      returnOobLink: !sendByGoogleFallback,
+      ...(continueUrl ? { continueUrl } : {}),
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    oobLink?: string;
+    error?: { message?: string };
+  };
+  if (!res.ok) {
+    const errCode = String(data?.error?.message || '');
+    if (errCode.includes('EMAIL_NOT_FOUND') || errCode.includes('USER_NOT_FOUND')) {
+      return { emailNotFound: true };
+    }
+    throw new Error(`Password reset link generation failed (${res.status}): ${errCode || 'Unknown error'}`);
+  }
+  return { oobLink: data.oobLink };
+}
+
 export async function sendFcmMessages(
   env: Env,
   tokens: string[],

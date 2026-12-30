@@ -8,7 +8,7 @@ import { auth } from '../lib/firebase';
 import { APP_VERSION } from '../utils/version';
 import { Fingerprint } from 'lucide-react';
 import { authenticateWithPasskey, passkeysAvailable, getDeviceBiometricInfo } from '../utils/passkeys';
-import { IS_SAAS_ENABLED } from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, SAAS_API_URL } from '../lib/tenantContext';
 import { usePlatformLogo } from '../lib/platformBranding';
 
 export default function Login() {
@@ -153,7 +153,8 @@ export default function Login() {
   };
 
   const handleForgotPassword = async () => {
-    if (!email.trim()) {
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
       toast.error('Email required', {
         description: 'Please enter your email address in the field above first.'
       });
@@ -161,11 +162,34 @@ export default function Login() {
     }
     try {
       setIsResetting(true);
-      await sendPasswordResetEmail(auth, email.trim());
+      if (IS_SAAS_ENABLED && SAAS_API_URL) {
+        const res = await fetch(`${SAAS_API_URL}/v1/auth/request-password-reset`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json?.error || 'Password reset request could not be completed.');
+        }
+      } else {
+        await sendPasswordResetEmail(auth, cleanEmail);
+      }
       toast.success('Password reset email sent!', {
-        description: `Check your inbox at ${email.trim()} for instructions to reset your password.`
+        description: `Check your inbox at ${cleanEmail} for instructions to reset your password.`
       });
     } catch (err: any) {
+      if (IS_SAAS_ENABLED && SAAS_API_URL && String(err?.message || '').toLowerCase().includes('fetch')) {
+        try {
+          await sendPasswordResetEmail(auth, cleanEmail);
+          toast.success('Password reset email sent!', {
+            description: `Check your inbox at ${cleanEmail} for instructions to reset your password.`
+          });
+          return;
+        } catch {
+          // Fall through to error toast
+        }
+      }
       toast.error('Password reset failed', {
         description: err?.message || 'Please contact your administrator to reset your password.'
       });

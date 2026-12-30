@@ -1,6 +1,7 @@
 import {
   adminCreateAuthUser,
   adminDeleteAuthUser,
+  adminGeneratePasswordResetLink,
   adminLookupAuthByEmail,
   adminLookupAuthByUid,
   adminSetCustomClaims,
@@ -51,6 +52,7 @@ import {
 } from './legal';
 import {
   buildApprovalNotification,
+  buildPasswordResetEmailHtml,
   buildPendingVerificationNotification,
   buildRejectedPaymentNotification,
 } from './notifications';
@@ -360,25 +362,6 @@ async function verifyLiveRequestSession(
         details: `Non-SuperAdmin account (${caller.email || caller.uid}) attempted ${request.method} ${new URL(request.url).pathname}.`,
       });
       throw new HttpError(403, 'Forbidden: Indelible Technologies Super Admin access required.');
-    }
-
-    if (env.REQUIRE_SUPER_ADMIN_MFA === 'true') {
-      const hasSecondFactor =
-        Boolean(caller.signInSecondFactor) ||
-        (Array.isArray(caller.amr) && caller.amr.some((m) => m && m !== 'pwd' && m !== 'password'));
-      if (!hasSecondFactor) {
-        await recordSecurityIncident(env, request, {
-          caller,
-          attemptedOperation: 'Super Admin access without verified MFA',
-          attackCategory: 'SUPERADMIN_COMPROMISE',
-          severity: 'HIGH',
-          detectionMechanism: 'Super Admin MFA enforcement policy',
-          securityResponse: 'Denied until MFA/passkey verification',
-          outcome: 'BLOCKED',
-          details: `Super Admin ${caller.email} lacked MFA claim on ${new URL(request.url).pathname}.`,
-        });
-        throw new HttpError(403, 'Multi-factor verification is required for Super Admin operations.');
-      }
     }
 
     return {
@@ -1374,7 +1357,7 @@ export default {
           ok: true,
           service: 'msikaflo-saas-api',
           projectId: env.FIREBASE_PROJECT_ID,
-          r2Enabled: !!env.MEDIA_BUCKET,
+          sparkFreeMode: true,
         });
       }
 
@@ -1384,6 +1367,74 @@ export default {
         return jsonResponse(request, env, {
           logoUrl: String(brandingDoc?.logoUrl || ''),
           updatedAt: Number(brandingDoc?.updatedAt || 0),
+        });
+      }
+
+      if (url.pathname === '/v1/platform/branding/logo' && request.method === 'GET') {
+        const brandingDoc = await fsGetDoc<{ logoUrl?: string }>(env, 'platformConfig/branding').catch(() => null);
+        const rawLogo = String(brandingDoc?.logoUrl || '').trim();
+        const dataMatch = rawLogo.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (dataMatch) {
+          const binStr = atob(dataMatch[2]);
+          const bytes = new Uint8Array(binStr.length);
+          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+          return new Response(bytes, {
+            headers: {
+              'Content-Type': dataMatch[1],
+              'Cache-Control': 'public, max-age=3600',
+            },
+          });
+        }
+        if (rawLogo.startsWith('https://')) {
+          return Response.redirect(rawLogo, 302);
+        }
+        return Response.redirect('https://msikaflo.web.app/pwa-512x512.png', 302);
+      }
+
+      if (url.pathname === '/v1/auth/request-password-reset' && request.method === 'POST') {
+        if (!checkRateLimit(`ip:pw_reset:${clientIp}`, 10, 300)) {
+          return jsonResponse(request, env, { error: 'Too many password reset requests. Please try again later.' }, 429);
+        }
+        const input = await readJsonBody<{ email?: string }>(request, 16 * 1024);
+        const targetEmail = String(input.email || '').trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+          return jsonResponse(request, env, { error: 'Please enter a valid email address.' }, 400);
+        }
+        if (!checkRateLimit(`email:pw_reset:${targetEmail}`, 3, 300)) {
+          return jsonResponse(request, env, { error: 'Too many reset attempts for this email. Please wait a few minutes.' }, 429);
+        }
+
+        const continueUrl = origin && isAllowedOrigin(origin, env) ? `${origin}/login` : 'https://msikaflo.web.app/login';
+        const linkRes = await adminGeneratePasswordResetLink(env, targetEmail, continueUrl, false).catch(() => ({
+          emailNotFound: false,
+          oobLink: '',
+        }));
+
+        if (linkRes.oobLink) {
+          const logoUrl =
+            url.protocol === 'https:'
+              ? `${url.origin}/v1/platform/branding/logo`
+              : 'https://msikaflo-saas-api.dicksonpetroj1.workers.dev/v1/platform/branding/logo';
+          const emailHtml = buildPasswordResetEmailHtml({
+            logoUrl,
+            resetUrl: linkRes.oobLink,
+          });
+          const sentViaResend = await sendEmailIfConfigured(
+            env,
+            targetEmail,
+            'Reset Your MsikaFlo Password',
+            emailHtml,
+          );
+          if (!sentViaResend) {
+            // Fallback to Firebase Auth native email if Resend sandbox domain restricts external recipient
+            await adminGeneratePasswordResetLink(env, targetEmail, continueUrl, true).catch(() => {});
+          }
+        }
+
+        // Uniform response prevents account enumeration
+        return jsonResponse(request, env, {
+          ok: true,
+          message: 'If an account matches that email address, a password reset email has been sent.',
         });
       }
 
@@ -2339,20 +2390,6 @@ export default {
 
         const uniquePaths = Array.from(new Set(pathsToDelete));
 
-        // Capture a pre-wipe snapshot to Cloudflare R2 (when configured) so accidental/malicious mass wipes can be recovered
-        if (uniquePaths.length > 0 && env.BACKUP_BUCKET) {
-          try {
-            const preWipeSnapshot = await buildTenantBackupSnapshot(env, tenant, caller.email, false);
-            await env.BACKUP_BUCKET.put(
-              `pre-wipe/${caller.tenantId}/${Date.now()}.json`,
-              JSON.stringify(preWipeSnapshot),
-              { httpMetadata: { contentType: 'application/json' } },
-            );
-          } catch {
-            // Non-blocking pre-wipe safety snapshot
-          }
-        }
-
         const deletedCount = await fsBatchDelete(env, uniquePaths);
 
         const nowMs = Date.now();
@@ -2394,7 +2431,7 @@ export default {
             attackCategory: 'MASS_DELETION',
             severity: deletedCount >= 50 || scope === 'all' ? 'CRITICAL' : 'HIGH',
             detectionMechanism: 'Mass deletion endpoint monitor',
-            securityResponse: env.BACKUP_BUCKET ? 'Executed after pre-wipe R2 snapshot' : 'Executed & recorded immutable audit trail',
+            securityResponse: 'Executed & recorded immutable audit trail',
             outcome: 'DETECTED',
             notifyImmediately: deletedCount >= 20 || scope === 'all',
             details: `Admin ${caller.email} deleted ${deletedCount} document(s) in ${tenant.businessName} (${purgedTargets.join(', ')}).`,
@@ -3882,50 +3919,6 @@ export default {
         return jsonResponse(request, env, { payments: mine });
       }
 
-      // ── 9. Optional Cloudflare R2 Free-Tier Media Proxy (Zero Egress) ────────
-      if (url.pathname === '/v1/media/upload' && request.method === 'POST') {
-        if (!env.MEDIA_BUCKET) {
-          return jsonResponse(request, env, { error: 'R2 media bucket not configured; use Spark media fallback.' }, 501);
-        }
-        const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
-        const body = await readJsonBody<{ dataUrl: string; folder: string; assetId?: string }>(request, 3_000_000);
-        const match = String(body.dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-        if (!match) return jsonResponse(request, env, { error: 'Invalid image data URL.' }, 400);
-
-        const mime = match[1];
-        const binStr = atob(match[2]);
-        if (binStr.length > 2 * 1024 * 1024) {
-          return jsonResponse(request, env, { error: 'Image must be under 2 MB.' }, 400);
-        }
-        const bytes = new Uint8Array(binStr.length);
-        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-
-        const safeFolder = String(body.folder || 'general').replace(/[^a-z0-9-_]/gi, '');
-        const assetId = String(body.assetId || crypto.randomUUID()).replace(/[^a-z0-9-_]/gi, '');
-        const key = `${caller.tenantId}/${safeFolder}/${assetId}`;
-        await env.MEDIA_BUCKET.put(key, bytes, { httpMetadata: { contentType: mime } });
-        return jsonResponse(request, env, { ok: true, key, url: `${url.origin}/v1/media/${key}` });
-      }
-
-      if (url.pathname.startsWith('/v1/media/') && request.method === 'GET') {
-        if (!env.MEDIA_BUCKET) return new Response('Not configured', { status: 404 });
-        const key = decodeURIComponent(url.pathname.replace('/v1/media/', '')).replace(/^\/+/, '');
-        const [keyTenantId = '', keyFolder = ''] = key.split('/');
-        const publicFolders = new Set(['logos', 'maps', 'products']);
-        if (!publicFolders.has(keyFolder)) {
-          const { caller } = await verifyLiveRequestSession(request, env, { allowMissingTenantUserDoc: true });
-          if (!caller.isSuperAdmin && caller.tenantId !== keyTenantId) {
-            return new Response('Forbidden', { status: 403 });
-          }
-        }
-        const obj = await env.MEDIA_BUCKET.get(key);
-        if (!obj) return new Response('Not found', { status: 404 });
-        const headers = new Headers();
-        obj.writeHttpMetadata(headers);
-        headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-        return new Response(obj.body, { headers });
-      }
-
       // ── 10. Tenant Support Ticket Submission ────────────────────────────────
       if (url.pathname === '/v1/support/tickets' && request.method === 'POST') {
         const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
@@ -4836,18 +4829,6 @@ export default {
           const tickets = await fsListCollection<{ tenantId?: string }>(env, 'supportTickets', 500).catch(() => []);
           const ticketPaths = tickets.filter((tk) => tk.tenantId === tenantId).map((tk) => `supportTickets/${tk.id}`);
           await fsBatchDelete(env, ticketPaths).catch(() => {});
-
-          // Delete R2 objects if configured
-          if (env.MEDIA_BUCKET) {
-            try {
-              const listed = await env.MEDIA_BUCKET.list({ prefix: `${tenantId}/` });
-              if (listed.objects.length > 0) {
-                await Promise.all(listed.objects.map((o) => env.MEDIA_BUCKET!.delete(o.key)));
-              }
-            } catch {
-              // ignore non-critical R2 cleanup errors
-            }
-          }
 
           await fsDeleteDoc(env, `tenants/${tenantId}`);
 

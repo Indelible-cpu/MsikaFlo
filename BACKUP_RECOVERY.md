@@ -20,7 +20,7 @@ Because Firebase's built-in `gcloud firestore export` and Point-in-Time Recovery
 - **Hourly Incremental Tenant Backups (`.github/workflows/hourly-incremental-backup.yml`):** Exports documents modified since the last checkpoint every hour (`:15`) for a target **RPO of <= 1 hour** (`platformConfig/lastIncrementalBackup`).
 - **Nightly Full Pre-Midnight Backups (`.github/workflows/daily-backup.yml`):** Captures complete multi-tenant and control-plane snapshots at `23:35 CAT` with `23:52 CAT` catch-up, SHA-256 manifest checksums, and **90-day retention**.
 - **AES-256-GCM Encryption at Rest:** When `BACKUP_ENCRYPTION_KEY` is configured, backups are encrypted with AES-256-GCM (`msikaflo-enc-v1` + 12-byte random IV + GCM tag) before storage.
-- **Out-of-Boundary R2 Replication (Free 10 GB Tier):** When `R2_BACKUP_BUCKET` + Cloudflare credentials are configured, encrypted snapshots replicate automatically outside GitHub to Cloudflare R2. Pre-wipe snapshots are also captured to R2 `BACKUP_BUCKET` before `/v1/tenant/reset-data` runs.
+- **100% Free-Tier Media Proxy Removed:** Media images are stored natively as compressed lazy-loaded documents in `/tenants/{tenantId}/media/{assetId}` + local IndexedDB cache (`msikaflo-media-cache`).
 - **Monthly Restoration Drill (`.github/workflows/monthly-restore-test.yml` & `npm run verify-backup`):** Automatically validates encryption/decryption round-trips, SHA-256 checksums, snapshot schemas, and non-destructive restore dry-runs on the 1st of every month.
 - **Backup Overdue & Failure Alerts:** Failures trigger Resend email alerts (with queued retries in `securityAlertQueue`) and log `CRITICAL` incidents into `securityIncidents`.
 - **Target Recovery Objectives (Targets, Not Guarantees):**

@@ -161,7 +161,7 @@ async function runTests() {
     console.log('✓ Test 6 Passed: Offline 7-day lease JWT signs, verifies, rejects wrong secret & missing secret config');
   }
 
-  // 7. Tenant user PATCH/DELETE & private R2 media require authentication (no unauth bypass)
+  // 7. Tenant user PATCH/DELETE & private admin endpoints require authentication (no unauth bypass)
   {
     const patchReq = new Request('http://worker.internal/v1/tenant/users/victim_uid', {
       method: 'PATCH',
@@ -182,23 +182,7 @@ async function runTests() {
     const delBody = await delRes.json();
     assert.match(delBody.error, /Authentication required/);
 
-    const mediaEnv = {
-      ...mockEnv,
-      MEDIA_BUCKET: {
-        async get() {
-          throw new Error('Should not read private folder without auth');
-        },
-      },
-    };
-    const mediaReq = new Request('http://worker.internal/v1/media/t_demo_001/employees/id_card_1', {
-      method: 'GET',
-      headers: { Origin: 'https://msikaflo.web.app' },
-    });
-    const mediaRes = await worker.fetch(mediaReq, mediaEnv);
-    assert.equal(mediaRes.status, 400);
-    const mediaBody = await mediaRes.json();
-    assert.match(mediaBody.error, /Authentication required/);
-    console.log('✓ Test 7 Passed: User mutations and private media routes reject unauthenticated access');
+    console.log('✓ Test 7 Passed: User mutations reject unauthenticated access');
   }
 
   // 8. Transactional POS sales & status endpoints enforce authentication
@@ -321,11 +305,16 @@ async function runTests() {
   };
 
   const identityCalls = [];
+  const sentEmails = [];
   const mockAuthUsersByEmail = new Map();
   const mockAuthUsersByUid = new Map();
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (input, init = {}) => {
     const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr === 'https://api.resend.com/emails') {
+      sentEmails.push(JSON.parse(String(init.body || '{}')));
+      return new Response(JSON.stringify({ id: 'mock_email_1' }), { status: 200 });
+    }
     if (urlStr.includes('securetoken@system.gserviceaccount.com')) {
       return new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
@@ -334,6 +323,18 @@ async function runTests() {
     }
     if (urlStr.includes('identitytoolkit.googleapis.com')) {
       identityCalls.push({ url: urlStr, body: init.body });
+      if (urlStr.endsWith('/accounts:sendOobCode')) {
+        const reqBody = JSON.parse(String(init.body || '{}'));
+        return new Response(
+          JSON.stringify({
+            email: reqBody.email,
+            oobLink: reqBody.returnOobLink
+              ? `https://msikaflo.web.app/__/auth/action?mode=resetPassword&oobCode=mock-oob-code&email=${encodeURIComponent(reqBody.email)}`
+              : undefined,
+          }),
+          { status: 200 },
+        );
+      }
       if (urlStr.endsWith('/accounts:lookup')) {
         const reqBody = JSON.parse(String(init.body || '{}'));
         const emails = Array.isArray(reqBody.email) ? reqBody.email : [];
@@ -2284,11 +2285,47 @@ async function runTests() {
       assert.equal(revRes.status, 200);
       console.log('✓ Test 44 Passed: Super Admin incident resolution and account session revocation verified');
     }
+
+    // 45. Branded Password Reset Email (MsikaFlo Logo above Hello) & Public Branding Logo Endpoint
+    {
+      setMockDoc('platformConfig/branding', {
+        logoUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      });
+      const logoRes = await worker.fetch(new Request('http://worker.internal/v1/platform/branding/logo', {
+        method: 'GET',
+      }), realEnv);
+      assert.equal(logoRes.status, 200);
+      assert.equal(logoRes.headers.get('Content-Type'), 'image/png');
+
+      const resetEnv = { ...realEnv, RESEND_API_KEY: 're_mock_test_key_123456' };
+      const resetRes = await worker.fetch(new Request('https://msikaflo-saas-api.dicksonpetroj1.workers.dev/v1/auth/request-password-reset', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email: 'user@msikaflo.mw' }),
+      }), resetEnv);
+      assert.equal(resetRes.status, 200);
+      assert.equal(sentEmails.length, 1);
+      const emailHtml = sentEmails[0].html;
+      const logoIdx = emailHtml.indexOf('/v1/platform/branding/logo');
+      const helloIdx = emailHtml.indexOf('Hello,');
+      assert.ok(logoIdx > 0 && helloIdx > logoIdx, 'MsikaFlo logo must appear above Hello,');
+      assert.match(emailHtml, /We received a request to reset your MsikaFlo account password\./);
+      assert.match(emailHtml, /To proceed, click the button below:/);
+      assert.match(emailHtml, /RESET PASSWORD/);
+      assert.match(emailHtml, /If you did not request this password reset, you can safely ignore this email\. Your account will remain secure\./);
+      assert.match(emailHtml, /For assistance, please contact the Indelible Technologies Support Team\./);
+      assert.match(emailHtml, /2026 Indelible Technologies\. All rights reserved\./);
+      assert.match(emailHtml, /Please do not reply to this email\./);
+      console.log('✓ Test 45 Passed: Branded password reset email format and branding logo endpoint verified');
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (44/44) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (45/45) ---');
 }
 
 runTests().catch((err) => {

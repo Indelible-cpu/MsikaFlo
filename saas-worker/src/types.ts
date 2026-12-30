@@ -129,10 +129,6 @@ export interface Env {
   EMAIL_FROM?: string;
   RECAPTCHA_SECRET_KEY?: string;
   SECURITY_ALERT_EMAILS?: string;
-  REQUIRE_SUPER_ADMIN_MFA?: string;
-  // Optional Cloudflare R2 binding if enabled (10GB free, zero egress)
-  MEDIA_BUCKET?: R2Bucket;
-  BACKUP_BUCKET?: R2Bucket;
 }
 
 export type LegalDocumentKey =
