@@ -69,7 +69,6 @@ export default function Layout() {
   const [reacceptanceBusy, setReacceptanceBusy] = useState(false);
   const [liveSystemNotice, setLiveSystemNotice] = useState<SystemUpdateNoticeItem | null>(null);
   const [popupSystemNotice, setPopupSystemNotice] = useState<SystemUpdateNoticeItem | null>(null);
-  const [notificationExpiryTick, setNotificationExpiryTick] = useState(0);
   const systemNotifPushedRef = useRef<string>('');
   const customerNotifications = useCustomerNotificationStore((s) => s.notifications);
   const startCustomerNotifs = useCustomerNotificationStore((s) => s.startListening);
@@ -170,18 +169,6 @@ export default function Layout() {
         setPopupSystemNotice(null);
         return;
       }
-      const expiresAt = Number(notice.scheduledStartAt || 0) + Math.max(1, Number(notice.durationMinutes) || 15) * 60 * 1000;
-      if (Date.now() >= expiresAt) {
-        setLiveSystemNotice(null);
-        setPopupSystemNotice(null);
-        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-          void navigator.serviceWorker.ready.then(async (registration) => {
-            const notifications = await registration.getNotifications({ tag: `msikaflo-sys-${notice.id}` });
-            notifications.forEach((notification) => notification.close());
-          }).catch(() => {});
-        }
-        return;
-      }
       setLiveSystemNotice(notice);
       if (isLocallyAcked(notice.id)) return;
 
@@ -265,45 +252,6 @@ export default function Layout() {
       unsub();
     };
   }, [authReady, isPlatformAdminOnly, user?.id, tenantCtx?.tenantId]);
-
-  // Automatically close the active notice and its tagged OS notification at expiry.
-  useEffect(() => {
-    if (!liveSystemNotice?.id) return;
-    const noticeId = liveSystemNotice.id;
-    const expiresAt = Number(liveSystemNotice.scheduledStartAt || 0) +
-      Math.max(1, Number(liveSystemNotice.durationMinutes) || 15) * 60 * 1000;
-    const expire = () => {
-      setLiveSystemNotice((current) => current?.id === noticeId ? null : current);
-      setPopupSystemNotice((current) => current?.id === noticeId ? null : current);
-      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-        void navigator.serviceWorker.ready.then(async (registration) => {
-          const notifications = await registration.getNotifications({ tag: `msikaflo-sys-${noticeId}` });
-          notifications.forEach((notification) => notification.close());
-        }).catch(() => {});
-      }
-      setNotificationExpiryTick((tick) => tick + 1);
-    };
-    const remaining = expiresAt - Date.now();
-    if (remaining <= 0) { expire(); return; }
-    const timer = window.setTimeout(expire, Math.min(remaining + 25, 2_147_000_000));
-    return () => window.clearTimeout(timer);
-  }, [liveSystemNotice]);
-
-  // Re-render the notification centre exactly when its next update notice expires.
-  useEffect(() => {
-    const now = Date.now();
-    const expiries = customerNotifications
-      .filter((item) => item.type === 'SYSTEM_UPDATE_NOTICE')
-      .map((item) => Number(item.expiresAt || (Number(item.createdAt || 0) + 15 * 60 * 1000)))
-      .filter((expiresAt) => expiresAt > now);
-    if (!expiries.length) return;
-    const nextExpiry = Math.min(...expiries);
-    const timer = window.setTimeout(
-      () => setNotificationExpiryTick((tick) => tick + 1),
-      Math.min(nextExpiry - now + 25, 2_147_000_000),
-    );
-    return () => window.clearTimeout(timer);
-  }, [customerNotifications, notificationExpiryTick]);
 
   const handleAcknowledgeSystemNotice = async () => {
     const notice = popupSystemNotice || liveSystemNotice;
@@ -1112,14 +1060,9 @@ export default function Layout() {
   const tenantCustomerNotifs = useMemo(
     () =>
       !isPlatformAdminOnly && IS_SAAS_ENABLED && isAdmin && tenantCtx?.tenantId
-        ? customerNotifications.filter((n) => {
-            if (n.tenantId && n.tenantId !== tenantCtx.tenantId) return false;
-            if (n.type !== 'SYSTEM_UPDATE_NOTICE') return true;
-            const expiresAt = Number(n.expiresAt || (Number(n.createdAt || 0) + 15 * 60 * 1000));
-            return expiresAt > Date.now();
-          })
+        ? customerNotifications.filter((n) => !n.tenantId || n.tenantId === tenantCtx.tenantId)
         : [],
-    [customerNotifications, isPlatformAdminOnly, isAdmin, tenantCtx?.tenantId, notificationExpiryTick],
+    [customerNotifications, isPlatformAdminOnly, isAdmin, tenantCtx?.tenantId],
   );
   const unreadCustomerNotifCount = useMemo(
     () => tenantCustomerNotifs.filter((n) => !n.read).length,
