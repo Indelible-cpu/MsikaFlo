@@ -1404,11 +1404,7 @@ export default {
           return jsonResponse(request, env, { error: 'Too many reset attempts for this email. Please wait a few minutes.' }, 429);
         }
 
-        const continueUrl = origin && isAllowedOrigin(origin, env) ? `${origin}/login` : 'https://msikaflo.web.app/login';
-        const linkRes = await adminGeneratePasswordResetLink(env, targetEmail, continueUrl, false).catch(() => ({
-          emailNotFound: false,
-          oobLink: '',
-        }));
+        const linkRes = await adminGeneratePasswordResetLink(env, targetEmail, undefined, false);
 
         if (linkRes.oobLink) {
           const logoUrl =
@@ -1427,7 +1423,7 @@ export default {
           );
           if (!sentViaResend) {
             // Fallback to Firebase Auth native email if Resend sandbox domain restricts external recipient
-            await adminGeneratePasswordResetLink(env, targetEmail, continueUrl, true).catch(() => {});
+            await adminGeneratePasswordResetLink(env, targetEmail, undefined, true);
           }
         }
 

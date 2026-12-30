@@ -788,31 +788,39 @@ export async function adminGeneratePasswordResetLink(
 ): Promise<{ oobLink?: string; emailNotFound?: boolean }> {
   const { accessToken } = await getAdminAccessToken(env);
   const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:sendOobCode`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      requestType: 'PASSWORD_RESET',
-      email: email.trim().toLowerCase(),
-      returnOobLink: !sendByGoogleFallback,
-      ...(continueUrl ? { continueUrl } : {}),
-    }),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    oobLink?: string;
-    error?: { message?: string };
+  const callApi = async (includeContinueUrl: boolean) => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        requestType: 'PASSWORD_RESET',
+        email: email.trim().toLowerCase(),
+        returnOobLink: !sendByGoogleFallback,
+        ...(includeContinueUrl && continueUrl ? { continueUrl } : {}),
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      oobLink?: string;
+      error?: { message?: string };
+    };
+    return { ok: res.ok, status: res.status, data };
   };
-  if (!res.ok) {
-    const errCode = String(data?.error?.message || '');
+
+  let result = await callApi(Boolean(continueUrl));
+  if (!result.ok && continueUrl && String(result.data?.error?.message || '').includes('UNAUTHORIZED_DOMAIN')) {
+    result = await callApi(false);
+  }
+  if (!result.ok) {
+    const errCode = String(result.data?.error?.message || '');
     if (errCode.includes('EMAIL_NOT_FOUND') || errCode.includes('USER_NOT_FOUND')) {
       return { emailNotFound: true };
     }
-    throw new Error(`Password reset link generation failed (${res.status}): ${errCode || 'Unknown error'}`);
+    throw new Error(`Password reset link generation failed (${result.status}): ${errCode || 'Unknown error'}`);
   }
-  return { oobLink: data.oobLink };
+  return { oobLink: result.data.oobLink };
 }
 
 export async function sendFcmMessages(
