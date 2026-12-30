@@ -1058,13 +1058,24 @@ export default function Layout() {
 
   const trialReminderCount = !isPlatformAdminOnly && IS_SAAS_ENABLED && subBanner.isTrial && !subBanner.isBlocked ? 1 : 0;
   const isAdmin = user?.role === 'ADMIN';
-  const tenantCustomerNotifs = useMemo(
-    () =>
-      !isPlatformAdminOnly && IS_SAAS_ENABLED && isAdmin && tenantCtx?.tenantId
-        ? customerNotifications.filter((n) => !n.tenantId || n.tenantId === tenantCtx.tenantId)
-        : [],
-    [customerNotifications, isPlatformAdminOnly, isAdmin, tenantCtx?.tenantId],
-  );
+  const tenantCustomerNotifs = useMemo(() => {
+    if (isPlatformAdminOnly || !IS_SAAS_ENABLED || !isAdmin || !tenantCtx?.tenantId) return [];
+    const now = Date.now();
+    return customerNotifications.filter((n) => {
+      if (n.tenantId && n.tenantId !== tenantCtx.tenantId) return false;
+      // Expired system-update notices are removed from the centre, not merely the unread badge.
+      if (n.type === 'SYSTEM_UPDATE_NOTICE') {
+        const expiresAt = Number(n.expiresAt || (Number(n.createdAt || 0) + 15 * 60 * 1000));
+        if (expiresAt <= now) return false;
+      }
+      // The worker marks legal notices read only after acceptance is successfully persisted.
+      // Hide those acknowledged legal notices while retaining any still-pending legal notice.
+      if ((n.type === 'LEGAL_REACCEPTANCE_REQUIRED' || n.type === 'LEGAL_DOCUMENT_PUBLISHED') && n.read) {
+        return false;
+      }
+      return true;
+    });
+  }, [customerNotifications, isPlatformAdminOnly, isAdmin, tenantCtx?.tenantId]);
   // System-update notices remain available in the notification centre until acknowledged,
   // but stop contributing to the unread badge once their scheduled window has ended.
   useEffect(() => {
