@@ -85,7 +85,7 @@ jobs:
             echo "HAS_BACKUP=false" >> $GITHUB_ENV
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: success() && env.HAS_BACKUP == 'true'
         with:
           name: msikaflo-daily-backup-${{ github.run_number }}

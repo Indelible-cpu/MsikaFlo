@@ -52,7 +52,7 @@ jobs:
           tar -czf "$ARCHIVE" -C saas-worker/inc-backup-out .
           echo "ARCHIVE_NAME=$ARCHIVE" >> $GITHUB_ENV
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: success()
         with:
           name: msikaflo-inc-${{ github.run_number }}
