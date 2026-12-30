@@ -28,7 +28,6 @@ import {
   isProductWholesaleAvailable,
   previewModeSwitch,
   validateCartForSellingMode,
-  type ModeSwitchPreview,
   type SellingMode,
 } from '../utils/wholesaleUtils';
 
@@ -57,7 +56,6 @@ export default function POS() {
   }>(null);
   const [txStatus, setTxStatus] = useState<{ type: 'success' | 'error', message: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [modeSwitchPreview, setModeSwitchPreview] = useState<ModeSwitchPreview | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const cartSectionRef = useRef<HTMLDivElement>(null);
@@ -564,15 +562,26 @@ const playSound = (type: 'success' | 'error') => {
       cart.setSellingMode(targetMode);
       return;
     }
-    const preview = previewModeSwitch(cart.items, products, targetMode, cart.globalDiscount);
-    setModeSwitchPreview(preview);
-  };
 
-  const handleConfirmModeSwitch = () => {
-    if (!modeSwitchPreview) return;
-    const { targetMode, eligibleItems } = modeSwitchPreview;
-    cart.replaceCartForMode(eligibleItems, targetMode);
-    setModeSwitchPreview(null);
+    const preview = previewModeSwitch(cart.items, products, targetMode, cart.globalDiscount);
+    const convertedById = new Map(preview.eligibleItems.map(item => [item.id, item]));
+    const convertedItems = cart.items.map(item => convertedById.get(item.id) || item);
+
+    // When entering Wholesale, bring existing eligible items up to their minimum
+    // only when the complete adjusted cart still fits available stock.
+    const minimumAdjustedItems = targetMode === 'WHOLESALE'
+      ? convertedItems.map(item => {
+          const product = products.find(p => p.id === item.id);
+          if (!product || !convertedById.has(item.id)) return item;
+          const minimum = getMinWholesaleQty(product);
+          return item.quantity < minimum ? { ...item, quantity: minimum } : item;
+        })
+      : convertedItems;
+    const stockSafeItems = validateCartStock(minimumAdjustedItems, products).ok
+      ? minimumAdjustedItems
+      : convertedItems;
+
+    cart.replaceCartForMode(stockSafeItems, targetMode);
   };
 
   const handleAddProductToCart = (product: typeof products[number]): boolean => {
@@ -603,13 +612,24 @@ const playSound = (type: 'success' | 'error') => {
     }
 
     const minWholesaleQty = sellingMode === 'WHOLESALE' ? getMinWholesaleQty(product) : null;
+    const existingCartItem = cart.items.find(item => item.id === product.id);
+    const quantityToAdd = sellingMode === 'WHOLESALE' && minWholesaleQty
+      ? Math.max(1, minWholesaleQty - (existingCartItem?.quantity || 0))
+      : 1;
+    if (!product.isService && inCartDemand + quantityToAdd > availableStock) {
+      playSound('error');
+      toast.error('Not enough stock for wholesale minimum', {
+        description: `Only ${Math.max(0, availableStock - inCartDemand)} available; ${quantityToAdd} more needed to meet the minimum.`,
+      });
+      return false;
+    }
     const res = cart.addItem({
       id: product.id,
       name: product.name,
       sku: product.sku,
       unitPrice: modePrice,
       costPrice: product.costPrice || 0,
-      quantity: 1,
+      quantity: quantityToAdd,
       discount: 0,
       isService: product.isService,
       pricingMode: sellingMode,
@@ -1048,8 +1068,12 @@ const playSound = (type: 'success' | 'error') => {
                       )}
                     </div>
                     {itemIssue && (
-                      <div className="mt-1 space-y-1">
-                        {itemIssue.reason !== 'BELOW_MIN_WHOLESALE_QTY' && (
+                      <div className="mt-1">
+                        {itemIssue.reason === 'BELOW_MIN_WHOLESALE_QTY' ? (
+                          <div className="text-[11px] font-semibold text-amber-700">
+                            Add {Math.max(0, (itemIssue.minQty || 1) - item.quantity)} more to meet the wholesale minimum.
+                          </div>
+                        ) : (
                           <div className="text-[11px] font-semibold text-red-700">
                             {itemIssue.message}
                           </div>
@@ -1551,67 +1575,6 @@ const playSound = (type: 'success' | 'error') => {
                 Dismiss
               </button>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* Mode Switch Review Modal */}
-      {modeSwitchPreview && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={() => setModeSwitchPreview(null)}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border" onClick={e => e.stopPropagation()}>
-            <div className="p-5 space-y-4 text-sm">
-              <div className="bg-gray-50 border rounded-xl p-4">
-                <div className="text-[11px] uppercase font-semibold text-indigo-600">
-                  {modeSwitchPreview.targetMode === 'WHOLESALE' ? 'Wholesale Total' : 'Retail Total'}
-                </div>
-                <div className="text-xl font-bold text-indigo-700">
-                  {settings.currency} {modeSwitchPreview.nextTotalAllCompatible.toLocaleString()}
-                </div>
-              </div>
-
-              {modeSwitchPreview.ineligibleItems.length > 0 && (
-                <div className="bg-red-50 border border-red-200 rounded-xl p-3 space-y-1.5">
-                  <div className="text-xs font-bold text-red-800">
-                    {modeSwitchPreview.ineligibleItems.length} item(s) cannot be sold in {modeSwitchPreview.targetMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'} mode and will be removed:
-                  </div>
-                  <ul className="text-xs text-red-700 list-disc pl-4 space-y-0.5">
-                    {modeSwitchPreview.ineligibleItems.map(({ item, reason }) => (
-                      <li key={item.id}><strong>{item.name}</strong> — {reason}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {modeSwitchPreview.belowMinQtyItems.length > 0 && (
-                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-1.5">
-                  <div className="text-xs font-bold text-amber-900">
-                    Minimum wholesale quantity required after switching:
-                  </div>
-                  <ul className="text-xs text-amber-800 list-disc pl-4 space-y-0.5">
-                    {modeSwitchPreview.belowMinQtyItems.map(({ item, minQty }) => (
-                      <li key={item.id}><strong>{item.name}</strong>: currently {item.quantity}, needs at least {minQty}.</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-
-            <div className="p-4 border-t bg-gray-50 flex gap-3 justify-end">
-              <button
-                type="button"
-                onClick={() => setModeSwitchPreview(null)}
-                className="px-4 py-2 border rounded-xl text-sm font-semibold text-gray-700 hover:bg-gray-100 transition"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmModeSwitch}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold transition shadow-sm"
-              >
-                Switch to {modeSwitchPreview.targetMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'}
-              </button>
-            </div>
           </div>
         </div>
       )}
