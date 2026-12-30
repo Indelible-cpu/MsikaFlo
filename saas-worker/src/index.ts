@@ -1603,24 +1603,28 @@ export default {
         });
         await fsBatchWriteChunked(env, writes);
 
-        // Mark unread legal reacceptance notifications as read for this tenant
+        // Remove only legal notifications whose exact document/version was accepted.
+        // Any notification for a still-pending or newer version remains visible.
+        const acceptedVersions = new Set(
+          (sub.acceptedDocuments || []).map((item) => `${item.documentId}::${item.version}`),
+        );
         const existingNotifs = await fsListAllDocs<CustomerNotificationRecord>(
           env,
           `tenants/${caller.tenantId}/notifications`,
           200,
         ).catch(() => []);
-        const legalNotifs = existingNotifs.filter(
-          (n) => !n.read && (n.type === 'LEGAL_REACCEPTANCE_REQUIRED' || n.type === 'LEGAL_DOCUMENT_PUBLISHED'),
+        const acknowledgedLegalNotifs = existingNotifs.filter(
+          (n) =>
+            (n.type === 'LEGAL_REACCEPTANCE_REQUIRED' || n.type === 'LEGAL_DOCUMENT_PUBLISHED') &&
+            n.documentId &&
+            n.documentVersion &&
+            acceptedVersions.has(`${n.documentId}::${n.documentVersion}`),
         );
-        if (legalNotifs.length > 0) {
-          await fsBatchWriteChunked(
-            env,
-            legalNotifs.map((n) => ({
-              docPath: `tenants/${caller.tenantId}/notifications/${n.id}`,
-              data: { read: true, readAt: nowMs },
-            })),
-          ).catch(() => {});
-        }
+        await Promise.all(
+          acknowledgedLegalNotifs.map((n) =>
+            fsDeleteDoc(env, `tenants/${caller.tenantId}/notifications/${n.id}`).catch(() => {}),
+          ),
+        );
         return jsonResponse(request, env, { ok: true, acceptanceIds: recordedIds });
       }
 
