@@ -2216,7 +2216,7 @@ async function runTests() {
       const p1 = await worker.fetch(new Request('http://worker.internal/v1/tenant/products', {
         method: 'POST',
         headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: 'prod_sec_1', name: 'Sugar 1kg', price: 3200, costPrice: 2500, stock: 10 }),
+        body: JSON.stringify({ id: 'prod_sec_1', name: 'Sugar 1kg', sellingPrice: 3200, costPrice: 2500, stock: 10 }),
       }), realEnv);
       assert.equal(p1.status, 201);
 

@@ -13,7 +13,7 @@ This document outlines backup strategies, local offline recovery, and restoratio
 
 - **Firestore Multi-Region Replication:** Google Cloud Firestore replicates business documents under `/tenants/{tenantId}/...` across Google data centers automatically.
 - **Non-Destructive Legacy Backup:** During the SaaS cutover on `jefinvestment-e1fc1`, legacy root collections were retained untouched while migrating JEF Investment records into `/tenants/jef-investment/...`.
-- **Cloudflare D1 Backups (Passkeys):** Cloudflare D1 supports point-in-time Time Travel snapshots (`wrangler d1 time-travel`) and SQL export for the `msikaflo-passkeys` database.
+- **Cloudflare D1 Backups (Passkeys):** In addition to Cloudflare D1 point-in-time Time Travel snapshots (`wrangler d1 time-travel`), [daily-backup.yml](file:///c:/MsikaFlo/.github/workflows/daily-backup.yml) exports the `msikaflo-passkeys` SQL database nightly (`_passkeys_d1.sql.enc`), encrypts it with AES-256-GCM when `BACKUP_ENCRYPTION_KEY` is configured, and stores it in the 90-day archive alongside tenant snapshots.
 
 ### Automated & Manual Tenant Backups (100% Free-Tier Architecture)
 Because Firebase's built-in `gcloud firestore export` and Point-in-Time Recovery (PITR) require the paid Blaze billing plan, MsikaFlo implements a Spark-Free + Cloudflare-Free + GitHub-Actions-Free backup pipeline:

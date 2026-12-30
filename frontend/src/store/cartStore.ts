@@ -12,6 +12,7 @@ import {
 import { auth, db, safeOnSnapshot, tenantCollection, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
+  SAAS_API_URL,
   createTenantStorage,
   getActiveTenantId,
   registerTenantResetHandler,
@@ -177,6 +178,29 @@ export const useProductStore = create<ProductState>()(
           createdAt: Date.now(),
         };
 
+        if (IS_SAAS_ENABLED && SAAS_API_URL && typeof navigator !== 'undefined' && navigator.onLine && auth.currentUser) {
+          try {
+            const idToken = await auth.currentUser.getIdToken();
+            const res = await fetch(`${SAAS_API_URL}/v1/tenant/products`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify(payload),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (res.ok) return;
+            if (res.status >= 400 && res.status < 500) {
+              throw new Error(json?.error || 'Could not create product.');
+            }
+          } catch (err: any) {
+            if (err?.message && !err.message.toLowerCase().includes('fetch') && !err.message.toLowerCase().includes('network')) {
+              throw err;
+            }
+          }
+        }
+
         addDoc(tenantCollection('products'), payload).catch((e) => console.warn('Offline write deferred or failed:', e));
       },
 
@@ -218,6 +242,24 @@ export const useProductStore = create<ProductState>()(
       },
 
       deleteProduct: async (id) => {
+        if (IS_SAAS_ENABLED && SAAS_API_URL && typeof navigator !== 'undefined' && navigator.onLine && auth.currentUser) {
+          try {
+            const idToken = await auth.currentUser.getIdToken();
+            const res = await fetch(`${SAAS_API_URL}/v1/tenant/products/${encodeURIComponent(id)}`, {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${idToken}` },
+            });
+            const json = await res.json().catch(() => ({}));
+            if (res.ok || res.status === 404) return;
+            if (res.status >= 400 && res.status < 500) {
+              throw new Error(json?.error || 'Could not delete product.');
+            }
+          } catch (err: any) {
+            if (err?.message && !err.message.toLowerCase().includes('fetch') && !err.message.toLowerCase().includes('network')) {
+              throw err;
+            }
+          }
+        }
         deleteDoc(tenantDoc('products', id)).catch((e) => console.warn('Offline write deferred or failed:', e));
       },
 

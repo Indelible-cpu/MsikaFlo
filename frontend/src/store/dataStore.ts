@@ -1395,6 +1395,37 @@ export const useCreditStore = create<CreditState>()(
 
       // 3. Race cloud write against 6s timeout so UI never freezes on poor networks
       try {
+        if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser) {
+          const idToken = await Promise.race([
+            auth.currentUser.getIdToken(),
+            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('OFFLINE_QUEUED')), 5000)),
+          ]);
+          const res = await Promise.race([
+            fetch(`${SAAS_API_URL}/v1/tenant/credits/${encodeURIComponent(id)}/repay`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                amount,
+                repaymentId,
+                method,
+                cashierName: activeCashier,
+              }),
+            }),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('OFFLINE_QUEUED')), 6000)),
+          ]);
+          if (res.ok) {
+            removeOfflineOps([opId]);
+            return;
+          }
+          if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+            const errJson = await res.json().catch(() => ({}));
+            removeOfflineOps([opId]);
+            throw new Error(errJson?.error || 'Repayment rejected by server.');
+          }
+        }
         await Promise.race([
           updateDoc(tenantDoc('sales', id), {
             creditPaid: increment(amount),
@@ -1406,8 +1437,8 @@ export const useCreditStore = create<CreditState>()(
         ]);
         removeOfflineOps([opId]);
       } catch (err: any) {
-        if (err?.message === 'OFFLINE_QUEUED' || !useSyncQueueStore.getState().isOnline) {
-          throw new Error('OFFLINE_QUEUED');
+        if (err?.message && err.message !== 'OFFLINE_QUEUED' && !err.message.toLowerCase().includes('fetch') && !err.message.toLowerCase().includes('network')) {
+          throw err;
         }
         // Keep in offline queue for automatic retry even on transient network errors
         throw new Error('OFFLINE_QUEUED');

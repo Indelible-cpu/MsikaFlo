@@ -4,8 +4,8 @@ import {
   addDoc,
   deleteDoc,
 } from 'firebase/firestore';
-import { safeOnSnapshot, tenantCollection, tenantDoc } from '../lib/firebase';
-import { IS_SAAS_ENABLED, getActiveTenantId, registerTenantResetHandler } from '../lib/tenantContext';
+import { auth, safeOnSnapshot, tenantCollection, tenantDoc } from '../lib/firebase';
+import { IS_SAAS_ENABLED, SAAS_API_URL, getActiveTenantId, registerTenantResetHandler } from '../lib/tenantContext';
 import { getLimit, isWithinLimit } from '../lib/entitlements';
 import { registerListener } from './authStore';
 
@@ -80,6 +80,22 @@ export const useBranchStore = create<BranchState>()((set, get) => ({
     const existingCount = Math.max(1, get().branches.length);
     if (!isWithinLimit('maxBranches', existingCount)) {
       throw new Error(`Branch limit reached (${getLimit('maxBranches')}) for your current plan. Upgrade to add more branches.`);
+    }
+    if (IS_SAAS_ENABLED && SAAS_API_URL && typeof navigator !== 'undefined' && navigator.onLine && auth.currentUser) {
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/tenant/branches`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(branch),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json?.error || 'Could not add branch.');
+      }
+      return;
     }
     await addDoc(tenantCollection('branches'), {
       ...branch,

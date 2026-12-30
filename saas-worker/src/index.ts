@@ -3337,7 +3337,7 @@ export default {
         }
         const body = await readJsonBody<Record<string, any>>(request, 512 * 1024);
         const name = String(body.name || '').trim().slice(0, 160);
-        const price = Number(body.price);
+        const price = Number(body.sellingPrice ?? body.price);
         const costPrice = Number(body.costPrice ?? 0);
         const stock = Number(body.stock ?? 0);
         const callerBranch = String(callerUser?.branchId || 'main');
@@ -3353,6 +3353,7 @@ export default {
           ...body,
           id: prodId,
           name,
+          sellingPrice: price,
           price,
           costPrice,
           stock,
@@ -3430,7 +3431,7 @@ export default {
         if (!/^[a-zA-Z0-9_-]{3,128}$/.test(saleId)) {
           return jsonResponse(request, env, { error: 'Valid saleId is required.' }, 400);
         }
-        const body = await readJsonBody<{ amount?: number; repaymentId?: string; method?: string; note?: string }>(request);
+        const body = await readJsonBody<{ amount?: number; repaymentId?: string; method?: string; note?: string; cashierName?: string }>(request);
         const amount = Number(body.amount);
         const repaymentId = String(body.repaymentId || '').trim().slice(0, 80);
         if (!Number.isFinite(amount) || amount <= 0) {
@@ -3449,27 +3450,43 @@ export default {
             return jsonResponse(request, env, { error: 'Cannot record repayments for another branch.' }, 403);
           }
           const existingHistory = Array.isArray(saleDoc.repaymentHistory) ? saleDoc.repaymentHistory : [];
-          if (repaymentId && existingHistory.some((r: any) => r?.repaymentId === repaymentId)) {
+          const existingRepayments = Array.isArray(saleDoc.repayments) ? saleDoc.repayments : [];
+          if (
+            repaymentId &&
+            (existingHistory.some((r: any) => r?.repaymentId === repaymentId) ||
+              existingRepayments.some((r: any) => r?.id === repaymentId))
+          ) {
             await fsRollbackTx(env, tx);
             return jsonResponse(request, env, { ok: true, idempotent: true, saleId });
           }
           const total = Number(saleDoc.total || 0);
+          const initialDeposit = Number(saleDoc.amountPaid || 0);
           const prevPaid = Number(saleDoc.creditPaid || 0);
-          const remaining = Math.max(0, total - prevPaid);
+          const remaining = Math.max(0, total - initialDeposit - prevPaid);
           if (amount > remaining + 0.01) {
             await fsRollbackTx(env, tx);
             return jsonResponse(request, env, { error: `Repayment (${amount}) exceeds remaining balance (${remaining}).` }, 400);
           }
-          const nextPaid = Math.min(total, prevPaid + amount);
-          const isFullyPaid = nextPaid >= total - 0.01;
+          const nextPaid = Math.min(Math.max(0, total - initialDeposit), prevPaid + amount);
+          const isFullyPaid = initialDeposit + nextPaid >= total - 0.01;
           const nowMs = Date.now();
+          const finalRepId = repaymentId || crypto.randomUUID();
+          const cashierDisplay = String(body.cashierName || callerUser?.name || caller.email || 'Staff').slice(0, 120);
+          const methodClean = String(body.method || 'CASH').slice(0, 32);
           const repaymentEntry = {
-            repaymentId: repaymentId || crypto.randomUUID(),
+            repaymentId: finalRepId,
             amount,
-            method: String(body.method || 'CASH').slice(0, 32),
+            method: methodClean,
             note: String(body.note || '').slice(0, 200),
             recordedBy: caller.email,
             recordedAt: nowMs,
+          };
+          const clientRepEntry = {
+            id: finalRepId,
+            amount,
+            method: methodClean,
+            date: new Date(nowMs).toISOString(),
+            cashier: cashierDisplay,
           };
           await fsCommitTx(env, tx, [
             {
@@ -3478,6 +3495,7 @@ export default {
                 ...saleDoc,
                 creditPaid: nextPaid,
                 creditStatus: isFullyPaid ? 'PAID' : 'PARTIAL',
+                repayments: [...existingRepayments, clientRepEntry],
                 repaymentHistory: [...existingHistory, repaymentEntry],
                 updatedAt: nowMs,
               },
@@ -3486,7 +3504,7 @@ export default {
               docPath: `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`,
               data: {
                 action: 'CREDIT_REPAYMENT',
-                details: `Recorded credit repayment of ${amount} on sale ${saleId} (new paid total: ${nextPaid}/${total})`,
+                details: `Recorded credit repayment of ${amount} on sale ${saleId} (new paid total: ${initialDeposit + nextPaid}/${total})`,
                 user: caller.email,
                 userId: caller.uid,
                 timestamp: nowMs,

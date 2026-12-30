@@ -45,6 +45,23 @@ jobs:
             npm run backup-tenants
           fi
 
+      - name: Export & Encrypt Passkeys D1 Database (Free Tier)
+        if: success()
+        continue-on-error: true
+        working-directory: passkey-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          if [ -n "${CLOUDFLARE_API_TOKEN}" ] && [ -d "../saas-worker/daily-backup-out" ]; then
+            npx wrangler d1 export msikaflo-passkeys --remote --output "../saas-worker/daily-backup-out/_passkeys_d1.sql"
+            if [ -n "${BACKUP_ENCRYPTION_KEY}" ] && [ -f "../saas-worker/daily-backup-out/_passkeys_d1.sql" ]; then
+              node ../saas-worker/scripts/verify-backup.mjs --encrypt-file "../saas-worker/daily-backup-out/_passkeys_d1.sql"
+              rm -f "../saas-worker/daily-backup-out/_passkeys_d1.sql"
+            fi
+          fi
+
       - name: Verify Backup Checksums & Decryption Integrity
         if: success()
         working-directory: saas-worker

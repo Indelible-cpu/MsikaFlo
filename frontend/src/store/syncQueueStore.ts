@@ -527,6 +527,40 @@ async function flushOfflineOp(op: OfflineOp): Promise<{ ok: boolean; drop?: bool
     }
 
     if (op.type === 'CREDIT_REPAYMENT') {
+      if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser) {
+        try {
+          const token = await auth.currentUser.getIdToken();
+          const res = await withTimeout(
+            fetch(`${SAAS_API_URL}/v1/tenant/credits/${encodeURIComponent(op.saleId)}/repay`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                amount: op.amount,
+                repaymentId: op.repaymentId,
+                method: op.repaymentPayload?.method || 'CASH',
+                cashierName: op.repaymentPayload?.cashier || 'Staff',
+              }),
+            }),
+            8000,
+            'worker-credit-repay',
+          );
+          if (res.ok) return { ok: true };
+          const errBody = await res.json().catch(() => ({}));
+          if (res.status >= 400 && res.status < 500 && res.status !== 409 && res.status !== 429) {
+            return { ok: false, drop: true, reason: errBody?.error || 'Repayment rejected by server.' };
+          }
+          if (res.status >= 500 || res.status === 409 || res.status === 429) {
+            return { ok: false };
+          }
+        } catch {
+          // Network glitch — fall back to retry
+          return { ok: false };
+        }
+      }
+
       const saleRef = tenantDoc('sales', op.saleId);
       try {
         const snap = await withTimeout(getDocFromServer(saleRef), 6000, 'repay-check');

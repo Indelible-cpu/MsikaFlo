@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -67,6 +67,18 @@ function verifyBackupDirectory(dirPath) {
   assert.ok(files.length > 0, 'Backup directory contains zero snapshots');
 
   for (const file of files) {
+    if (file.endsWith('.sql') || file.endsWith('.sql.enc')) {
+      if (file.endsWith('.sql.enc') && secret) {
+        const raw = JSON.parse(readFileSync(path.join(dirPath, file), 'utf8'));
+        assert.equal(raw.format, 'msikaflo-enc-v1');
+        const key = crypto.createHash('sha256').update(secret).digest();
+        const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(raw.iv, 'base64'));
+        decipher.setAuthTag(Buffer.from(raw.tag, 'base64'));
+        const plainBuf = Buffer.concat([decipher.update(Buffer.from(raw.ciphertext, 'base64')), decipher.final()]);
+        assert.equal(crypto.createHash('sha256').update(plainBuf).digest('hex'), raw.sha256Plain);
+      }
+      continue;
+    }
     const raw = JSON.parse(readFileSync(path.join(dirPath, file), 'utf8'));
     const decoded = decryptPayload(raw, secret);
     const plainDigest = crypto.createHash('sha256').update(Buffer.from(JSON.stringify(decoded), 'utf8')).digest('hex');
@@ -78,6 +90,33 @@ function verifyBackupDirectory(dirPath) {
     }
   }
   console.log(`✓ Verified ${files.length} backup file(s) in ${dirPath}`);
+}
+
+const encryptFlagIdx = process.argv.indexOf('--encrypt-file');
+if (encryptFlagIdx !== -1) {
+  const srcPath = process.argv[encryptFlagIdx + 1];
+  const secret = String(process.env.BACKUP_ENCRYPTION_KEY || '').trim();
+  if (!srcPath || !existsSync(srcPath)) throw new Error('Pass valid file path to --encrypt-file');
+  const plainBuf = readFileSync(srcPath);
+  if (secret) {
+    const key = crypto.createHash('sha256').update(secret).digest();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const enc = Buffer.concat([cipher.update(plainBuf), cipher.final()]);
+    const out = {
+      format: 'msikaflo-enc-v1',
+      alg: 'aes-256-gcm',
+      iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+      ciphertext: enc.toString('base64'),
+      sha256Plain: crypto.createHash('sha256').update(plainBuf).digest('hex'),
+    };
+    writeFileSync(`${srcPath}.enc`, JSON.stringify(out, null, 2), 'utf8');
+    console.log(`✓ Encrypted ${srcPath} -> ${srcPath}.enc`);
+  } else {
+    console.log(`BACKUP_ENCRYPTION_KEY unset; left ${srcPath} unencrypted`);
+  }
+  process.exit(0);
 }
 
 const targetDir = process.argv.slice(2).find((a) => !a.startsWith('-'));
