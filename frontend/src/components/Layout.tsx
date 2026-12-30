@@ -174,6 +174,12 @@ export default function Layout() {
       if (Date.now() >= expiresAt) {
         setLiveSystemNotice(null);
         setPopupSystemNotice(null);
+        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+          void navigator.serviceWorker.ready.then(async (registration) => {
+            const notifications = await registration.getNotifications({ tag: `msikaflo-sys-${notice.id}` });
+            notifications.forEach((notification) => notification.close());
+          }).catch(() => {});
+        }
         return;
       }
       setLiveSystemNotice(notice);
