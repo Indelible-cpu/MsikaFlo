@@ -128,8 +128,11 @@ export interface Env {
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
   RECAPTCHA_SECRET_KEY?: string;
+  SECURITY_ALERT_EMAILS?: string;
+  REQUIRE_SUPER_ADMIN_MFA?: string;
   // Optional Cloudflare R2 binding if enabled (10GB free, zero egress)
   MEDIA_BUCKET?: R2Bucket;
+  BACKUP_BUCKET?: R2Bucket;
 }
 
 export type LegalDocumentKey =
@@ -260,4 +263,89 @@ export interface VerifiedFirebaseUser {
   tenantId?: string;
   role?: UserRole;
   isSuperAdmin: boolean;
+  authTime?: number;
+  signInProvider?: string;
+  signInSecondFactor?: string;
+  amr?: string[];
+}
+
+export type SecuritySeverity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+
+export type SecurityAttackCategory =
+  | 'BRUTE_FORCE_ATTACK'
+  | 'AUTH_BYPASS_ATTEMPT'
+  | 'SESSION_HIJACKING'
+  | 'CROSS_TENANT_ACCESS'
+  | 'SUPERADMIN_COMPROMISE'
+  | 'PRIVILEGE_ESCALATION'
+  | 'UNAUTHORIZED_DB_ACCESS'
+  | 'MASS_DELETION'
+  | 'LARGE_DATA_EXPORT'
+  | 'SECURITY_CONFIG_CHANGE'
+  | 'SUSPECTED_RANSOMWARE'
+  | 'BACKUP_FAILURE'
+  | 'API_ABUSE'
+  | 'PAYMENT_TAMPERING'
+  | 'INVALID_ORIGIN';
+
+export type SecurityOutcome = 'BLOCKED' | 'FAILED' | 'POTENTIALLY_SUCCESSFUL' | 'CONTAINED' | 'DETECTED' | 'ALLOWED';
+
+export interface SecurityIncidentRecord {
+  id: string;
+  utcTimestamp: string;
+  malawiTimestamp: string;
+  createdAt: number;
+  sourceIp: string;
+  geoEstimate: {
+    country: string;
+    city: string;
+    region: string;
+    asn?: number;
+    asOrganization?: string;
+    isEstimated: true;
+    note: string;
+  };
+  accountName: string;
+  email: string;
+  uid: string;
+  phone: string;
+  device: {
+    deviceType: 'mobile' | 'tablet' | 'desktop' | 'bot' | 'unknown';
+    browser: string;
+    os: string;
+    deviceModelNote: string;
+    userAgent: string;
+  };
+  targetTenantId: string;
+  targetEndpoint: string;
+  httpMethod: string;
+  attemptedOperation: string;
+  attackCategory: SecurityAttackCategory;
+  severity: SecuritySeverity;
+  detectionMechanism: string;
+  securityResponse: string;
+  outcome: SecurityOutcome;
+  details: string;
+  resolved: boolean;
+  resolvedAt?: number | null;
+  resolvedBy?: string;
+  resolutionNote?: string;
+  alertSent?: boolean;
+  alertQueueId?: string;
+}
+
+export interface SecurityBlockRecord {
+  id: string;
+  scope: 'IP' | 'ACCOUNT';
+  value: string;
+  reason: string;
+  attackCategory: SecurityAttackCategory;
+  severity: SecuritySeverity;
+  strikeCount: number;
+  createdAt: number;
+  expiresAt: number;
+  released: boolean;
+  releasedAt?: number | null;
+  releasedBy?: string;
+  releaseNote?: string;
 }

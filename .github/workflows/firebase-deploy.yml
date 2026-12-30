@@ -15,6 +15,9 @@ on:
           - staging
           - production
 
+permissions:
+  contents: read
+
 jobs:
   validate_and_test:
     runs-on: ubuntu-latest
@@ -64,6 +67,16 @@ jobs:
           npm ci --no-audit --no-fund
           ../saas-worker/node_modules/.bin/tsx src/lib/entitlements.test.ts
           npm run build
+
+      - name: Security Audit & Tracked Secret Guard
+        run: |
+          if git ls-files | grep -E '(^|/)(service-account\.json|\.env\.production\.local|\.env\.local)$'; then
+            echo "Sensitive credential file is tracked in Git!"
+            exit 1
+          fi
+          cd saas-worker && npm audit --audit-level=high || true
+          cd ../passkey-worker && npm audit --audit-level=high || true
+          cd ../frontend && npm audit --audit-level=high || true
 
       - name: Upload Validated Dist Artifact
         uses: actions/upload-artifact@v4
@@ -127,7 +140,7 @@ jobs:
 
       - name: Deploy Production Firebase Rules, Indexes & Hosting
         if: github.event_name == 'push' || inputs.target_env == 'production'
-        run: firebase deploy --only hosting,firestore:rules,firestore:indexes --project jefinvestment-e1fc1 --non-interactive
+        run: firebase deploy --only hosting,firestore:rules,storage,firestore:indexes --project jefinvestment-e1fc1 --non-interactive
 
       - name: Cleanup Temporary Credentials
         if: always()

@@ -236,8 +236,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       const tf = tenantDoc.fields || {};
       const status = String(tf.subscriptionStatus?.stringValue || '');
       const deletedAt = Number(tf.deletedAt?.integerValue || tf.deletedAt?.doubleValue || 0);
+      const trialEndsAt = Number(tf.trialEndsAt?.integerValue || tf.trialEndsAt?.doubleValue || 0);
+      const graceEndsAt = Number(tf.graceEndsAt?.integerValue || tf.graceEndsAt?.doubleValue || 0);
+      const nowMs = Date.now();
+      const expiredTrial = status === 'trial' && trialEndsAt > 0 && nowMs > trialEndsAt;
+      const expiredGrace = status === 'grace' && graceEndsAt > 0 && nowMs > graceEndsAt;
       const pushEnabled = tf.entitlements?.mapValue?.fields?.pushNotificationsEnabled?.booleanValue === true;
-      if (deletedAt || !['trial', 'active', 'grace'].includes(status)) {
+      if (deletedAt || !['trial', 'active', 'grace'].includes(status) || expiredTrial || expiredGrace) {
         return new Response(JSON.stringify({ success: false, error: 'Business subscription is inactive or suspended.' }), {
           status: 403,
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -252,22 +257,42 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       businessBrand = String(tf.businessName?.stringValue || '').trim() || 'MsikaFlo POS';
     }
 
-    // Scope users query to verified tenant when running in SaaS multi-tenant mode
-    const usersPath = caller.tenantId ? `tenants/${caller.tenantId}/users` : 'users';
-    const firestoreUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${usersPath}`;
-    const usersRes = await fetch(firestoreUrl, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-
-    if (!usersRes.ok) {
-      const err = await usersRes.text();
-      console.warn('Failed to query users from Firestore REST API:', err);
+    if (!['SALE', 'ONLINE_ORDER', 'SERVING_DUE'].includes(String(type || ''))) {
+      return new Response(JSON.stringify({ success: false, error: 'Invalid notification type.' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
     }
 
-    const usersData = usersRes.ok ? ((await usersRes.json()) as any) : { documents: [] };
-    const documents = usersData.documents || [];
+    // Paginate all users in tenant so large businesses or caller lookups are never truncated
+    const usersPath = caller.tenantId ? `tenants/${caller.tenantId}/users` : 'users';
+    const baseFirestoreUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${usersPath}`;
+    const documents: any[] = [];
+    let pageToken = '';
+    for (let page = 0; page < 20; page++) {
+      const pageUrl = `${baseFirestoreUrl}?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+      const usersRes = await fetch(pageUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!usersRes.ok) {
+        throw new Error('Failed to load workspace staff for notifications.');
+      }
+      const usersData = (await usersRes.json()) as { documents?: any[]; nextPageToken?: string };
+      if (Array.isArray(usersData.documents)) {
+        documents.push(...usersData.documents);
+      }
+      if (!usersData.nextPageToken) break;
+      pageToken = usersData.nextPageToken;
+    }
+
     const callerDoc = documents.find((d: any) => d.name?.split('/').pop() === caller.uid);
-    if (caller.tenantId && callerDoc) {
+    if (caller.tenantId) {
+      if (!callerDoc) {
+        return new Response(JSON.stringify({ success: false, error: 'Staff account is inactive or missing.' }), {
+          status: 403,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
       const cf = callerDoc.fields || {};
       if (cf.isSuspended?.booleanValue === true || cf.isActive?.booleanValue === false) {
         return new Response(JSON.stringify({ success: false, error: 'Staff account is inactive or suspended.' }), {
@@ -423,7 +448,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return new Response(
       JSON.stringify({
         success: false,
-        error: err?.message || 'Internal server error in push dispatcher',
+        error: 'Unable to dispatch push notification at this time.',
       }),
       {
         status: 500,

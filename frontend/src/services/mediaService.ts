@@ -209,3 +209,13 @@ export async function clearTenantProductMediaCache(): Promise<void> {
     // Non-blocking IDB cleanup
   }
 }
+
+export async function clearAllTenantMediaCache(): Promise<void> {
+  memoryCache.clear();
+  try {
+    const idb = await getMediaDb();
+    await idb.clear(STORE_NAME);
+  } catch {
+    // Non-blocking IDB wipe on logout
+  }
+}

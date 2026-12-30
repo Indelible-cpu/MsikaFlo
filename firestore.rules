@@ -21,6 +21,7 @@ service cloud.firestore {
 
     function isTenantUsable(tenantId) {
       return exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+        !('deletedAt' in tenantData(tenantId) && tenantData(tenantId).deletedAt != null && tenantData(tenantId).deletedAt != 0) &&
         tenantData(tenantId).get('subscriptionStatus', '') in ['trial', 'active', 'grace'];
     }
 
@@ -77,7 +78,8 @@ service cloud.firestore {
     }
 
     match /storeSlugs/{slug} {
-      allow read: if true;
+      allow get: if true;
+      allow list: if isSuperAdmin();
       allow write: if false; // Managed via saas-worker provisioning
     }
 
@@ -104,7 +106,7 @@ service cloud.firestore {
           isTenantUsable(tenantId) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'name', 'profilePic', 'lastActiveAt', 'fcmTokens', 'lastTokenUpdate',
-            'notificationPrefs', 'warnings'
+            'notificationPrefs'
           ])
         );
         // User creation/deletion handled via saas-worker so Custom Claims stay synchronized
@@ -194,8 +196,10 @@ service cloud.firestore {
           canAccessBranchData(tenantId, resource.data);
 
         match /{subcollection=**} {
-          allow read: if isActiveTenantMember(tenantId);
-          allow write: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) && isTenantUsable(tenantId);
+          allow read: if canAccessBranchData(tenantId, get(/databases/$(database)/documents/tenants/$(tenantId)/employees/$(employeeId)).data);
+          allow write: if (isTenantAdmin(tenantId) || isTenantManager(tenantId)) &&
+            isTenantUsable(tenantId) &&
+            canAccessBranchData(tenantId, get(/databases/$(database)/documents/tenants/$(tenantId)/employees/$(employeeId)).data);
         }
       }
 
@@ -214,8 +218,7 @@ service cloud.firestore {
           request.resource.data.user is string &&
           request.resource.data.timestamp is int &&
           (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid);
-        allow update: if false;
-        allow delete: if isTenantAdmin(tenantId) && isTenantUsable(tenantId);
+        allow update, delete: if false; // Append-only audit evidence (mass purge only via Admin SDK with DELETE confirmation + immutable platform logs)
       }
 
       match /passwordRequests/{requestId} {
@@ -288,6 +291,21 @@ service cloud.firestore {
     }
 
     match /platformAuditLogs/{logId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /securityIncidents/{incidentId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /securityBlocks/{blockId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /securityAlertQueue/{queueId} {
       allow read: if isSuperAdmin();
       allow write: if false;
     }

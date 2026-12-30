@@ -11,7 +11,8 @@
     "bootstrap": "npx tsx scripts/bootstrap-platform.mjs",
     "migrate-tenant": "npx tsx scripts/migrate-legacy-to-tenant.mjs",
     "backup-tenants": "npx tsx scripts/backup-tenants.mjs",
-    "restore-backup": "npx tsx scripts/restore-tenant-backup.mjs"
+    "restore-backup": "npx tsx scripts/restore-tenant-backup.mjs",
+    "verify-backup": "npx tsx scripts/verify-backup.mjs"
   },
   "dependencies": {
     "jose": "^6.1.0"

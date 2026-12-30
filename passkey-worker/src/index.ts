@@ -14,6 +14,7 @@ interface Env {
   FIREBASE_PROJECT_ID: string;
   FIREBASE_SERVICE_ACCOUNT_JSON: string;
   SUPER_ADMIN_EMAILS?: string;
+  ALLOW_LOCALHOST_ORIGINS?: string;
 }
 type Json = Record<string, unknown>;
 
@@ -62,11 +63,12 @@ function isAllowedOrigin(origin: string | null, env: Env): boolean {
   if (origin === 'https://msikaflo.web.app' || origin === 'https://msikaflo.firebaseapp.com') return true;
   if (origin === 'https://jefinvestment-e1fc1.web.app' || origin === 'https://jefinvestment-e1fc1.firebaseapp.com') return true;
   if (
-    origin === 'http://localhost:5173' ||
-    origin === 'http://127.0.0.1:5173' ||
-    origin === 'http://localhost:4173' ||
-    origin === 'http://localhost:3000' ||
-    origin === 'http://127.0.0.1:3000'
+    env.ALLOW_LOCALHOST_ORIGINS === 'true' &&
+    (origin === 'http://localhost:5173' ||
+      origin === 'http://127.0.0.1:5173' ||
+      origin === 'http://localhost:4173' ||
+      origin === 'http://localhost:3000' ||
+      origin === 'http://127.0.0.1:3000')
   ) {
     return true;
   }
@@ -129,10 +131,33 @@ function response(request: Request, env: Env, body: Json, status = 200): Respons
   return res;
 }
 
-async function body(request: Request): Promise<Json> {
-  const value = await request.json();
+async function body(request: Request, maxBytes = 64 * 1024): Promise<Json> {
+  const len = Number(request.headers.get('Content-Length') || 0);
+  if (Number.isFinite(len) && len > maxBytes) {
+    throw new Error('Request payload too large.');
+  }
+  const text = await request.text();
+  if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    throw new Error('Request payload too large.');
+  }
+  const value = JSON.parse(text);
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid request body');
   return value as Json;
+}
+
+function sanitizePasskeyError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : 'Unexpected error.';
+  const lower = msg.toLowerCase();
+  if (
+    lower.includes('firestore') ||
+    lower.includes('oauth') ||
+    lower.includes('private_key') ||
+    lower.includes('service account') ||
+    msg.length > 220
+  ) {
+    return 'Authentication request could not be completed.';
+  }
+  return msg;
 }
 
 function accountIsUsable(data: Json): boolean {
@@ -157,7 +182,49 @@ async function verifyFirebaseIdToken(request: Request, env: Env) {
   const tenantId = typeof payload.tenantId === 'string' && payload.tenantId ? payload.tenantId : null;
   const role = typeof payload.role === 'string' && payload.role ? payload.role : null;
   const isSuperAdmin = payload.isSuperAdmin === true;
-  return { uid: payload.sub, email: payload.email, tenantId, role, isSuperAdmin };
+  const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : undefined;
+  return { uid: payload.sub, email: payload.email, tenantId, role, isSuperAdmin, authTime };
+}
+
+async function verifyLiveAuthUser(
+  env: Env,
+  uid: string,
+  authTime?: number,
+): Promise<{ email: string; tenantId: string | null; role: string | null; isSuperAdmin: boolean }> {
+  const { accessToken } = await serviceAccount(env);
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:lookup`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ localId: [uid] }),
+  });
+  if (!res.ok) throw new Error('Unable to verify MsikaFlo account status.');
+  const data = (await res.json()) as {
+    users?: Array<{ email?: string; disabled?: boolean; validSince?: string; customAttributes?: string }>;
+  };
+  const authUser = data.users?.[0];
+  if (!authUser || authUser.disabled === true) {
+    throw new Error('This account is disabled or no longer active.');
+  }
+  const validSinceSec = authUser.validSince ? Number(authUser.validSince) : 0;
+  if (validSinceSec > 0 && authTime && authTime < validSinceSec) {
+    throw new Error('Session has been revoked. Please sign in again.');
+  }
+  let claims: Record<string, unknown> = {};
+  try {
+    claims = JSON.parse(authUser.customAttributes || '{}');
+  } catch {
+    claims = {};
+  }
+  return {
+    email: String(authUser.email || '').trim().toLowerCase(),
+    tenantId: typeof claims.tenantId === 'string' && claims.tenantId ? claims.tenantId : null,
+    role: typeof claims.role === 'string' && claims.role ? claims.role : null,
+    isSuperAdmin: claims.isSuperAdmin === true,
+  };
 }
 
 function parseServiceAccount(raw: string): { client_email: string; private_key: string; project_id: string } {
@@ -383,16 +450,22 @@ export default {
 
       if (url.pathname === '/v1/register/options' && request.method === 'POST') {
         const identity = await verifyFirebaseIdToken(request, env);
-        if (!identity.tenantId && !identity.isSuperAdmin) {
+        const liveAuth = await verifyLiveAuthUser(env, identity.uid, identity.authTime);
+        const effectiveTenantId = liveAuth.tenantId ?? identity.tenantId;
+        const effectiveSuper = liveAuth.isSuperAdmin;
+        if (!effectiveTenantId && !effectiveSuper) {
           return response(request, env, { error: 'Your account is not bound to a business workspace.' }, 403);
+        }
+        if (effectiveSuper && !effectiveTenantId) {
+          await verifySuperAdminAuthRecord(env, identity.uid, identity.email);
         }
         if (!checkRateLimit(`uid:reg_opt:${identity.uid}`, 10, 60)) {
           return response(request, env, { error: 'Too many registration requests. Please wait a minute.' }, 429);
         }
-        if (identity.tenantId) {
+        if (effectiveTenantId) {
           const [user, tenantAccess] = await Promise.all([
-            readFirebaseUser(env, identity.uid, identity.tenantId),
-            getTenantPasskeyAccess(env, identity.tenantId),
+            readFirebaseUser(env, identity.uid, effectiveTenantId),
+            getTenantPasskeyAccess(env, effectiveTenantId),
           ]);
           if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
           if (!tenantAccess.active) {
@@ -426,17 +499,22 @@ export default {
 
       if (url.pathname === '/v1/register/verify' && request.method === 'POST') {
         const identity = await verifyFirebaseIdToken(request, env);
-        const boundTenantId = identity.tenantId || (identity.isSuperAdmin ? '__superadmin__' : null);
+        const liveAuth = await verifyLiveAuthUser(env, identity.uid, identity.authTime);
+        const effectiveTenantId = liveAuth.tenantId ?? identity.tenantId;
+        const boundTenantId = effectiveTenantId || (liveAuth.isSuperAdmin ? '__superadmin__' : null);
         if (!boundTenantId) {
           return response(request, env, { error: 'Your account is not bound to a business workspace.' }, 403);
+        }
+        if (boundTenantId === '__superadmin__') {
+          await verifySuperAdminAuthRecord(env, identity.uid, identity.email);
         }
         if (!checkRateLimit(`uid:reg_ver:${identity.uid}`, 10, 60)) {
           return response(request, env, { error: 'Too many registration verification attempts. Please wait a minute.' }, 429);
         }
-        if (identity.tenantId) {
+        if (effectiveTenantId) {
           const [user, tenantAccess] = await Promise.all([
-            readFirebaseUser(env, identity.uid, identity.tenantId),
-            getTenantPasskeyAccess(env, identity.tenantId),
+            readFirebaseUser(env, identity.uid, effectiveTenantId),
+            getTenantPasskeyAccess(env, effectiveTenantId),
           ]);
           if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
           if (!tenantAccess.active) {
@@ -488,7 +566,15 @@ export default {
         const rows = await env.PASSKEYS_DB.prepare(
           'SELECT credential_id, transports FROM passkeys WHERE user_email = ?',
         ).bind(email).all<{ credential_id: string; transports: string }>();
-        if (!rows.results.length) return response(request, env, { error: 'No passkey is registered for this email address.' }, 404);
+        // Prevent account enumeration: return uniform WebAuthn options shape even when no passkey exists
+        if (!rows.results.length) {
+          const decoyOptions = await generateAuthenticationOptions({
+            rpID: webAuthnCfg.rpID,
+            allowCredentials: [],
+            userVerification: 'required',
+          });
+          return response(request, env, { options: decoyOptions, challengeId: `noop_${randomId()}` });
+        }
         const options = await generateAuthenticationOptions({
           rpID: webAuthnCfg.rpID,
           allowCredentials: rows.results.map((item) => ({
@@ -542,10 +628,14 @@ export default {
           await verifySuperAdminAuthRecord(env, row.user_id, row.user_email);
           customClaims = { role: 'ADMIN', isSuperAdmin: true };
         } else {
-          const [user, tenantAccess] = await Promise.all([
+          const [liveAuth, user, tenantAccess] = await Promise.all([
+            verifyLiveAuthUser(env, row.user_id),
             readFirebaseUser(env, row.user_id, rowTenantId),
             getTenantPasskeyAccess(env, rowTenantId),
           ]);
+          if (liveAuth.email && row.user_email && liveAuth.email !== String(row.user_email).trim().toLowerCase()) {
+            return response(request, env, { error: 'Passkey account binding mismatch.' }, 403);
+          }
           if (!accountIsUsable(user)) return response(request, env, { error: 'This account is inactive or suspended.' }, 403);
           if (!tenantAccess.active) {
             return response(request, env, { error: 'Your business subscription is inactive or expired. Please renew to continue.' }, 403);
@@ -564,9 +654,13 @@ export default {
 
       if (url.pathname === '/v1/credentials' && request.method === 'GET') {
         const identity = await verifyFirebaseIdToken(request, env);
-        const scopeTenantId = identity.tenantId || (identity.isSuperAdmin ? '__superadmin__' : '');
+        const liveAuth = await verifyLiveAuthUser(env, identity.uid, identity.authTime);
+        const scopeTenantId = (liveAuth.tenantId ?? identity.tenantId) || (liveAuth.isSuperAdmin ? '__superadmin__' : '');
         if (!scopeTenantId) {
           return response(request, env, { error: 'Workspace context missing.' }, 403);
+        }
+        if (scopeTenantId === '__superadmin__') {
+          await verifySuperAdminAuthRecord(env, identity.uid, identity.email);
         }
         const rows = await env.PASSKEYS_DB.prepare(
           'SELECT credential_id, device_name, device_type, backed_up, created_at, last_used_at FROM passkeys WHERE user_id = ? AND tenant_id = ? ORDER BY created_at DESC',
@@ -576,9 +670,13 @@ export default {
 
       if (url.pathname.startsWith('/v1/credentials/') && request.method === 'DELETE') {
         const identity = await verifyFirebaseIdToken(request, env);
-        const scopeTenantId = identity.tenantId || (identity.isSuperAdmin ? '__superadmin__' : '');
+        const liveAuth = await verifyLiveAuthUser(env, identity.uid, identity.authTime);
+        const scopeTenantId = (liveAuth.tenantId ?? identity.tenantId) || (liveAuth.isSuperAdmin ? '__superadmin__' : '');
         if (!scopeTenantId) {
           return response(request, env, { error: 'Workspace context missing.' }, 403);
+        }
+        if (scopeTenantId === '__superadmin__') {
+          await verifySuperAdminAuthRecord(env, identity.uid, identity.email);
         }
         const credentialId = decodeURIComponent(url.pathname.split('/').pop() || '');
         const result = await env.PASSKEYS_DB.prepare(
@@ -590,8 +688,7 @@ export default {
 
       return response(request, env, { error: 'Not found.' }, 404);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unexpected error.';
-      return response(request, env, { error: message }, 400);
+      return response(request, env, { error: sanitizePasskeyError(error) }, 400);
     }
   },
 };

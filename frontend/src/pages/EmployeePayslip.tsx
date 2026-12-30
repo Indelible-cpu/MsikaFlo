@@ -8,6 +8,7 @@ import { toast } from 'sonner';
 import { useEmployeeStore, type SalaryPayRecord } from '../store/dataStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useAuthStore } from '../store/authStore';
+import { escapeHtml, safeMediaSrc } from '../utils/htmlEscape';
 
 export default function EmployeePayslip() {
   const { id } = useParams<{ id: string }>();
@@ -398,55 +399,55 @@ export default function EmployeePayslip() {
 <body>
   <div class="payslip-wrapper">
     <div class="header">
-      ${settings.companyLogo ? `<img src="${settings.companyLogo}" alt="Logo" />` : ''}
-      <h1 class="company-title">${companyName}</h1>
+      ${safeMediaSrc(settings.companyLogo) ? `<img src="${safeMediaSrc(settings.companyLogo)}" alt="Logo" />` : ''}
+      <h1 class="company-title">${escapeHtml(companyName)}</h1>
       <div class="doc-title">PAYSLIP</div>
-      <div class="pay-period-badge">PAY PERIOD: ${payPeriod.toUpperCase()}</div>
+      <div class="pay-period-badge">PAY PERIOD: ${escapeHtml(payPeriod.toUpperCase())}</div>
     </div>
 
     <!-- Employee Information -->
     <div class="info-section">
       <div class="info-item">
         <span class="info-label">Employee Name:</span>
-        <span class="info-value">${emp.firstName} ${emp.lastName}</span>
+        <span class="info-value">${escapeHtml(emp.firstName)} ${escapeHtml(emp.lastName)}</span>
       </div>
       <div class="info-item">
         <span class="info-label">Employee ID:</span>
-        <span class="info-value">${emp.id}</span>
+        <span class="info-value">${escapeHtml(emp.id)}</span>
       </div>
       <div class="info-item">
         <span class="info-label">Position / Role:</span>
-        <span class="info-value">${emp.role}</span>
+        <span class="info-value">${escapeHtml(emp.role)}</span>
       </div>
       ${emp.department ? `
       <div class="info-item">
         <span class="info-label">Department:</span>
-        <span class="info-value">${emp.department}</span>
+        <span class="info-value">${escapeHtml(emp.department)}</span>
       </div>` : `
       <div class="info-item">
         <span class="info-label">Payment Date:</span>
-        <span class="info-value">${paymentDate}</span>
+        <span class="info-value">${escapeHtml(paymentDate)}</span>
       </div>`}
       ${emp.department ? `
       <div class="info-item">
         <span class="info-label">Payment Date:</span>
-        <span class="info-value">${paymentDate}</span>
+        <span class="info-value">${escapeHtml(paymentDate)}</span>
       </div>` : ''}
       <div class="info-item">
         <span class="info-label">Payment Status:</span>
-        <span class="info-value">${paymentStatus}</span>
+        <span class="info-value">${escapeHtml(paymentStatus)}</span>
       </div>
       <div class="info-item">
         <span class="info-label">Authorized By:</span>
-        <span class="info-value">${authorizer}</span>
+        <span class="info-value">${escapeHtml(authorizer)}</span>
       </div>
       <div class="info-item">
         <span class="info-label">Payroll Reference:</span>
-        <span class="info-value">${payrollRef}</span>
+        <span class="info-value">${escapeHtml(payrollRef)}</span>
       </div>
       <div class="info-item">
         <span class="info-label">Payment Method:</span>
-        <span class="info-value">${paymentMethod}</span>
+        <span class="info-value">${escapeHtml(paymentMethod)}</span>
       </div>
     </div>
 
@@ -500,13 +501,13 @@ export default function EmployeePayslip() {
 
     ${notes ? `
     <div class="notes-box">
-      <strong>NOTES:</strong> ${notes}
+      <strong>NOTES:</strong> ${escapeHtml(notes)}
     </div>` : ''}
 
 
     <div class="footer">
-      <span>&copy; ${new Date().getFullYear()} ${companyName}. All rights reserved. Powered by MsikaFlo . Indelible Technologies</span>
-      <span>Generated on: ${generatedDateTime}</span>
+      <span>&copy; ${new Date().getFullYear()} ${escapeHtml(companyName)}. All rights reserved. Powered by MsikaFlo . Indelible Technologies</span>
+      <span>Generated on: ${escapeHtml(generatedDateTime)}</span>
     </div>
   </div>
   <script>window.onload = function(){ window.print(); }</script>
@@ -540,11 +541,11 @@ export default function EmployeePayslip() {
 
       container.innerHTML = `
         <div style="text-align:center;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:16px;">
-          ${settings.companyLogo ? `<img src="${settings.companyLogo}" style="max-height:55px;max-width:140px;object-fit:contain;margin-bottom:6px;display:block;margin-left:auto;margin-right:auto;" />` : ''}
-          <h1 style="margin:0;font-size:22px;font-weight:900;letter-spacing:1px;text-transform:uppercase;color:#0f172a;">${companyName}</h1>
+          ${safeMediaSrc(settings.companyLogo) ? `<img src="${safeMediaSrc(settings.companyLogo)}" style="max-height:55px;max-width:140px;object-fit:contain;margin-bottom:6px;display:block;margin-left:auto;margin-right:auto;" />` : ''}
+          <h1 style="margin:0;font-size:22px;font-weight:900;letter-spacing:1px;text-transform:uppercase;color:#0f172a;">${escapeHtml(companyName)}</h1>
           <div style="font-size:15px;font-weight:800;letter-spacing:3px;color:#1e3a8a;margin-top:2px;">PAYSLIP</div>
           <div style="display:inline-block;margin-top:8px;padding:4px 16px;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:20px;font-size:12px;font-weight:800;color:#0f172a;">
-            PAY PERIOD: <strong>${payPeriod.toUpperCase()}</strong>
+            PAY PERIOD: <strong>${escapeHtml(payPeriod.toUpperCase())}</strong>
           </div>
         </div>
 
@@ -553,45 +554,45 @@ export default function EmployeePayslip() {
           <div style="display:grid;grid-template-columns:1fr 1fr;column-gap:24px;row-gap:8px;font-size:12px;">
             <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
               <span style="color:#64748b;font-weight:600;">Employee Name:</span>
-              <strong style="color:#0f172a;">${emp.firstName} ${emp.lastName}</strong>
+              <strong style="color:#0f172a;">${escapeHtml(emp.firstName)} ${escapeHtml(emp.lastName)}</strong>
             </div>
             <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
               <span style="color:#64748b;font-weight:600;">Employee ID:</span>
-              <strong style="font-family:monospace;color:#0f172a;">${emp.id}</strong>
+              <strong style="font-family:monospace;color:#0f172a;">${escapeHtml(emp.id)}</strong>
             </div>
             <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
               <span style="color:#64748b;font-weight:600;">Position:</span>
-              <strong style="color:#0f172a;">${emp.role}</strong>
+              <strong style="color:#0f172a;">${escapeHtml(emp.role)}</strong>
             </div>
             ${emp.department ? `
             <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
               <span style="color:#64748b;font-weight:600;">Department:</span>
-              <strong style="color:#0f172a;">${emp.department}</strong>
+              <strong style="color:#0f172a;">${escapeHtml(emp.department)}</strong>
             </div>` : `
             <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
               <span style="color:#64748b;font-weight:600;">Payment Date:</span>
-              <strong style="color:#0f172a;">${paymentDate}</strong>
+              <strong style="color:#0f172a;">${escapeHtml(paymentDate)}</strong>
             </div>`}
             ${emp.department ? `
             <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
               <span style="color:#64748b;font-weight:600;">Payment Date:</span>
-              <strong style="color:#0f172a;">${paymentDate}</strong>
+              <strong style="color:#0f172a;">${escapeHtml(paymentDate)}</strong>
             </div>` : ''}
             <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
               <span style="color:#64748b;font-weight:600;">Payment Status:</span>
-              <strong style="color:#0f172a;">${paymentStatus}</strong>
+              <strong style="color:#0f172a;">${escapeHtml(paymentStatus)}</strong>
             </div>
             <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
               <span style="color:#64748b;font-weight:600;">Authorized By:</span>
-              <strong style="color:#0f172a;">${authorizer}</strong>
+              <strong style="color:#0f172a;">${escapeHtml(authorizer)}</strong>
             </div>
             <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
               <span style="color:#64748b;font-weight:600;">Payroll Reference:</span>
-              <strong style="font-family:monospace;color:#0f172a;">${payrollRef}</strong>
+              <strong style="font-family:monospace;color:#0f172a;">${escapeHtml(payrollRef)}</strong>
             </div>
             <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #e2e8f0;padding-bottom:3px;">
               <span style="color:#64748b;font-weight:600;">Payment Method:</span>
-              <strong style="color:#0f172a;">${paymentMethod}</strong>
+              <strong style="color:#0f172a;">${escapeHtml(paymentMethod)}</strong>
             </div>
           </div>
         </div>
@@ -645,13 +646,13 @@ export default function EmployeePayslip() {
 
         ${notes ? `
         <div style="background:#fffbeb;border:1px solid #fef3c7;border-radius:6px;padding:8px 12px;font-size:11px;color:#92400e;margin-bottom:14px;">
-          <strong>NOTES:</strong> ${notes}
+          <strong>NOTES:</strong> ${escapeHtml(notes)}
         </div>` : ''}
 
         <!-- Footer -->
         <div style="margin-top:16px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:9.5px;color:#94a3b8;display:flex;justify-content:space-between;align-items:center;">
-          <span>&copy; ${new Date().getFullYear()} ${companyName}. All rights reserved. Powered by MsikaFlo . Indelible Technologies</span>
-          <span>Generated on: ${generatedDateTime}</span>
+          <span>&copy; ${new Date().getFullYear()} ${escapeHtml(companyName)}. All rights reserved. Powered by MsikaFlo . Indelible Technologies</span>
+          <span>Generated on: ${escapeHtml(generatedDateTime)}</span>
         </div>
       `;
 

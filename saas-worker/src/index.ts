@@ -2,6 +2,7 @@ import {
   adminCreateAuthUser,
   adminDeleteAuthUser,
   adminLookupAuthByEmail,
+  adminLookupAuthByUid,
   adminSetCustomClaims,
   adminUpdateUserPasswordAndState,
   createFirebaseCustomToken,
@@ -53,6 +54,16 @@ import {
   buildPendingVerificationNotification,
   buildRejectedPaymentNotification,
 } from './notifications';
+import {
+  applyProportionateContainment,
+  bumpStrikeCounter,
+  checkActiveContainment,
+  escapeHtml,
+  getClientIp,
+  processSecurityAlertRetryQueue,
+  recordSecurityIncident,
+  sanitizeClientError,
+} from './security';
 import type {
   BillingCycle,
   CustomerNotificationRecord,
@@ -66,10 +77,12 @@ import type {
   LifetimeLicenceConfig,
   PackageId,
   PurchaseType,
+  SecurityIncidentRecord,
   SubscriptionPackage,
   SubscriptionStatus,
   TenantRecord,
   UserRole,
+  VerifiedFirebaseUser,
 } from './types';
 
 type Json = Record<string, unknown>;
@@ -147,12 +160,269 @@ function jsonResponse(request: Request, env: Env, body: Json, status = 200): Res
   return new Response(JSON.stringify(body), { status, headers });
 }
 
-async function readJsonBody<T = Json>(request: Request): Promise<T> {
-  const raw = await request.json();
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function readJsonBody<T = Json>(request: Request, maxBytes = 256 * 1024): Promise<T> {
+  const lenHeader = Number(request.headers.get('Content-Length') || 0);
+  if (Number.isFinite(lenHeader) && lenHeader > maxBytes) {
+    throw new HttpError(413, `Payload exceeds maximum allowed size (${Math.round(maxBytes / 1024)} KB).`);
+  }
+  const text = await request.text();
+  if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    throw new HttpError(413, `Payload exceeds maximum allowed size (${Math.round(maxBytes / 1024)} KB).`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON payload.');
+  }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('Invalid JSON payload.');
+    throw new HttpError(400, 'Invalid JSON payload.');
   }
   return raw as T;
+}
+
+const COMMON_WEAK_PASSWORDS_LIST = new Set([
+  '123456',
+  '1234567',
+  '12345678',
+  '123456789',
+  '1234567890',
+  'password',
+  'password123',
+  'qwerty123',
+  'admin123',
+  'msikaflo',
+]);
+
+function validatePasswordStrength(password: string): string | null {
+  if (password.length < 8) return 'Password must be at least 8 characters.';
+  if (COMMON_WEAK_PASSWORDS_LIST.has(password.toLowerCase()) || /^([a-zA-Z0-9])\1+$/.test(password)) {
+    return 'Password is too predictable. Please mix letters, numbers, or symbols.';
+  }
+  return null;
+}
+
+interface LiveSessionResult {
+  caller: VerifiedFirebaseUser;
+  callerUser: Record<string, any> | null;
+  liveRole: UserRole;
+}
+
+async function verifyLiveRequestSession(
+  request: Request,
+  env: Env,
+  options: {
+    requireTenant?: boolean;
+    allowedRoles?: UserRole[];
+    roleError?: string;
+    requireSuperAdmin?: boolean;
+    allowMissingTenantUserDoc?: boolean;
+  } = {},
+): Promise<LiveSessionResult> {
+  const clientIp = getClientIp(request);
+  const ipBlock = await checkActiveContainment(env, clientIp);
+  if (ipBlock) {
+    throw new HttpError(429, 'Access temporarily restricted due to suspicious activity. Please retry later.');
+  }
+
+  let caller: VerifiedFirebaseUser;
+  try {
+    caller = await verifyFirebaseIdToken(request, env);
+  } catch (authErr) {
+    const strikes = bumpStrikeCounter(`auth_fail:${clientIp}`, 5 * 60 * 1000);
+    if (strikes === 10 || strikes === 25) {
+      const block = await applyProportionateContainment(env, {
+        scope: 'IP',
+        value: clientIp,
+        reason: `Repeated failed authentication attempts (${strikes} in 5m).`,
+        attackCategory: 'BRUTE_FORCE_ATTACK',
+        severity: strikes >= 25 ? 'HIGH' : 'MEDIUM',
+        strikeCount: strikes,
+      });
+      await recordSecurityIncident(env, request, {
+        attemptedOperation: 'API authentication',
+        attackCategory: 'BRUTE_FORCE_ATTACK',
+        severity: strikes >= 25 ? 'HIGH' : 'MEDIUM',
+        detectionMechanism: 'Token verification strike counter',
+        securityResponse: block ? 'Temporary IP cooldown applied' : 'Rejected unauthenticated request',
+        outcome: 'CONTAINED',
+        details: `Detected ${strikes} failed token/auth checks from ${clientIp} within 5 minutes.`,
+      });
+    }
+    throw authErr;
+  }
+
+  const acctBlock = await checkActiveContainment(env, clientIp, caller.uid);
+  const emailBlock = acctBlock || (caller.email ? await checkActiveContainment(env, clientIp, caller.email) : null);
+  if (emailBlock) {
+    throw new HttpError(429, 'This account or network is temporarily restricted pending security verification.');
+  }
+
+  const authRec = await adminLookupAuthByUid(env, caller.uid).catch(() => undefined);
+  if (authRec === null) {
+    await recordSecurityIncident(env, request, {
+      caller,
+      attemptedOperation: 'Access protected endpoint with removed auth user',
+      attackCategory: 'AUTH_BYPASS_ATTEMPT',
+      severity: 'HIGH',
+      detectionMechanism: 'Firebase Identity Toolkit live user lookup',
+      securityResponse: 'Rejected request (401)',
+      outcome: 'BLOCKED',
+      details: `UID ${caller.uid} presented a token but no active Firebase Auth record exists.`,
+    });
+    throw new HttpError(401, 'Account no longer exists or session is invalid.');
+  }
+
+  if (authRec) {
+    if (authRec.disabled) {
+      await recordSecurityIncident(env, request, {
+        caller,
+        attemptedOperation: 'Disabled account API access attempt',
+        attackCategory: 'AUTH_BYPASS_ATTEMPT',
+        severity: 'MEDIUM',
+        detectionMechanism: 'Live Firebase Auth disabled check',
+        securityResponse: 'Rejected request (403)',
+        outcome: 'BLOCKED',
+        details: `Disabled account ${caller.email || caller.uid} attempted to access ${new URL(request.url).pathname}.`,
+      });
+      throw new HttpError(403, 'This account has been disabled by an administrator.');
+    }
+
+    const validSinceSec = authRec.validSince ? Number(authRec.validSince) : 0;
+    if (validSinceSec > 0 && caller.authTime && caller.authTime < validSinceSec) {
+      await recordSecurityIncident(env, request, {
+        caller,
+        attemptedOperation: 'Use revoked authentication token',
+        attackCategory: 'SESSION_HIJACKING',
+        severity: 'HIGH',
+        detectionMechanism: 'Live tokensValidAfterTime vs auth_time verification',
+        securityResponse: 'Rejected revoked session (401)',
+        outcome: 'BLOCKED',
+        details: `Token auth_time (${caller.authTime}) predates validSince (${validSinceSec}) for ${caller.email || caller.uid}.`,
+      });
+      throw new HttpError(401, 'Session has been revoked. Please sign in again.');
+    }
+
+    if (authRec.customAttributes) {
+      try {
+        const liveClaims = JSON.parse(authRec.customAttributes) as Record<string, unknown>;
+        if (typeof liveClaims.tenantId === 'string') {
+          caller.tenantId = liveClaims.tenantId;
+        } else if ('tenantId' in liveClaims && liveClaims.tenantId == null) {
+          caller.tenantId = undefined;
+        }
+        if (typeof liveClaims.role === 'string' && ['ADMIN', 'MANAGER', 'CASHIER'].includes(liveClaims.role)) {
+          caller.role = liveClaims.role as UserRole;
+        }
+        if ('isSuperAdmin' in liveClaims) {
+          const superEmails = new Set(
+            (env.SUPER_ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean),
+          );
+          caller.isSuperAdmin = liveClaims.isSuperAdmin === true || superEmails.has(caller.email);
+        }
+      } catch {
+        // Ignore malformed customAttributes JSON
+      }
+    }
+  }
+
+  if (options.requireSuperAdmin) {
+    if (!caller.isSuperAdmin) {
+      const strikes = bumpStrikeCounter(`super_probe:${caller.uid || clientIp}`, 15 * 60 * 1000);
+      if (strikes >= 3) {
+        await applyProportionateContainment(env, {
+          scope: caller.uid ? 'ACCOUNT' : 'IP',
+          value: caller.uid || clientIp,
+          reason: 'Repeated unauthorized attempts to access Super Admin endpoints.',
+          attackCategory: 'PRIVILEGE_ESCALATION',
+          severity: 'CRITICAL',
+          strikeCount: strikes,
+          revokeUid: caller.uid || undefined,
+        });
+      }
+      await recordSecurityIncident(env, request, {
+        caller,
+        attemptedOperation: 'Unauthorized Super Admin console access',
+        attackCategory: 'PRIVILEGE_ESCALATION',
+        severity: 'CRITICAL',
+        detectionMechanism: 'Server-side Super Admin authorization gate',
+        securityResponse: strikes >= 3 ? 'Blocked + temporary containment & token revocation' : 'Blocked (403)',
+        outcome: strikes >= 3 ? 'CONTAINED' : 'BLOCKED',
+        notifyImmediately: true,
+        details: `Non-SuperAdmin account (${caller.email || caller.uid}) attempted ${request.method} ${new URL(request.url).pathname}.`,
+      });
+      throw new HttpError(403, 'Forbidden: Indelible Technologies Super Admin access required.');
+    }
+
+    if (env.REQUIRE_SUPER_ADMIN_MFA === 'true') {
+      const hasSecondFactor =
+        Boolean(caller.signInSecondFactor) ||
+        (Array.isArray(caller.amr) && caller.amr.some((m) => m && m !== 'pwd' && m !== 'password'));
+      if (!hasSecondFactor) {
+        await recordSecurityIncident(env, request, {
+          caller,
+          attemptedOperation: 'Super Admin access without verified MFA',
+          attackCategory: 'SUPERADMIN_COMPROMISE',
+          severity: 'HIGH',
+          detectionMechanism: 'Super Admin MFA enforcement policy',
+          securityResponse: 'Denied until MFA/passkey verification',
+          outcome: 'BLOCKED',
+          details: `Super Admin ${caller.email} lacked MFA claim on ${new URL(request.url).pathname}.`,
+        });
+        throw new HttpError(403, 'Multi-factor verification is required for Super Admin operations.');
+      }
+    }
+
+    return {
+      caller,
+      callerUser: null,
+      liveRole: (caller.role || 'ADMIN') as UserRole,
+    };
+  }
+
+  if (options.requireTenant && !caller.tenantId) {
+    throw new HttpError(403, 'Tenant authentication required.');
+  }
+
+  let callerUser: Record<string, any> | null = null;
+  let liveRole: UserRole = (caller.role || 'CASHIER') as UserRole;
+  if (caller.tenantId) {
+    callerUser = await fsGetDoc<Record<string, any>>(env, `tenants/${caller.tenantId}/users/${caller.uid}`).catch(() => null);
+    if (!options.allowMissingTenantUserDoc) {
+      if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false) {
+        throw new HttpError(403, 'Your staff account is inactive or suspended.');
+      }
+    }
+    if (callerUser?.role && ['ADMIN', 'MANAGER', 'CASHIER'].includes(String(callerUser.role))) {
+      liveRole = String(callerUser.role) as UserRole;
+    }
+  }
+
+  if (options.allowedRoles && !options.allowedRoles.includes(liveRole)) {
+    const strikes = bumpStrikeCounter(`role_probe:${caller.uid || clientIp}`, 10 * 60 * 1000);
+    await recordSecurityIncident(env, request, {
+      caller,
+      targetTenantId: caller.tenantId,
+      attemptedOperation: `Privileged action attempted by ${liveRole}`,
+      attackCategory: 'PRIVILEGE_ESCALATION',
+      severity: strikes >= 5 ? 'HIGH' : 'MEDIUM',
+      detectionMechanism: 'Live Firestore RBAC enforcement',
+      securityResponse: 'Rejected insufficient role (403)',
+      outcome: 'BLOCKED',
+      details: `User ${caller.email} (live role ${liveRole}) attempted ${request.method} ${new URL(request.url).pathname}.`,
+    });
+    throw new HttpError(403, options.roleError || 'Insufficient permissions for this action.');
+  }
+
+  return { caller, callerUser, liveRole };
 }
 
 function slugify(input: string): string {
@@ -1033,13 +1303,28 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
           env,
           adminEmail,
           '[MsikaFlo Urgent] Nightly Pre-Midnight Backup Overdue',
-          `<p>Hello Super Admin,</p><p>${reason}</p><p>Please check GitHub Actions (Daily Pre-Midnight Tenant Backup).</p>`,
+          `<p>Hello Super Admin,</p><p>${escapeHtml(reason)}</p><p>Please check GitHub Actions (Daily Pre-Midnight Tenant Backup).</p>`,
         );
       }
+      await recordSecurityIncident(env, null, {
+        endpoint: '/cron/backup-heartbeat',
+        method: 'SCHEDULED',
+        attemptedOperation: 'Verify scheduled backup completion',
+        attackCategory: 'BACKUP_FAILURE',
+        severity: 'CRITICAL',
+        detectionMechanism: 'Scheduled backup heartbeat monitor (>26h overdue)',
+        securityResponse: 'Alerted Super Admins + logged CRITICAL incident',
+        outcome: 'DETECTED',
+        notifyImmediately: true,
+        details: reason,
+      }).catch(() => {});
     }
   } catch {
     // Non-blocking heartbeat monitor
   }
+
+  // Retry any critical/high security alerts that previously failed email delivery
+  await processSecurityAlertRetryQueue(env).catch(() => {});
 
   return { checked: tenants.length, movedToGrace, suspended, remindersSent };
 }
@@ -1047,7 +1332,7 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = request.headers.get('Origin');
-    const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+    const clientIp = getClientIp(request);
     const url = new URL(request.url);
 
     const isMediaGet = request.method === 'GET' && (
@@ -1060,7 +1345,26 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders(request, env) });
     }
     if (!isMediaGet && origin && !isAllowedOrigin(origin, env)) {
+      await recordSecurityIncident(env, request, {
+        attemptedOperation: `Disallowed CORS Origin (${origin})`,
+        attackCategory: 'INVALID_ORIGIN',
+        severity: 'LOW',
+        detectionMechanism: 'CORS strict origin allowlist',
+        securityResponse: 'Blocked request (403)',
+        outcome: 'BLOCKED',
+        details: `Rejected cross-origin request from unapproved origin: ${origin}`,
+      }).catch(() => {});
       return jsonResponse(request, env, { error: 'Origin not allowed.' }, 403);
+    }
+
+    const activeIpBlock = await checkActiveContainment(env, clientIp).catch(() => null);
+    if (activeIpBlock && url.pathname !== '/health' && !isMediaGet) {
+      return jsonResponse(
+        request,
+        env,
+        { error: 'Access temporarily restricted due to repeated suspicious activity. Please retry later.' },
+        429,
+      );
     }
 
     try {
@@ -1130,10 +1434,7 @@ export default {
       }
 
       if (url.pathname === '/v1/legal/acceptances' && request.method === 'GET') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) {
-          return jsonResponse(request, env, { error: 'Tenant authentication required.' }, 403);
-        }
+        const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
         const [legalBundle, rawAcceptances] = await Promise.all([
           getAllEffectiveLegalDocuments(() => fsListAllDocs<LegalDocumentRecord>(env, 'legalDocuments')),
           fsListAllDocs<LegalAcceptanceRecord>(env, `tenants/${caller.tenantId}/legalAcceptances`, 500).catch(() => []),
@@ -1158,10 +1459,11 @@ export default {
       }
 
       if (url.pathname === '/v1/legal/accept' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only business administrators can record legal acceptance.' }, 403);
-        }
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Only business administrators can record legal acceptance.',
+        });
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant || tenant.deletedAt) {
           return jsonResponse(request, env, { error: 'Workspace not found.' }, 404);
@@ -1205,7 +1507,7 @@ export default {
           recordedIds.push(acceptanceId);
           const rec: LegalAcceptanceRecord = {
             acceptanceId,
-            tenantId: caller.tenantId,
+            tenantId: String(caller.tenantId),
             businessName: tenant.businessName,
             userId: caller.uid,
             userEmail: caller.email,
@@ -1271,8 +1573,7 @@ export default {
       }
 
       if (url.pathname === '/v1/tenant/notifications' && request.method === 'GET') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant required.' }, 403);
+        const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
         const list = (await fsListAllDocs<CustomerNotificationRecord>(
           env,
           `tenants/${caller.tenantId}/notifications`,
@@ -1287,8 +1588,7 @@ export default {
       }
 
       if (url.pathname === '/v1/tenant/notifications/read' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant required.' }, 403);
+        const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
         const input = await readJsonBody<{ id?: string; all?: boolean; dismissCelebration?: boolean }>(request).catch(() => ({} as any));
         const nowMs = Date.now();
         if (input.id) {
@@ -1342,6 +1642,12 @@ export default {
           return new Response('Forbidden', { status: 403 });
         }
 
+        const mediaDoc = await fsGetDoc<{ dataUrl?: string; folder?: string }>(env, `tenants/${tenant.id}/media/${assetId}`);
+        if (!mediaDoc) return new Response('Not found', { status: 404 });
+        if (mediaDoc.folder === 'employees' || mediaDoc.folder === 'profiles') {
+          return new Response('Forbidden', { status: 403 });
+        }
+
         const expectedRef = `media://${assetId}`;
         const [settingsDoc, rawProducts] = await Promise.all([
           fsGetDoc<Record<string, any>>(env, `tenants/${tenant.id}/settings/global`),
@@ -1356,7 +1662,6 @@ export default {
           return new Response('Forbidden', { status: 403 });
         }
 
-        const mediaDoc = await fsGetDoc<{ dataUrl?: string }>(env, `tenants/${tenant.id}/media/${assetId}`);
         const match = String(mediaDoc?.dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
         if (!match) return new Response('Not found', { status: 404 });
 
@@ -1629,9 +1934,14 @@ export default {
           return jsonResponse(request, env, { ok: false }, 403);
         }
         const body = await readJsonBody<any>(request);
-        const rawDate = String(body.date || new Date().toISOString().slice(0, 10)).trim();
+        const utcTodayStr = new Date().toISOString().slice(0, 10);
+        const rawDate = String(body.date || utcTodayStr).trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
           return jsonResponse(request, env, { error: 'Invalid analytics date format.' }, 400);
+        }
+        const dateDiffDays = Math.abs(Date.parse(`${rawDate}T00:00:00Z`) - Date.parse(`${utcTodayStr}T00:00:00Z`)) / 86_400_000;
+        if (!Number.isFinite(dateDiffDays) || dateDiffDays > 2) {
+          return jsonResponse(request, env, { error: 'Analytics date outside allowed window.' }, 400);
         }
         const today = rawDate;
         const eventType = ['visit', 'cart_add', 'checkout'].includes(String(body.event || ''))
@@ -1659,9 +1969,25 @@ export default {
       }
 
       if (url.pathname === '/v1/tenant/export' && request.method === 'GET') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only tenant administrators can export business backups.' }, 403);
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Only tenant administrators can export business backups.',
+        });
+        const exportBurst = !checkRateLimit(`tenant:export:${caller.tenantId}:${caller.uid}`, 5, 300);
+        if (exportBurst) {
+          await recordSecurityIncident(env, request, {
+            caller,
+            targetTenantId: caller.tenantId,
+            attemptedOperation: 'Rapid repeated workspace JSON exports',
+            attackCategory: 'LARGE_DATA_EXPORT',
+            severity: 'HIGH',
+            detectionMechanism: 'Tenant export rate limit',
+            securityResponse: 'Rate-limited (429)',
+            outcome: 'BLOCKED',
+            details: `Admin ${caller.email} exceeded 5 exports in 5 minutes for tenant ${caller.tenantId}.`,
+          });
+          return jsonResponse(request, env, { error: 'Too many backup exports. Please wait a few minutes.' }, 429);
         }
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant || tenant.deletedAt) {
@@ -1669,6 +1995,27 @@ export default {
         }
 
         const backupPayload = await buildTenantBackupSnapshot(env, tenant, caller.email, false);
+        const nowMs = Date.now();
+        await Promise.all([
+          fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
+            action: 'BACKUP_EXPORTED',
+            details: `Tenant backup JSON exported by ${caller.email}.`,
+            user: caller.email,
+            userId: caller.uid,
+            timestamp: nowMs,
+          }, false).catch(() => {}),
+          recordSecurityIncident(env, request, {
+            caller,
+            targetTenantId: caller.tenantId,
+            attemptedOperation: 'Full workspace JSON backup export',
+            attackCategory: 'LARGE_DATA_EXPORT',
+            severity: 'LOW',
+            detectionMechanism: 'Tenant export audit monitor',
+            securityResponse: 'Logged export event (allowed)',
+            outcome: 'ALLOWED',
+            details: `Authorized tenant admin ${caller.email} exported full JSON backup for ${tenant.businessName}.`,
+          }),
+        ]);
         const headers = corsHeaders(request, env);
         headers.set('content-type', 'application/json; charset=utf-8');
         headers.set('cache-control', 'no-store');
@@ -1679,20 +2026,48 @@ export default {
       }
 
       if (url.pathname === '/v1/tenant/restore-backup' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only tenant administrators can restore business backups.' }, 403);
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Only tenant administrators can restore business backups.',
+        });
+        if (!checkRateLimit(`tenant:restore:${caller.tenantId}:${caller.uid}`, 3, 300)) {
+          return jsonResponse(request, env, { error: 'Too many restore attempts. Please wait a few minutes.' }, 429);
         }
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
           return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
         }
 
-        const input = await readJsonBody<{ backup?: Record<string, any> }>(request);
+        const input = await readJsonBody<{ backup?: Record<string, any> }>(request, 6 * 1024 * 1024);
         const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
         const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
 
         if (!backupTenantId || backupTenantId !== caller.tenantId) {
+          const strikes = bumpStrikeCounter(`cross_tenant:${caller.uid || clientIp}`, 15 * 60 * 1000);
+          if (strikes >= 2) {
+            await applyProportionateContainment(env, {
+              scope: 'ACCOUNT',
+              value: caller.uid || caller.email || clientIp,
+              reason: 'Repeated cross-tenant backup import attempts.',
+              attackCategory: 'CROSS_TENANT_ACCESS',
+              severity: 'CRITICAL',
+              strikeCount: strikes,
+              revokeUid: caller.uid,
+            });
+          }
+          await recordSecurityIncident(env, request, {
+            caller,
+            targetTenantId: backupTenantId || 'unknown',
+            attemptedOperation: `Cross-tenant backup restore into ${caller.tenantId}`,
+            attackCategory: 'CROSS_TENANT_ACCESS',
+            severity: 'CRITICAL',
+            detectionMechanism: 'Tenant backup ownership check',
+            securityResponse: strikes >= 2 ? 'Blocked + account contained & session revoked' : 'Rejected (403)',
+            outcome: strikes >= 2 ? 'CONTAINED' : 'BLOCKED',
+            notifyImmediately: true,
+            details: `User ${caller.email} (tenant ${caller.tenantId}) attempted to restore backup belonging to "${backupTenantId || 'missing'}".`,
+          });
           return jsonResponse(
             request,
             env,
@@ -1799,9 +2174,13 @@ export default {
       }
 
       if (url.pathname === '/v1/tenant/reset-data' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only tenant administrators can reset business data.' }, 403);
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Only tenant administrators can reset business data.',
+        });
+        if (!checkRateLimit(`tenant:reset:${caller.tenantId}:${caller.uid}`, 3, 300)) {
+          return jsonResponse(request, env, { error: 'Too many data reset attempts. Please wait a few minutes.' }, 429);
         }
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
@@ -1809,6 +2188,7 @@ export default {
         }
 
         const input = await readJsonBody<{
+          confirmKeyword?: string;
           scope?: 'range' | 'all';
           startMs?: number;
           endMs?: number;
@@ -1824,6 +2204,15 @@ export default {
             storefrontAnalytics?: boolean;
           };
         }>(request);
+
+        if (String(input.confirmKeyword || '').trim().toUpperCase() !== 'DELETE') {
+          return jsonResponse(
+            request,
+            env,
+            { error: 'Type DELETE in confirmKeyword to authorize business data deletion.' },
+            400,
+          );
+        }
 
         const scope = input.scope === 'all' ? 'all' : 'range';
         const isRange = scope === 'range';
@@ -1949,6 +2338,21 @@ export default {
         }
 
         const uniquePaths = Array.from(new Set(pathsToDelete));
+
+        // Capture a pre-wipe snapshot to Cloudflare R2 (when configured) so accidental/malicious mass wipes can be recovered
+        if (uniquePaths.length > 0 && env.BACKUP_BUCKET) {
+          try {
+            const preWipeSnapshot = await buildTenantBackupSnapshot(env, tenant, caller.email, false);
+            await env.BACKUP_BUCKET.put(
+              `pre-wipe/${caller.tenantId}/${Date.now()}.json`,
+              JSON.stringify(preWipeSnapshot),
+              { httpMetadata: { contentType: 'application/json' } },
+            );
+          } catch {
+            // Non-blocking pre-wipe safety snapshot
+          }
+        }
+
         const deletedCount = await fsBatchDelete(env, uniquePaths);
 
         const nowMs = Date.now();
@@ -1971,6 +2375,31 @@ export default {
             timestamp: nowMs,
           }, false).catch(() => {});
         }
+
+        // Always record immutable platform security incident & platform audit log (cannot be erased by opts.auditLogs)
+        await Promise.all([
+          fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+            actor: caller.email,
+            action: 'TENANT_DATA_RESET',
+            tenantId: caller.tenantId,
+            scope,
+            deletedCount,
+            purgedTargets,
+            timestamp: nowMs,
+          }, false).catch(() => {}),
+          recordSecurityIncident(env, request, {
+            caller,
+            targetTenantId: caller.tenantId,
+            attemptedOperation: `Mass data reset (${scope}): ${purgedTargets.join(', ')}`,
+            attackCategory: 'MASS_DELETION',
+            severity: deletedCount >= 50 || scope === 'all' ? 'CRITICAL' : 'HIGH',
+            detectionMechanism: 'Mass deletion endpoint monitor',
+            securityResponse: env.BACKUP_BUCKET ? 'Executed after pre-wipe R2 snapshot' : 'Executed & recorded immutable audit trail',
+            outcome: 'DETECTED',
+            notifyImmediately: deletedCount >= 20 || scope === 'all',
+            details: `Admin ${caller.email} deleted ${deletedCount} document(s) in ${tenant.businessName} (${purgedTargets.join(', ')}).`,
+          }),
+        ]);
 
         return jsonResponse(request, env, {
           ok: true,
@@ -2251,7 +2680,7 @@ export default {
             env,
             ownerEmail,
             `Welcome to MsikaFlo — ${businessName}`,
-            `<p>Hello ${ownerName},</p><p>Your 14-day free trial for <strong>${businessName}</strong> is ready! Your storefront link is <code>/s/${slug}</code>.</p>`,
+            `<p>Hello ${escapeHtml(ownerName)},</p><p>Your 14-day free trial for <strong>${escapeHtml(businessName)}</strong> is ready! Your storefront link is <code>/s/${escapeHtml(slug)}</code>.</p>`,
           );
 
           return jsonResponse(request, env, {
@@ -2279,8 +2708,7 @@ export default {
 
       // ── 5. Offline License Lease & Tenant Context ───────────────────────────
       if (url.pathname === '/v1/tenant/lease' && request.method === 'POST') {
-        const user = await verifyFirebaseIdToken(request, env);
-        if (!user.tenantId) return jsonResponse(request, env, { error: 'No tenant associated with account.' }, 403);
+        const { caller: user } = await verifyLiveRequestSession(request, env, { requireTenant: true });
         let tenant = await fsGetDoc<TenantRecord>(env, `tenants/${user.tenantId}`);
         if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
         if (tenant.deletedAt) {
@@ -2333,10 +2761,11 @@ export default {
 
       // ── 6. Tenant Staff Management (Server-Side Custom Claims & Limits) ─────
       if (url.pathname === '/v1/tenant/users' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only tenant administrators can add staff.' }, 403);
-        }
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Only tenant administrators can add staff.',
+        });
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant || tenant.subscriptionStatus === 'suspended') {
           return jsonResponse(request, env, { error: 'Subscription inactive or suspended.' }, 403);
@@ -2355,8 +2784,12 @@ export default {
         const role = (['ADMIN', 'MANAGER', 'CASHIER'].includes(input.role) ? input.role : 'CASHIER') as UserRole;
         const branchId = String(input.branchId || 'main');
 
-        if (!name || !email.includes('@') || password.length < 6) {
-          return jsonResponse(request, env, { error: 'Valid name, email, and password (min 6 chars) are required.' }, 400);
+        if (!name || !email.includes('@')) {
+          return jsonResponse(request, env, { error: 'Valid name, email, and strong password (min 8 chars) are required.' }, 400);
+        }
+        const pwErr = validatePasswordStrength(password);
+        if (pwErr) {
+          return jsonResponse(request, env, { error: pwErr }, 400);
         }
 
         const uid = await adminCreateAuthUser(env, { email, password, displayName: name });
@@ -2392,10 +2825,11 @@ export default {
       }
 
       if (url.pathname.match(/^\/v1\/tenant\/users\/[^/]+$/) && request.method === 'PATCH') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Admin access required.' }, 403);
-        }
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Admin access required.',
+        });
         const targetUid = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
         if (!targetUid) return jsonResponse(request, env, { error: 'User ID required.' }, 400);
 
@@ -2435,16 +2869,18 @@ export default {
       }
 
       if (url.pathname.match(/^\/v1\/tenant\/users\/[^/]+\/reset-password$/) && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Admin access required.' }, 403);
-        }
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Admin access required.',
+        });
         const targetUid = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
         const existingUser = await fsGetDoc(env, `tenants/${caller.tenantId}/users/${targetUid}`);
         if (!existingUser) return jsonResponse(request, env, { error: 'User not found in your business.' }, 404);
         const input = await readJsonBody<{ newPassword: string }>(request);
-        if (!input.newPassword || input.newPassword.length < 6) {
-          return jsonResponse(request, env, { error: 'Password must be at least 6 characters.' }, 400);
+        const pwErr = validatePasswordStrength(String(input.newPassword || ''));
+        if (pwErr) {
+          return jsonResponse(request, env, { error: pwErr }, 400);
         }
         await adminUpdateUserPasswordAndState(env, targetUid, { password: input.newPassword, revokeTokens: true });
         await fsSetDoc(env, `tenants/${caller.tenantId}/users/${targetUid}`, { requiresPasswordChange: true });
@@ -2452,10 +2888,11 @@ export default {
       }
 
       if (url.pathname.match(/^\/v1\/tenant\/users\/[^/]+$/) && request.method === 'DELETE') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Admin access required.' }, 403);
-        }
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Admin access required.',
+        });
         const targetUid = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
         if (!targetUid) return jsonResponse(request, env, { error: 'User ID required.' }, 400);
         if (targetUid === caller.uid) return jsonResponse(request, env, { error: 'Cannot delete yourself.' }, 400);
@@ -2477,20 +2914,11 @@ export default {
 
       // ── 6b. Transactional POS Sale & Atomic Stock Boundary ─────────────────
       if (url.pathname === '/v1/tenant/sales' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) {
-          return jsonResponse(request, env, { error: 'Tenant authentication required.' }, 403);
-        }
+        const { caller, callerUser } = await verifyLiveRequestSession(request, env, { requireTenant: true });
 
-        const [tenant, callerUser] = await Promise.all([
-          fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`),
-          fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${caller.uid}`),
-        ]);
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
           return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
-        }
-        if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false) {
-          return jsonResponse(request, env, { error: 'Staff account is inactive or suspended.' }, 403);
         }
 
         const body = await readJsonBody<{ saleId?: string; sale?: Record<string, any> }>(request);
@@ -2534,8 +2962,8 @@ export default {
           }
         }
 
-        const callerRole = String(callerUser.role || caller.role || 'CASHIER');
-        const callerBranch = String(callerUser.branchId || 'main');
+        const callerRole = String(callerUser?.role || caller.role || 'CASHIER');
+        const callerBranch = String(callerUser?.branchId || 'main');
         const requestedBranch = String(saleInput.branchId || callerBranch || 'main');
         if (callerRole !== 'ADMIN' && requestedBranch !== callerBranch) {
           return jsonResponse(request, env, { error: 'Branch mismatch for your staff account.' }, 403);
@@ -2627,7 +3055,7 @@ export default {
                   stockAfter: nextStock,
                   branchId: requestedBranch,
                   actorUid: caller.uid,
-                  actorName: String(canonicalSale.cashier || callerUser.name || caller.email || 'Staff'),
+                  actorName: String(canonicalSale.cashier || callerUser?.name || caller.email || 'Staff'),
                   createdAt: nowMs,
                 },
                 createOnly: true,
@@ -2663,25 +3091,19 @@ export default {
       }
 
       if (url.pathname.match(/^\/v1\/tenant\/sales\/[^/]+\/status$/) && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) {
-          return jsonResponse(request, env, { error: 'Tenant authentication required.' }, 403);
-        }
+        const { caller, callerUser, liveRole } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN', 'MANAGER'],
+          roleError: 'Admin or Manager permission is required to change sale status.',
+        });
         const saleId = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
         if (!/^[a-zA-Z0-9_-]{6,64}$/.test(saleId)) {
           return jsonResponse(request, env, { error: 'Valid saleId is required.' }, 400);
         }
 
-        const [tenant, callerUser] = await Promise.all([
-          fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`),
-          fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${caller.uid}`),
-        ]);
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
           return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
-        }
-        const liveRole = String(callerUser?.role || '');
-        if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false || (liveRole !== 'ADMIN' && liveRole !== 'MANAGER')) {
-          return jsonResponse(request, env, { error: 'Admin or Manager permission is required to change sale status.' }, 403);
         }
 
         const input = await readJsonBody<{ status?: string }>(request);
@@ -2699,7 +3121,7 @@ export default {
               await fsRollbackTx(env, tx);
               return jsonResponse(request, env, { error: 'Sale record not found.' }, 404);
             }
-            const callerBranch = String(callerUser.branchId || 'main');
+            const callerBranch = String(callerUser?.branchId || 'main');
             const saleBranch = String(saleDoc.branchId || 'main');
             if (liveRole !== 'ADMIN' && saleBranch !== callerBranch) {
               await fsRollbackTx(env, tx);
@@ -2768,7 +3190,7 @@ export default {
                     stockAfter: nextStock,
                     branchId: saleBranch,
                     actorUid: caller.uid,
-                    actorName: String(callerUser.name || caller.email || 'Admin'),
+                    actorName: String(callerUser?.name || caller.email || 'Admin'),
                     createdAt: nowMs,
                   },
                   createOnly: true,
@@ -2795,20 +3217,14 @@ export default {
       }
 
       if (url.pathname === '/v1/tenant/inventory/restock' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) {
-          return jsonResponse(request, env, { error: 'Tenant authentication required.' }, 403);
-        }
-        const [tenant, callerUser] = await Promise.all([
-          fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`),
-          fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${caller.uid}`),
-        ]);
+        const { caller, callerUser, liveRole } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN', 'MANAGER'],
+          roleError: 'Admin or Manager permission is required to restock inventory.',
+        });
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant || tenant.deletedAt || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
           return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
-        }
-        const liveRole = String(callerUser?.role || '');
-        if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false || (liveRole !== 'ADMIN' && liveRole !== 'MANAGER')) {
-          return jsonResponse(request, env, { error: 'Admin or Manager permission is required to restock inventory.' }, 403);
         }
 
         const input = await readJsonBody<{
@@ -2830,7 +3246,7 @@ export default {
           qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + qty);
         }
 
-        const callerBranch = String(callerUser.branchId || 'main');
+        const callerBranch = String(callerUser?.branchId || 'main');
         const nowMs = Date.now();
         const entries = Array.from(qtyByProduct.entries());
 
@@ -2903,15 +3319,193 @@ export default {
         }
       }
 
+      // ── 6c. Authoritative Product, Branch & Credit Repayment Controls ───────
+      if (url.pathname === '/v1/tenant/products' && request.method === 'POST') {
+        const { caller, callerUser, liveRole } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN', 'MANAGER'],
+          roleError: 'Only Admin or Manager can create products.',
+        });
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
+          return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
+        }
+        const existingProducts = await fsListAllDocs<any>(env, `tenants/${caller.tenantId}/products`, 15000);
+        const maxProducts = Number(tenant.entitlements?.maxProducts || 300);
+        if (existingProducts.length >= maxProducts) {
+          return jsonResponse(request, env, { error: `Product limit reached (${maxProducts}) for your ${tenant.packageId} plan.` }, 403);
+        }
+        const body = await readJsonBody<Record<string, any>>(request, 512 * 1024);
+        const name = String(body.name || '').trim().slice(0, 160);
+        const price = Number(body.price);
+        const costPrice = Number(body.costPrice ?? 0);
+        const stock = Number(body.stock ?? 0);
+        const callerBranch = String(callerUser?.branchId || 'main');
+        const branchId = liveRole === 'ADMIN' ? String(body.branchId || callerBranch) : callerBranch;
+        if (!name || !Number.isFinite(price) || price < 0 || !Number.isFinite(costPrice) || costPrice < 0 || !Number.isFinite(stock) || stock < 0) {
+          return jsonResponse(request, env, { error: 'Valid product name and non-negative prices/stock are required.' }, 400);
+        }
+        const prodId = String(body.id || '').trim() && /^[a-zA-Z0-9_-]{3,128}$/.test(String(body.id))
+          ? String(body.id).trim()
+          : `prod_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+        const nowMs = Date.now();
+        const productDoc = {
+          ...body,
+          id: prodId,
+          name,
+          price,
+          costPrice,
+          stock,
+          branchId,
+          createdAt: typeof body.createdAt === 'number' ? body.createdAt : nowMs,
+          updatedAt: nowMs,
+        };
+        await Promise.all([
+          fsSetDoc(env, `tenants/${caller.tenantId}/products/${prodId}`, productDoc, false),
+          fsSetDoc(env, `tenants/${caller.tenantId}`, { productCount: existingProducts.length + 1, updatedAt: nowMs }),
+        ]);
+        return jsonResponse(request, env, { ok: true, id: prodId, product: productDoc }, 201);
+      }
+
+      if (url.pathname.match(/^\/v1\/tenant\/products\/[^/]+$/) && request.method === 'DELETE') {
+        const { caller, callerUser, liveRole } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN', 'MANAGER'],
+          roleError: 'Only Admin or Manager can delete products.',
+        });
+        const prodId = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(prodId)) {
+          return jsonResponse(request, env, { error: 'Invalid product ID.' }, 400);
+        }
+        const existing = await fsGetDoc<any>(env, `tenants/${caller.tenantId}/products/${prodId}`);
+        if (!existing) return jsonResponse(request, env, { error: 'Product not found.' }, 404);
+        if (liveRole !== 'ADMIN' && String(existing.branchId || 'main') !== String(callerUser?.branchId || 'main')) {
+          return jsonResponse(request, env, { error: 'Cannot delete products from another branch.' }, 403);
+        }
+        await fsDeleteDoc(env, `tenants/${caller.tenantId}/products/${prodId}`);
+        await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
+          action: 'PRODUCT_DELETED',
+          details: `Deleted product ${existing.name || prodId} (${prodId})`,
+          user: caller.email,
+          userId: caller.uid,
+          timestamp: Date.now(),
+        }, false).catch(() => {});
+        return jsonResponse(request, env, { ok: true });
+      }
+
+      if (url.pathname === '/v1/tenant/branches' && request.method === 'POST') {
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Only tenant administrators can add branches.',
+        });
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
+        if (!tenant || tenant.deletedAt || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
+          return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
+        }
+        const existingBranches = await fsListAllDocs<any>(env, `tenants/${caller.tenantId}/branches`, 200);
+        const maxBranches = Number(tenant.entitlements?.maxBranches || 1);
+        if (existingBranches.length >= maxBranches) {
+          return jsonResponse(request, env, { error: `Branch limit reached (${maxBranches}) for your ${tenant.packageId} plan.` }, 403);
+        }
+        const body = await readJsonBody<{ id?: string; name?: string; location?: string; phone?: string }>(request);
+        const name = String(body.name || '').trim().slice(0, 100);
+        if (!name) return jsonResponse(request, env, { error: 'Branch name is required.' }, 400);
+        const branchId = body.id && /^[a-zA-Z0-9_-]{2,64}$/.test(body.id) ? body.id : `br_${crypto.randomUUID().slice(0, 12)}`;
+        await fsSetDoc(env, `tenants/${caller.tenantId}/branches/${branchId}`, {
+          id: branchId,
+          name,
+          location: String(body.location || '').trim().slice(0, 160),
+          phone: String(body.phone || '').trim().slice(0, 40),
+          createdAt: Date.now(),
+        }, false);
+        return jsonResponse(request, env, { ok: true, id: branchId }, 201);
+      }
+
+      if (url.pathname.match(/^\/v1\/tenant\/credits\/[^/]+\/repay$/) && request.method === 'POST') {
+        const { caller, callerUser, liveRole } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+        });
+        const saleId = decodeURIComponent(url.pathname.split('/')[4] || '').trim();
+        if (!/^[a-zA-Z0-9_-]{3,128}$/.test(saleId)) {
+          return jsonResponse(request, env, { error: 'Valid saleId is required.' }, 400);
+        }
+        const body = await readJsonBody<{ amount?: number; repaymentId?: string; method?: string; note?: string }>(request);
+        const amount = Number(body.amount);
+        const repaymentId = String(body.repaymentId || '').trim().slice(0, 80);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          return jsonResponse(request, env, { error: 'Repayment amount must be a positive number.' }, 400);
+        }
+        const callerBranch = String(callerUser?.branchId || 'main');
+        const tx = await fsBeginTransaction(env);
+        try {
+          const saleDoc = await fsGetDocTx<any>(env, `tenants/${caller.tenantId}/sales/${saleId}`, tx);
+          if (!saleDoc) {
+            await fsRollbackTx(env, tx);
+            return jsonResponse(request, env, { error: 'Credit sale record not found.' }, 404);
+          }
+          if (liveRole !== 'ADMIN' && String(saleDoc.branchId || 'main') !== callerBranch) {
+            await fsRollbackTx(env, tx);
+            return jsonResponse(request, env, { error: 'Cannot record repayments for another branch.' }, 403);
+          }
+          const existingHistory = Array.isArray(saleDoc.repaymentHistory) ? saleDoc.repaymentHistory : [];
+          if (repaymentId && existingHistory.some((r: any) => r?.repaymentId === repaymentId)) {
+            await fsRollbackTx(env, tx);
+            return jsonResponse(request, env, { ok: true, idempotent: true, saleId });
+          }
+          const total = Number(saleDoc.total || 0);
+          const prevPaid = Number(saleDoc.creditPaid || 0);
+          const remaining = Math.max(0, total - prevPaid);
+          if (amount > remaining + 0.01) {
+            await fsRollbackTx(env, tx);
+            return jsonResponse(request, env, { error: `Repayment (${amount}) exceeds remaining balance (${remaining}).` }, 400);
+          }
+          const nextPaid = Math.min(total, prevPaid + amount);
+          const isFullyPaid = nextPaid >= total - 0.01;
+          const nowMs = Date.now();
+          const repaymentEntry = {
+            repaymentId: repaymentId || crypto.randomUUID(),
+            amount,
+            method: String(body.method || 'CASH').slice(0, 32),
+            note: String(body.note || '').slice(0, 200),
+            recordedBy: caller.email,
+            recordedAt: nowMs,
+          };
+          await fsCommitTx(env, tx, [
+            {
+              docPath: `tenants/${caller.tenantId}/sales/${saleId}`,
+              data: {
+                ...saleDoc,
+                creditPaid: nextPaid,
+                creditStatus: isFullyPaid ? 'PAID' : 'PARTIAL',
+                repaymentHistory: [...existingHistory, repaymentEntry],
+                updatedAt: nowMs,
+              },
+            },
+            {
+              docPath: `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`,
+              data: {
+                action: 'CREDIT_REPAYMENT',
+                details: `Recorded credit repayment of ${amount} on sale ${saleId} (new paid total: ${nextPaid}/${total})`,
+                user: caller.email,
+                userId: caller.uid,
+                timestamp: nowMs,
+              },
+              createOnly: true,
+            },
+          ]);
+          return jsonResponse(request, env, { ok: true, saleId, creditPaid: nextPaid, creditStatus: isFullyPaid ? 'PAID' : 'PARTIAL' });
+        } catch (err) {
+          await fsRollbackTx(env, tx);
+          if (err instanceof FsTxConflictError) {
+            return jsonResponse(request, env, { error: 'Concurrent credit update detected. Please retry.' }, 409);
+          }
+          throw err;
+        }
+      }
+
       if (url.pathname === '/v1/tenant/me/password-changed' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) {
-          return jsonResponse(request, env, { error: 'Tenant authentication required.' }, 403);
-        }
-        const callerUser = await fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${caller.uid}`);
-        if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false) {
-          return jsonResponse(request, env, { error: 'Account is inactive or suspended.' }, 403);
-        }
+        const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
         await fsSetDoc(env, `tenants/${caller.tenantId}/users/${caller.uid}`, {
           requiresPasswordChange: false,
           passwordChangedAt: Date.now(),
@@ -2920,17 +3514,10 @@ export default {
       }
 
       if (url.pathname === '/v1/notify' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant context missing.' }, 403);
-        const [tenant, callerUser] = await Promise.all([
-          fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`),
-          fsGetDoc<any>(env, `tenants/${caller.tenantId}/users/${caller.uid}`),
-        ]);
+        const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant || tenant.deletedAt || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
           return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
-        }
-        if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false) {
-          return jsonResponse(request, env, { error: 'Staff account is inactive or suspended.' }, 403);
         }
         if (!tenant.entitlements?.pushNotificationsEnabled) {
           return jsonResponse(request, env, { error: 'Push notifications are not enabled on your current plan.' }, 403);
@@ -2979,7 +3566,9 @@ export default {
 
       // ── 8. External Malawi Payments (Airtel Money, TNM Mpamba, NBS, NBM) ───
       if (url.pathname === '/v1/billing/accounts' && request.method === 'GET') {
-        const caller = await verifyFirebaseIdToken(request, env);
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          allowMissingTenantUserDoc: true,
+        });
         if (!caller.tenantId && !caller.isSuperAdmin) {
           return jsonResponse(request, env, { error: 'Tenant required.' }, 403);
         }
@@ -2994,9 +3583,13 @@ export default {
       }
 
       if (url.pathname === '/v1/billing/manual-payment' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId || caller.role !== 'ADMIN') {
-          return jsonResponse(request, env, { error: 'Only business administrators can submit payment proofs.' }, 403);
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Only business administrators can submit payment proofs.',
+        });
+        if (!checkRateLimit(`tenant:manual_pay:${caller.tenantId}:${caller.uid}`, 10, 300)) {
+          return jsonResponse(request, env, { error: 'Too many payment submissions. Please wait a few minutes.' }, 429);
         }
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant) return jsonResponse(request, env, { error: 'Tenant not found.' }, 404);
@@ -3004,7 +3597,7 @@ export default {
           return jsonResponse(request, env, { error: 'This workspace is deactivated.' }, 403);
         }
 
-        const input = await readJsonBody<any>(request);
+        const input = await readJsonBody<any>(request, 1_600_000);
         const requestedCycle = String(input.billingCycle || 'monthly').trim().toLowerCase();
         const isLifetimePurchase = requestedCycle === 'lifetime' || input.purchaseType === 'LIFETIME_LICENCE';
         const billingCycle: BillingCycle = isLifetimePurchase
@@ -3083,6 +3676,20 @@ export default {
         ]);
 
         if (existingRefLock) {
+          const strikes = bumpStrikeCounter(`pay_replay:${caller.uid || clientIp}`, 15 * 60 * 1000);
+          if (strikes >= 3) {
+            await recordSecurityIncident(env, request, {
+              caller,
+              targetTenantId: tenant.id,
+              attemptedOperation: 'Repeated submission of already-verified payment reference',
+              attackCategory: 'PAYMENT_TAMPERING',
+              severity: 'HIGH',
+              detectionMechanism: 'Payment reference replay guard',
+              securityResponse: 'Rejected (409) + security alert',
+              outcome: 'BLOCKED',
+              details: `Admin ${caller.email} repeatedly submitted used payment reference "${reference}".`,
+            });
+          }
           return jsonResponse(request, env, {
             error: 'This transaction reference has already been verified for a previous purchase.',
           }, 409);
@@ -3247,12 +3854,11 @@ export default {
       }
 
       if (url.pathname === '/v1/billing/history' && request.method === 'GET') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant required.' }, 403);
+        const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
         const mine = (await fsQueryEquals<any>(
           env,
           'payments',
-          [{ field: 'tenantId', value: caller.tenantId }],
+          [{ field: 'tenantId', value: String(caller.tenantId) }],
           500,
         )).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         return jsonResponse(request, env, { payments: mine });
@@ -3263,9 +3869,8 @@ export default {
         if (!env.MEDIA_BUCKET) {
           return jsonResponse(request, env, { error: 'R2 media bucket not configured; use Spark media fallback.' }, 501);
         }
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant required.' }, 403);
-        const body = await readJsonBody<{ dataUrl: string; folder: string; assetId?: string }>(request);
+        const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
+        const body = await readJsonBody<{ dataUrl: string; folder: string; assetId?: string }>(request, 3_000_000);
         const match = String(body.dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
         if (!match) return jsonResponse(request, env, { error: 'Invalid image data URL.' }, 400);
 
@@ -3290,7 +3895,7 @@ export default {
         const [keyTenantId = '', keyFolder = ''] = key.split('/');
         const publicFolders = new Set(['logos', 'maps', 'products']);
         if (!publicFolders.has(keyFolder)) {
-          const caller = await verifyFirebaseIdToken(request, env);
+          const { caller } = await verifyLiveRequestSession(request, env, { allowMissingTenantUserDoc: true });
           if (!caller.isSuperAdmin && caller.tenantId !== keyTenantId) {
             return new Response('Forbidden', { status: 403 });
           }
@@ -3305,8 +3910,7 @@ export default {
 
       // ── 10. Tenant Support Ticket Submission ────────────────────────────────
       if (url.pathname === '/v1/support/tickets' && request.method === 'POST') {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.tenantId) return jsonResponse(request, env, { error: 'Tenant required.' }, 403);
+        const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         const input = await readJsonBody<{ subject: string; message: string; priority?: string }>(request);
         const ticketId = crypto.randomUUID();
@@ -3360,10 +3964,7 @@ export default {
 
       // ── 11. Indelible Technologies Super Admin Console APIs (/v1/admin/*) ───
       if (url.pathname.startsWith('/v1/admin/')) {
-        const caller = await verifyFirebaseIdToken(request, env);
-        if (!caller.isSuperAdmin) {
-          return jsonResponse(request, env, { error: 'Forbidden: Indelible Technologies Super Admin access required.' }, 403);
-        }
+        const { caller } = await verifyLiveRequestSession(request, env, { requireSuperAdmin: true });
 
         if (url.pathname === '/v1/admin/overview' && request.method === 'GET') {
           const [allTenants, payments, provLogs, tickets, packages, accountsDoc, lifetimeDoc, brandingDoc, profileDoc, rawNotifications, dailyBackupDoc] = await Promise.all([
@@ -3798,7 +4399,7 @@ export default {
         }
 
         if (url.pathname === '/v1/admin/tenants/restore-backup' && request.method === 'POST') {
-          const input = await readJsonBody<{ backup?: Record<string, any>; overwrite?: boolean }>(request);
+          const input = await readJsonBody<{ backup?: Record<string, any>; overwrite?: boolean }>(request, 6 * 1024 * 1024);
           const rawBackup = (input.backup && typeof input.backup === 'object' ? input.backup : input) as Record<string, any>;
           const { backupTenantId, collections, subcollections } = normalizeBackupCollections(rawBackup);
 
@@ -3840,7 +4441,8 @@ export default {
             const email = String(u?.email || '').trim().toLowerCase();
             if (!email) continue;
             const role = (['ADMIN', 'MANAGER', 'CASHIER'].includes(u.role) ? u.role : 'CASHIER') as UserRole;
-            const isSuper = email === caller.email || superEmails.has(email);
+            // Tenant backups must NEVER escalate restored accounts to Super Admin
+            const isSuper = false;
             const existingAuth = await adminLookupAuthByEmail(env, email);
             if (existingAuth?.customAttributes) {
               try {
@@ -4810,12 +5412,137 @@ export default {
           return jsonResponse(request, env, { ok: true });
         }
 
+        // ── 11b. Super Admin Security Intelligence & Containment Center ──────
+        if (url.pathname === '/v1/admin/security/overview' && request.method === 'GET') {
+          const [rawIncidents, rawBlocks, rawQueue, dailyBackupDoc] = await Promise.all([
+            fsListAllDocs<SecurityIncidentRecord>(env, 'securityIncidents', 250).catch(() => []),
+            fsListAllDocs<any>(env, 'securityBlocks', 150).catch(() => []),
+            fsListAllDocs<any>(env, 'securityAlertQueue', 100).catch(() => []),
+            fsGetDoc<Record<string, any>>(env, 'platformConfig/lastDailyBackup').catch(() => null),
+          ]);
+          const nowMs = Date.now();
+          const incidents = rawIncidents.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)).slice(0, 150);
+          const blocks = rawBlocks
+            .map((b) => ({
+              ...b,
+              active: !b.released && Number(b.expiresAt || 0) > nowMs,
+            }))
+            .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+            .slice(0, 100);
+          const alertQueue = rawQueue
+            .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+            .slice(0, 50);
+
+          return jsonResponse(request, env, {
+            kpis: {
+              totalIncidents: incidents.length,
+              openIncidents: incidents.filter((i) => !i.resolved).length,
+              criticalOpen: incidents.filter((i) => !i.resolved && i.severity === 'CRITICAL').length,
+              highOpen: incidents.filter((i) => !i.resolved && i.severity === 'HIGH').length,
+              activeBlocks: blocks.filter((b) => b.active).length,
+              failedAlertsPending: alertQueue.filter((q) => q.status === 'PENDING' || q.status === 'EXHAUSTED').length,
+            },
+            incidents,
+            blocks,
+            alertQueue,
+            backupStatus: dailyBackupDoc || null,
+          });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/security\/incidents\/[^/]+\/resolve$/) && request.method === 'POST') {
+          const incidentId = decodeURIComponent(url.pathname.split('/')[5] || '').replace(/[^a-zA-Z0-9_-]/g, '');
+          if (!incidentId) return jsonResponse(request, env, { error: 'Incident ID required.' }, 400);
+          const existing = await fsGetDoc<SecurityIncidentRecord>(env, `securityIncidents/${incidentId}`);
+          if (!existing) return jsonResponse(request, env, { error: 'Security incident not found.' }, 404);
+          const input = await readJsonBody<{ note?: string }>(request).catch(() => ({ note: '' }));
+          const nowMs = Date.now();
+          await Promise.all([
+            fsSetDoc(env, `securityIncidents/${incidentId}`, {
+              resolved: true,
+              resolvedAt: nowMs,
+              resolvedBy: caller.email,
+              resolutionNote: String(input.note || 'Reviewed and resolved by Super Admin').slice(0, 400),
+            }),
+            fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+              actor: caller.email,
+              action: 'ADMIN_SECURITY_INCIDENT_RESOLVED',
+              incidentId,
+              timestamp: nowMs,
+            }, false),
+          ]);
+          return jsonResponse(request, env, { ok: true, incidentId });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/security\/blocks\/[^/]+\/release$/) && request.method === 'POST') {
+          const blockId = decodeURIComponent(url.pathname.split('/')[5] || '').replace(/[^a-zA-Z0-9_-]/g, '');
+          if (!blockId) return jsonResponse(request, env, { error: 'Block ID required.' }, 400);
+          const existing = await fsGetDoc<any>(env, `securityBlocks/${blockId}`);
+          if (!existing) return jsonResponse(request, env, { error: 'Containment block not found.' }, 404);
+          const input = await readJsonBody<{ note?: string }>(request).catch(() => ({ note: '' }));
+          const nowMs = Date.now();
+          await Promise.all([
+            fsSetDoc(env, `securityBlocks/${blockId}`, {
+              released: true,
+              releasedAt: nowMs,
+              releasedBy: caller.email,
+              releaseNote: String(input.note || 'Manually released by Super Admin').slice(0, 300),
+            }),
+            fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+              actor: caller.email,
+              action: 'ADMIN_SECURITY_BLOCK_RELEASED',
+              blockId,
+              scope: existing.scope,
+              value: existing.value,
+              timestamp: nowMs,
+            }, false),
+          ]);
+          return jsonResponse(request, env, { ok: true, blockId });
+        }
+
+        if (url.pathname.match(/^\/v1\/admin\/security\/accounts\/[^/]+\/revoke$/) && request.method === 'POST') {
+          const targetUid = decodeURIComponent(url.pathname.split('/')[5] || '').trim();
+          if (!targetUid) return jsonResponse(request, env, { error: 'User UID required.' }, 400);
+          const input = await readJsonBody<{ disableUser?: boolean; reason?: string }>(request).catch(() => ({
+            disableUser: false,
+            reason: '',
+          }));
+          await adminUpdateUserPasswordAndState(env, targetUid, {
+            revokeTokens: true,
+            ...(typeof input.disableUser === 'boolean' ? { disableUser: input.disableUser } : {}),
+          });
+          const nowMs = Date.now();
+          await Promise.all([
+            fsSetDoc(env, `platformAuditLogs/${crypto.randomUUID()}`, {
+              actor: caller.email,
+              action: 'ADMIN_SECURITY_SESSION_REVOKED',
+              targetUid,
+              disabled: Boolean(input.disableUser),
+              reason: String(input.reason || '').slice(0, 300),
+              timestamp: nowMs,
+            }, false),
+            recordSecurityIncident(env, request, {
+              caller,
+              attemptedOperation: `Revoked sessions for UID ${targetUid}`,
+              attackCategory: 'SESSION_HIJACKING',
+              severity: 'MEDIUM',
+              detectionMechanism: 'Super Admin manual containment',
+              securityResponse: input.disableUser ? 'Revoked tokens + disabled account' : 'Revoked refresh tokens',
+              outcome: 'CONTAINED',
+              details: `Super Admin ${caller.email} revoked active sessions for ${targetUid}. ${String(input.reason || '').slice(0, 180)}`,
+            }),
+          ]);
+          return jsonResponse(request, env, { ok: true, targetUid });
+        }
+
         return jsonResponse(request, env, { error: 'Admin endpoint not found.' }, 404);
       }
 
       return jsonResponse(request, env, { error: 'Not found.' }, 404);
     } catch (err: any) {
-      return jsonResponse(request, env, { error: err?.message || 'Unexpected server error.' }, 400);
+      if (err instanceof HttpError) {
+        return jsonResponse(request, env, { error: sanitizeClientError(err) }, err.status);
+      }
+      return jsonResponse(request, env, { error: sanitizeClientError(err, 'Unexpected server error.') }, 400);
     }
   },
 

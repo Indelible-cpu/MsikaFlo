@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Sparkles, Landmark, Building2, LifeBuoy } from 'lucide-react';
+import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Sparkles, Landmark, Building2, LifeBuoy, ShieldAlert } from 'lucide-react';
+import { EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
 import { query, where } from 'firebase/firestore';
 import { auth, nudgeFirestoreNetwork, safeOnSnapshot, tenantCollection } from '../lib/firebase';
 import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, useTenantContext } from '../lib/tenantContext';
@@ -56,6 +57,9 @@ export default function Layout() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfilePhotoModal, setShowProfilePhotoModal] = useState(false);
   const [isSystemLocked, setIsSystemLocked] = useState(false);
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockError, setUnlockError] = useState('');
   const [pendingOnlineOrdersCount, setPendingOnlineOrdersCount] = useState(0);
   const [selectedNotifDetail, setSelectedNotifDetail] = useState<CustomerNotificationItem | null>(null);
   const [pendingReacceptanceDocs, setPendingReacceptanceDocs] = useState<LegalDocumentItem[]>([]);
@@ -994,21 +998,62 @@ export default function Layout() {
           </p>
 
           {isAdmin ? (
-            <div className="space-y-3">
-              <button
-                onClick={() => {
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setUnlockError('');
+                if (!unlockPassword) {
+                  setUnlockError('Enter your account password to unlock.');
+                  return;
+                }
+                setUnlockBusy(true);
+                try {
+                  if (auth.currentUser && user?.email) {
+                    const cred = EmailAuthProvider.credential(user.email, unlockPassword);
+                    await reauthenticateWithCredential(auth.currentUser, cred);
+                  } else if (user?.email) {
+                    const check = await useAuthStore.getState().login(user.email, unlockPassword);
+                    if (!check || (typeof check === 'object' && !check.success)) {
+                      throw new Error('Incorrect password.');
+                    }
+                  }
+                  setUnlockPassword('');
                   unlockTemporarily();
                   setIsSystemLocked(false);
-                  toast.success('System unlocked temporarily.');
-                }}
-                className="w-full py-3.5 bg-primary text-white rounded-xl font-bold shadow-lg shadow-primary/20 hover:bg-blue-700 active:scale-95 transition"
+                  toast.success('Identity verified. System unlocked temporarily.');
+                } catch (err: any) {
+                  setUnlockError(err?.code === 'auth/wrong-password' || err?.code === 'auth/invalid-credential'
+                    ? 'Incorrect password.'
+                    : (err?.message || 'Verification failed.'));
+                } finally {
+                  setUnlockBusy(false);
+                }
+              }}
+              className="space-y-3 text-left"
+            >
+              <div>
+                <label className="block text-xs font-bold text-gray-600 mb-1">Confirm Admin Password to Unlock</label>
+                <input
+                  type="password"
+                  value={unlockPassword}
+                  onChange={(e) => setUnlockPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-primary/30 focus:border-primary outline-none"
+                  autoFocus
+                />
+                {unlockError && <p className="text-xs font-semibold text-red-600 mt-1">{unlockError}</p>}
+              </div>
+              <button
+                type="submit"
+                disabled={unlockBusy}
+                className="w-full py-3.5 bg-primary text-white rounded-xl font-bold shadow-lg shadow-primary/20 hover:bg-blue-700 disabled:opacity-60 active:scale-95 transition"
               >
-                Unlock Temporarily
+                {unlockBusy ? 'Verifying...' : 'Verify & Unlock Temporarily'}
               </button>
-              <p className="text-xs text-gray-400">
+              <p className="text-xs text-gray-400 text-center">
                 System will auto-lock again after {idleLockMinutes} minutes of inactivity.
               </p>
-            </div>
+            </form>
           ) : (
             <div className="p-4 bg-gray-50 border rounded-xl text-sm text-gray-600 font-medium">
               Only Administrators can bypass this lock. Please contact an admin if you require immediate access.
@@ -1731,6 +1776,7 @@ export default function Layout() {
                 { id: 'payments', label: 'Payments', count: adminCounts.payments, icon: CreditCard },
                 { id: 'packages', label: 'Packages', count: adminCounts.packages, icon: Package },
                 { id: 'legal', label: 'Legal & Compliance', icon: Landmark },
+                { id: 'security', label: 'Security Center', icon: ShieldAlert },
                 { id: 'logs', label: 'Provisioning', count: adminCounts.logs, icon: AlertTriangle },
                 { id: 'support', label: 'Help Requests', count: adminCounts.support, icon: LifeBuoy },
               ] as Array<{ id: string; label: string; count?: number; icon: any }>).map((item) => {

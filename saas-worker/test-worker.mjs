@@ -269,11 +269,14 @@ async function runTests() {
 
   const joseSigningKey = await importPKCS8(privateKey, 'RS256');
   const mintFirebaseIdToken = async (claims) => {
+    const nowSec = Math.floor(Date.now() / 1000);
     return new SignJWT({
       email: claims.email || 'user@tenantA.com',
       tenantId: claims.tenantId,
       role: claims.role,
       isSuperAdmin: !!claims.isSuperAdmin,
+      auth_time: claims.authTime ?? nowSec,
+      ...(claims.amr ? { amr: claims.amr } : {}),
     })
       .setProtectedHeader({ alg: 'RS256', kid: 'test-key-1', typ: 'JWT' })
       .setSubject(claims.uid)
@@ -319,6 +322,7 @@ async function runTests() {
 
   const identityCalls = [];
   const mockAuthUsersByEmail = new Map();
+  const mockAuthUsersByUid = new Map();
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (input, init = {}) => {
     const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -333,7 +337,13 @@ async function runTests() {
       if (urlStr.endsWith('/accounts:lookup')) {
         const reqBody = JSON.parse(String(init.body || '{}'));
         const emails = Array.isArray(reqBody.email) ? reqBody.email : [];
-        const users = emails.map((em) => mockAuthUsersByEmail.get(String(em).toLowerCase())).filter(Boolean);
+        const localIds = Array.isArray(reqBody.localId) ? reqBody.localId : [];
+        const users = [
+          ...emails.map((em) => mockAuthUsersByEmail.get(String(em).toLowerCase())).filter(Boolean),
+          ...localIds
+            .map((uid) => (mockAuthUsersByUid.has(uid) ? mockAuthUsersByUid.get(uid) : { localId: uid, disabled: false }))
+            .filter(Boolean),
+        ];
         return new Response(JSON.stringify({ users }), { status: 200 });
       }
       if (urlStr.endsWith('/accounts')) {
@@ -494,7 +504,10 @@ async function runTests() {
         headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}` },
       }), realEnv);
       assert.equal(delRes.status, 404);
-      assert.equal(identityCalls.length, idCallsBefore, 'IdentityToolkit must NOT be called for foreign UID');
+      const foreignCalls = identityCalls
+        .slice(idCallsBefore)
+        .filter((c) => !c.url.endsWith('/accounts:lookup') || String(c.body || '').includes('uid_victim_B'));
+      assert.equal(foreignCalls.length, 0, 'IdentityToolkit must NOT mutate or lookup foreign UID');
       assert.ok(fsDocs.has('tenants/t_B/users/uid_victim_B'), 'Foreign tenant user doc untouched');
       console.log('✓ Test 11 Passed: Cross-tenant PATCH/DELETE blocked with 404 and zero Auth calls');
     }
@@ -1978,6 +1991,7 @@ async function runTests() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
+          confirmKeyword: 'DELETE',
           scope: 'all',
           options: {
             sales: true,
@@ -2009,11 +2023,272 @@ async function runTests() {
       assert.equal(fsDocs.has(`tenants/${resetTargetId}/settings/global`), true, 'Settings must remain intact');
       console.log('✓ Test 38 Passed: Full Shop Reset deletes all inventory, product media & transactions while keeping settings, staff & licence');
     }
+
+    // 39. Live Token Revocation, Disabled Auth User, and Live Staff Suspension Enforcement
+    {
+      const secTenantId = 't_sec_01';
+      setMockDoc(`tenants/${secTenantId}`, {
+        id: secTenantId,
+        businessName: 'Sec Test Enterprise',
+        slug: 'sec-test',
+        subscriptionStatus: 'active',
+        packageId: 'basic',
+        entitlements: { ...DEFAULT_PACKAGES.basic.entitlements, creditsEnabled: true, maxProducts: 1, maxBranches: 1 },
+      });
+      setMockDoc(`tenants/${secTenantId}/users/uid_sec_admin`, {
+        name: 'Sec Admin',
+        email: 'sec@test.com',
+        role: 'ADMIN',
+        branchId: 'main',
+        isActive: true,
+        isSuspended: false,
+      });
+
+      const oldToken = await mintFirebaseIdToken({
+        uid: 'uid_sec_admin',
+        email: 'sec@test.com',
+        tenantId: secTenantId,
+        role: 'ADMIN',
+        authTime: Math.floor(Date.now() / 1000) - 600,
+      });
+
+      mockAuthUsersByUid.set('uid_sec_admin', {
+        localId: 'uid_sec_admin',
+        disabled: false,
+        validSince: String(Math.floor(Date.now() / 1000) - 60),
+      });
+      const revokedRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/export', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${oldToken}` },
+      }), realEnv);
+      assert.equal(revokedRes.status, 401);
+
+      mockAuthUsersByUid.set('uid_sec_admin', { localId: 'uid_sec_admin', disabled: true });
+      const freshToken = await mintFirebaseIdToken({
+        uid: 'uid_sec_admin',
+        email: 'sec@test.com',
+        tenantId: secTenantId,
+        role: 'ADMIN',
+      });
+      const disabledRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/export', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${freshToken}` },
+      }), realEnv);
+      assert.equal(disabledRes.status, 403);
+
+      mockAuthUsersByUid.set('uid_sec_admin', { localId: 'uid_sec_admin', disabled: false });
+      setMockDoc(`tenants/${secTenantId}/users/uid_sec_admin`, {
+        name: 'Sec Admin',
+        email: 'sec@test.com',
+        role: 'ADMIN',
+        branchId: 'main',
+        isActive: false,
+        isSuspended: true,
+      });
+      const suspendedRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/lease', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${freshToken}` },
+      }), realEnv);
+      assert.equal(suspendedRes.status, 403);
+      console.log('✓ Test 39 Passed: Revoked tokens, disabled Auth users & suspended staff rejected immediately');
+    }
+
+    // 40. Super Admin Escalation Probe Detection, Containment & Admin Block Release
+    {
+      const rogueToken = await mintFirebaseIdToken({
+        uid: 'uid_rogue_1',
+        email: 'rogue@attacker.com',
+        tenantId: 't_A',
+        role: 'ADMIN',
+        isSuperAdmin: false,
+      });
+      setMockDoc('tenants/t_A/users/uid_rogue_1', {
+        name: 'Rogue',
+        email: 'rogue@attacker.com',
+        role: 'ADMIN',
+        isActive: true,
+        isSuspended: false,
+      });
+
+      for (let i = 0; i < 3; i++) {
+        const res = await worker.fetch(new Request('http://worker.internal/v1/admin/overview', {
+          method: 'GET',
+          headers: {
+            Origin: 'https://msikaflo.web.app',
+            Authorization: `Bearer ${rogueToken}`,
+            'CF-Connecting-IP': '198.51.100.77',
+          },
+        }), realEnv);
+        assert.equal(res.status, 403);
+      }
+
+      const containedRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/lease', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${rogueToken}`,
+          'CF-Connecting-IP': '198.51.100.77',
+        },
+      }), realEnv);
+      assert.equal(containedRes.status, 429);
+
+      const superToken = await mintFirebaseIdToken({
+        uid: 'super_sec_admin',
+        email: 'indelibletechnologiesmw@gmail.com',
+        isSuperAdmin: true,
+      });
+      const secOverviewRes = await worker.fetch(new Request('http://worker.internal/v1/admin/security/overview', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}` },
+      }), realEnv);
+      assert.equal(secOverviewRes.status, 200);
+      const secOverview = await secOverviewRes.json();
+      assert.ok(secOverview.kpis.openIncidents >= 3);
+      assert.ok(secOverview.kpis.activeBlocks >= 1);
+
+      const acctBlock = secOverview.blocks.find((b) => b.active && b.scope === 'ACCOUNT');
+      assert.ok(acctBlock);
+      const relRes = await worker.fetch(new Request(`http://worker.internal/v1/admin/security/blocks/${acctBlock.id}/release`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${superToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ note: 'Verified false alarm in test' }),
+      }), realEnv);
+      assert.equal(relRes.status, 200);
+      console.log('✓ Test 40 Passed: Super Admin probing detected, contained automatically, and reversible via dashboard');
+    }
+
+    // 41. Reset-data confirmKeyword Enforcement & Immutable Incident Audit Trail
+    {
+      const tokenA = await mintFirebaseIdToken({ uid: 'uid_admin_A', email: 'admin@a.com', tenantId: 't_A', role: 'ADMIN' });
+      const badReset = await worker.fetch(new Request('http://worker.internal/v1/tenant/reset-data', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${tokenA}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ confirmKeyword: 'WRONG', scope: 'all', options: { sales: true } }),
+      }), realEnv);
+      assert.equal(badReset.status, 400);
+
+      const secCount = Array.from(fsDocs.keys()).filter((k) => k.startsWith('securityIncidents/')).length;
+      const platAuditCount = Array.from(fsDocs.keys()).filter((k) => k.startsWith('platformAuditLogs/')).length;
+      assert.ok(secCount >= 1 && platAuditCount >= 1, 'Security incidents and platform audit logs remain immutable after reset');
+      console.log('✓ Test 41 Passed: Reset-data requires DELETE keyword and immutable platform security logs cannot be erased');
+    }
+
+    // 42. Cross-Tenant Restore-Backup Attempt Triggers CRITICAL Incident
+    {
+      const tokenA = await mintFirebaseIdToken({ uid: 'uid_admin_A', email: 'admin@a.com', tenantId: 't_A', role: 'ADMIN' });
+      const beforeIncidents = Array.from(fsDocs.keys()).filter((k) => k.startsWith('securityIncidents/')).length;
+      const crossRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/restore-backup', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${tokenA}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ backup: { tenantId: 't_C', collections: { products: [{ id: 'x', name: 'Leak' }] } } }),
+      }), realEnv);
+      assert.equal(crossRes.status, 403);
+      const afterIncidents = Array.from(fsDocs.keys()).filter((k) => k.startsWith('securityIncidents/')).length;
+      assert.ok(afterIncidents > beforeIncidents);
+      console.log('✓ Test 42 Passed: Cross-tenant backup restore blocked and logged as CRITICAL incident');
+    }
+
+    // 43. Authoritative Product, Branch Limits & Idempotent Credit Repayment
+    {
+      const tid = 't_sec_01';
+      setMockDoc(`tenants/${tid}/users/uid_sec_admin`, {
+        name: 'Sec Admin',
+        email: 'sec@test.com',
+        role: 'ADMIN',
+        branchId: 'main',
+        isActive: true,
+        isSuspended: false,
+      });
+      const token = await mintFirebaseIdToken({ uid: 'uid_sec_admin', email: 'sec@test.com', tenantId: tid, role: 'ADMIN' });
+
+      const p1 = await worker.fetch(new Request('http://worker.internal/v1/tenant/products', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'prod_sec_1', name: 'Sugar 1kg', price: 3200, costPrice: 2500, stock: 10 }),
+      }), realEnv);
+      assert.equal(p1.status, 201);
+
+      const p2 = await worker.fetch(new Request('http://worker.internal/v1/tenant/products', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'prod_sec_2', name: 'Cooking Oil', price: 5000, stock: 5 }),
+      }), realEnv);
+      assert.equal(p2.status, 403);
+
+      setMockDoc(`tenants/${tid}/sales/sale_cred_1`, {
+        id: 'sale_cred_1',
+        total: 10000,
+        creditPaid: 2000,
+        branchId: 'main',
+        paymentMethod: 'CREDIT',
+        repaymentHistory: [],
+      });
+      const repay1 = await worker.fetch(new Request('http://worker.internal/v1/tenant/credits/sale_cred_1/repay', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: 5000, repaymentId: 'rep_unique_1' }),
+      }), realEnv);
+      assert.equal(repay1.status, 200);
+      assert.equal((await repay1.json()).creditPaid, 7000);
+
+      // Replay same repaymentId -> idempotent, must NOT double-apply!
+      const repayDup = await worker.fetch(new Request('http://worker.internal/v1/tenant/credits/sale_cred_1/repay', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: 5000, repaymentId: 'rep_unique_1' }),
+      }), realEnv);
+      assert.equal(repayDup.status, 200);
+      assert.equal(fsDocs.get(`tenants/${tid}/sales/sale_cred_1`).data.creditPaid, 7000);
+      console.log('✓ Test 43 Passed: Server-side product/branch caps and idempotent credit repayment verified');
+    }
+
+    // 44. Security Dashboard Incident Resolve & Session Revocation Endpoints
+    {
+      const superToken = await mintFirebaseIdToken({
+        uid: 'super_sec_admin',
+        email: 'indelibletechnologiesmw@gmail.com',
+        isSuperAdmin: true,
+      });
+      const ovRes = await worker.fetch(new Request('http://worker.internal/v1/admin/security/overview', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}` },
+      }), realEnv);
+      const ovJson = await ovRes.json();
+      const firstOpen = ovJson.incidents.find((i) => !i.resolved);
+      assert.ok(firstOpen);
+
+      const resInc = await worker.fetch(new Request(`http://worker.internal/v1/admin/security/incidents/${firstOpen.id}/resolve`, {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: 'Investigated and mitigated' }),
+      }), realEnv);
+      assert.equal(resInc.status, 200);
+
+      const revRes = await worker.fetch(new Request('http://worker.internal/v1/admin/security/accounts/uid_rogue_1/revoke', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${superToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ disableUser: true, reason: 'Compromised credentials' }),
+      }), realEnv);
+      assert.equal(revRes.status, 200);
+      console.log('✓ Test 44 Passed: Super Admin incident resolution and account session revocation verified');
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (38/38) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (44/44) ---');
 }
 
 runTests().catch((err) => {

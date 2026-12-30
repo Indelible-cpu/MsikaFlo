@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import { getAuth } from 'firebase/auth';
 import {
   initializeFirestore,
@@ -39,6 +40,18 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
+
+const APP_CHECK_SITE_KEY = (import.meta.env.VITE_APP_CHECK_SITE_KEY || '').trim();
+if (typeof window !== 'undefined' && APP_CHECK_SITE_KEY) {
+  try {
+    initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(APP_CHECK_SITE_KEY),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch {
+    // Non-blocking if App Check already initialized during HMR
+  }
+}
 
 const auth = getAuth(app);
 const storage = getStorage(app);

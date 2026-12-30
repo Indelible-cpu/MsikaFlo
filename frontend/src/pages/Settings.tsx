@@ -840,6 +840,7 @@ export default function Settings() {
             Authorization: `Bearer ${idToken}`,
           },
           body: JSON.stringify({
+            confirmKeyword: resetConfirmText.trim().toUpperCase(),
             scope: resetScope,
             startMs,
             endMs,

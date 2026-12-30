@@ -59,12 +59,12 @@ export default function ChangePassword() {
   const checkPasswordStrength = (pw: string) => {
     let score = 0;
     if (!pw) return { score, text: '', color: 'bg-gray-200' };
-    if (pw.length > 5) score += 1;
+    if (pw.length >= 8) score += 1;
     if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score += 1;
     if (/\d/.test(pw)) score += 1;
     if (/[^A-Za-z0-9]/.test(pw)) score += 1;
     
-    if (pw.length < 6) return { score: 0, text: 'Too short (min 6 chars)', color: 'bg-red-500' };
+    if (pw.length < 8) return { score: 0, text: 'Too short (min 8 chars)', color: 'bg-red-500' };
     if (score <= 1) return { score, text: 'Weak', color: 'bg-red-500' };
     if (score === 2) return { score, text: 'Fair', color: 'bg-amber-500' };
     if (score === 3) return { score, text: 'Good', color: 'bg-blue-500' };

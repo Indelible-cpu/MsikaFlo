@@ -6,6 +6,7 @@ import { useSettingsStore } from '../store/settingsStore';
 import { useExpenseStore, getLocalDateString } from '../store/dataStore';
 import { useAuditStore } from '../store/auditStore';
 import { useAuthStore } from '../store/authStore';
+import { escapeHtml } from '../utils/htmlEscape';
 
 const BASE_CATEGORIES = [
   'Store Supplies', 'Transport', 'Electricity', 'Printing', 'Maintenance',
@@ -177,8 +178,8 @@ export default function Expenses() {
       const cur = settings.currency;
       const catSummaryRows = Object.entries(categoryTotals).map(([cat, amt]) => `
         <tr style="border-bottom:1px solid #f1f5f9;">
-          <td style="padding:6px 8px;font-size:12px;font-weight:600;color:#334155;">${cat}</td>
-          <td style="padding:6px 8px;font-size:12px;font-weight:700;text-align:right;color:#0f172a;">${cur} ${amt.toLocaleString()}</td>
+          <td style="padding:6px 8px;font-size:12px;font-weight:600;color:#334155;">${escapeHtml(cat)}</td>
+          <td style="padding:6px 8px;font-size:12px;font-weight:700;text-align:right;color:#0f172a;">${escapeHtml(cur)} ${amt.toLocaleString()}</td>
           <td style="padding:6px 8px;font-size:11px;color:#64748b;text-align:right;">${totalFiltered > 0 ? ((amt / totalFiltered) * 100).toFixed(1) : '0'}%</td>
         </tr>
       `).join('');
@@ -186,11 +187,11 @@ export default function Expenses() {
       const topEntries = filtered.slice(0, 18).map((e, idx) => `
         <tr style="border-bottom:1px solid #f1f5f9;">
           <td style="padding:6px 4px;font-size:11px;color:#64748b;text-align:center;">#${idx + 1}</td>
-          <td style="padding:6px 8px;font-size:11px;font-weight:600;color:#334155;">${e.date}</td>
-          <td style="padding:6px 8px;font-size:11px;color:#2563eb;font-weight:600;">${e.category}</td>
-          <td style="padding:6px 8px;font-size:11px;color:#0f172a;">${e.description}</td>
-          <td style="padding:6px 8px;font-size:11px;color:#64748b;">${e.loggedBy}</td>
-          <td style="padding:6px 8px;font-size:12px;font-weight:700;color:#dc2626;text-align:right;">${cur} ${e.amount.toLocaleString()}</td>
+          <td style="padding:6px 8px;font-size:11px;font-weight:600;color:#334155;">${escapeHtml(e.date)}</td>
+          <td style="padding:6px 8px;font-size:11px;color:#2563eb;font-weight:600;">${escapeHtml(e.category)}</td>
+          <td style="padding:6px 8px;font-size:11px;color:#0f172a;">${escapeHtml(e.description)}</td>
+          <td style="padding:6px 8px;font-size:11px;color:#64748b;">${escapeHtml(e.loggedBy)}</td>
+          <td style="padding:6px 8px;font-size:12px;font-weight:700;color:#dc2626;text-align:right;">${escapeHtml(cur)} ${e.amount.toLocaleString()}</td>
         </tr>
       `).join('');
 
@@ -211,19 +212,19 @@ export default function Expenses() {
       container.innerHTML = `
         <div style="border-bottom:2px solid #dc2626;padding-bottom:16px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:flex-start;">
           <div>
-            <h2 style="margin:0;font-size:22px;font-weight:800;color:#1e3a8a;">${settings.companyName || 'My Business'}</h2>
+            <h2 style="margin:0;font-size:22px;font-weight:800;color:#1e3a8a;">${escapeHtml(settings.companyName || 'My Business')}</h2>
             <div style="font-size:13px;color:#64748b;margin-top:2px;">Business Expense &amp; Petty Cash Audit Statement</div>
           </div>
           <div style="text-align:right;">
             <span style="display:inline-block;padding:4px 12px;background:#fee2e2;color:#991b1b;font-weight:700;font-size:11px;border-radius:12px;">EXPENSE REPORT</span>
-            <div style="font-size:11px;color:#64748b;margin-top:4px;">Period: ${activeRangeDescription}</div>
+            <div style="font-size:11px;color:#64748b;margin-top:4px;">Period: ${escapeHtml(activeRangeDescription)}</div>
           </div>
         </div>
 
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:18px;">
           <div style="background:#fef2f2;border:1px solid #fecaca;padding:12px;border-radius:10px;">
             <span style="font-size:10px;font-weight:700;text-transform:uppercase;color:#991b1b;display:block;">TOTAL EXPENDITURE</span>
-            <strong style="font-size:18px;color:#dc2626;">${cur} ${totalFiltered.toLocaleString()}</strong>
+            <strong style="font-size:18px;color:#dc2626;">${escapeHtml(cur)} ${totalFiltered.toLocaleString()}</strong>
           </div>
           <div style="background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:10px;">
             <span style="font-size:10px;font-weight:700;text-transform:uppercase;color:#64748b;display:block;">NUMBER OF ENTRIES</span>
@@ -231,7 +232,7 @@ export default function Expenses() {
           </div>
           <div style="background:#f8fafc;border:1px solid #e2e8f0;padding:12px;border-radius:10px;">
             <span style="font-size:10px;font-weight:700;text-transform:uppercase;color:#64748b;display:block;">CATEGORY FILTER</span>
-            <strong style="font-size:13px;color:#0f172a;">${categoryFilter === 'ALL' ? 'All Categories' : categoryFilter}</strong>
+            <strong style="font-size:13px;color:#0f172a;">${escapeHtml(categoryFilter === 'ALL' ? 'All Categories' : categoryFilter)}</strong>
           </div>
         </div>
 
@@ -348,18 +349,18 @@ Total Entries: ${filtered.length}
     const rows = filtered.length ? filtered.map((e, idx) => `
       <tr>
         <td style="text-align:center">${idx + 1}</td>
-        <td>${e.date}</td>
-        <td><strong>${e.category}</strong></td>
-        <td>${e.description}</td>
-        <td>${e.loggedBy}</td>
-        <td style="text-align:right;font-weight:bold">${cur} ${e.amount.toLocaleString()}</td>
+        <td>${escapeHtml(e.date)}</td>
+        <td><strong>${escapeHtml(e.category)}</strong></td>
+        <td>${escapeHtml(e.description)}</td>
+        <td>${escapeHtml(e.loggedBy)}</td>
+        <td style="text-align:right;font-weight:bold">${escapeHtml(cur)} ${e.amount.toLocaleString()}</td>
       </tr>
     `).join('') : '<tr><td colspan="6" style="text-align:center;padding:20px;color:#888;">No expenses found for this filter.</td></tr>';
 
     const catSummaryRows = Object.entries(categoryTotals).map(([cat, amt]) => `
       <tr>
-        <td><strong>${cat}</strong></td>
-        <td style="text-align:right">${cur} ${amt.toLocaleString()}</td>
+        <td><strong>${escapeHtml(cat)}</strong></td>
+        <td style="text-align:right">${escapeHtml(cur)} ${amt.toLocaleString()}</td>
         <td style="text-align:right">${totalFiltered > 0 ? ((amt / totalFiltered) * 100).toFixed(1) : '0'}%</td>
       </tr>
     `).join('');
@@ -368,7 +369,7 @@ Total Entries: ${filtered.length}
 <html>
 <head>
   <meta charset="utf-8"/>
-  <title>Expense Report — ${settings.companyName || 'MsikaFlo'}</title>
+  <title>Expense Report — ${escapeHtml(settings.companyName || 'MsikaFlo')}</title>
   <style>
     body { font-family: Arial, sans-serif; font-size: 13px; color: #111; padding: 24px; line-height: 1.4; }
     h1 { font-size: 22px; margin: 0 0 4px 0; color: #1e3a8a; }
@@ -386,17 +387,17 @@ Total Entries: ${filtered.length}
   </style>
 </head>
 <body>
-  <h1>${settings.companyName || 'MsikaFlo'}</h1>
+  <h1>${escapeHtml(settings.companyName || 'MsikaFlo')}</h1>
   <div class="subtitle">Expense &amp; Petty Cash Audit Report</div>
 
   <div class="meta-box">
     <div class="meta-item">
       <strong>Period</strong>
-      <span>${activeRangeDescription}</span>
+      <span>${escapeHtml(activeRangeDescription)}</span>
     </div>
     <div class="meta-item">
       <strong>Category Filter</strong>
-      <span>${categoryFilter === 'ALL' ? 'All Categories' : categoryFilter}</span>
+      <span>${escapeHtml(categoryFilter === 'ALL' ? 'All Categories' : categoryFilter)}</span>
     </div>
     <div class="meta-item">
       <strong>Total Records</strong>
@@ -404,7 +405,7 @@ Total Entries: ${filtered.length}
     </div>
     <div class="meta-item">
       <strong>Total Expense Amount</strong>
-      <span style="font-size:16px;color:#dc2626;font-weight:bold">${cur} ${totalFiltered.toLocaleString()}</span>
+      <span style="font-size:16px;color:#dc2626;font-weight:bold">${escapeHtml(cur)} ${totalFiltered.toLocaleString()}</span>
     </div>
   </div>
 
@@ -446,7 +447,7 @@ Total Entries: ${filtered.length}
   </table>
 
   <div class="footer">
-    <span>Printed on ${new Date().toLocaleString()} by ${user?.name || 'Authorized Staff'}</span>
+    <span>Printed on ${escapeHtml(new Date().toLocaleString())} by ${escapeHtml(user?.name || 'Authorized Staff')}</span>
     <span>MsikaFlo Financial Accounting</span>
   </div>
 

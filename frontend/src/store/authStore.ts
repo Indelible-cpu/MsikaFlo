@@ -30,16 +30,59 @@ import {
   type TenantSessionContext,
 } from '../lib/tenantContext';
 import { removePushToken } from '../utils/pushNotifications';
+import { clearAllTenantMediaCache } from '../services/mediaService';
 import { toast } from 'sonner';
 
-// ─── Offline Credential Cache ──────────────────────────────────────────────────
+// ─── Offline Credential Cache (PBKDF2-HMAC-SHA256 + per-entry random salt) ────
 const OFFLINE_CACHE_KEY = 'jef-offline-credential-cache';
 
-async function hashPassword(password: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(password + 'jef-salt-2024');
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  return out;
+}
+
+async function derivePasswordVerifier(password: string, saltHex?: string): Promise<string> {
+  const saltBytes = saltHex ? hexToBytes(saltHex) : crypto.getRandomValues(new Uint8Array(16));
+  const usedSaltHex = saltHex || bytesToHex(saltBytes);
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits'],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes.buffer as ArrayBuffer,
+      iterations: 100_000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256,
+  );
+  return `pbkdf2:${usedSaltHex}:${bytesToHex(new Uint8Array(bits))}`;
+}
+
+async function verifyPasswordVerifier(password: string, storedVerifier: string): Promise<boolean> {
+  if (!storedVerifier || !storedVerifier.startsWith('pbkdf2:')) return false;
+  const parts = storedVerifier.split(':');
+  if (parts.length !== 3) return false;
+  const derived = await derivePasswordVerifier(password, parts[1]);
+  if (derived.length !== storedVerifier.length) return false;
+  let diff = 0;
+  for (let i = 0; i < derived.length; i++) {
+    diff |= derived.charCodeAt(i) ^ storedVerifier.charCodeAt(i);
+  }
+  return diff === 0;
 }
 
 function saveOfflineCache(email: string, passwordHash: string, user: any, tenantCtx: TenantSessionContext | null) {
@@ -55,10 +98,20 @@ async function checkOfflineCache(email: string, password: string): Promise<{ use
     const cache = JSON.parse(localStorage.getItem(OFFLINE_CACHE_KEY) || '{}');
     const entry = cache[email.trim().toLowerCase()];
     if (!entry) return null;
-    const hash = await hashPassword(password);
-    if (hash === entry.passwordHash) return { user: entry.user, tenantCtx: entry.tenantCtx || null };
+    // Expire offline cached logins older than 7 days to match server lease window
+    if (entry.savedAt && Date.now() - Number(entry.savedAt) > 7 * 24 * 60 * 60 * 1000) {
+      return null;
+    }
+    const ok = await verifyPasswordVerifier(password, String(entry.passwordHash || ''));
+    if (ok) return { user: entry.user, tenantCtx: entry.tenantCtx || null };
   } catch { /* ignore */ }
   return null;
+}
+
+function clearOfflineCache() {
+  try {
+    localStorage.removeItem(OFFLINE_CACHE_KEY);
+  } catch { /* ignore */ }
 }
 
 // Global registry of all active Firestore listeners — unsubscribed on logout
@@ -391,15 +444,6 @@ export const useAuthStore = create<AuthState>()(
       login: async (email, password) => {
         set({ isLoading: true });
         const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-        const cleanEmail = email.trim().toLowerCase();
-
-        // Legacy offline local fallback ONLY when running in single-tenant legacy mode
-        const isAdminLocal = !IS_SAAS_ENABLED &&
-          (cleanEmail === 'jefinvestmentmw@gmail.com' || cleanEmail === 'admin@jefinvestment.com' || cleanEmail === 'admin') &&
-          (password === 'admin1234#' || password === 'Admin@1234');
-        const isCashierLocal = !IS_SAAS_ENABLED &&
-          (cleanEmail === 'cashier@jefinvestment.com' || cleanEmail === 'cashier') &&
-          (password === 'Cashier@1234' || password === 'cashier1234#');
 
         const performOfflineLogin = async () => {
           const cached = await checkOfflineCache(email, password);
@@ -415,14 +459,6 @@ export const useAuthStore = create<AuthState>()(
               isLoading: false,
               needsOnlineReauth: IS_SAAS_ENABLED && onlineNow,
             });
-            return { success: true };
-          }
-          if (isAdminLocal) {
-            set({ token: 'local-admin-token', user: { id: 'local-admin-id', name: 'Admin User', role: 'ADMIN', branchId: 'main', branchName: 'Main Branch', profilePic: '' }, isAuthenticated: true, isLoading: false });
-            return { success: true };
-          }
-          if (isCashierLocal) {
-            set({ token: 'local-cashier-token', user: { id: 'local-cashier-id', name: 'Cashier User', role: 'CASHIER', branchId: 'main', branchName: 'Main Branch', profilePic: '' }, isAuthenticated: true, isLoading: false });
             return { success: true };
           }
           return null;
@@ -518,7 +554,7 @@ export const useAuthStore = create<AuthState>()(
             warnings: Array.isArray(userData.warnings) ? userData.warnings : [],
           };
 
-          const pwHash = await hashPassword(password);
+          const pwHash = await derivePasswordVerifier(password);
           saveOfflineCache(email, pwHash, userObj, tenantCtx);
 
           updateDoc(userDocRef, {
@@ -536,25 +572,6 @@ export const useAuthStore = create<AuthState>()(
         } catch (err: any) {
           console.error('Firebase Auth Login Error:', err);
           setTenantContext(null);
-
-          if (isAdminLocal) {
-            set({
-              token: 'local-admin-token',
-              user: { id: 'local-admin-id', name: 'Admin User', role: 'ADMIN', branchId: 'main', branchName: 'Main Branch', profilePic: '' },
-              isAuthenticated: true,
-              isLoading: false,
-            });
-            return { success: true };
-          }
-          if (isCashierLocal) {
-            set({
-              token: 'local-cashier-token',
-              user: { id: 'local-cashier-id', name: 'Cashier User', role: 'CASHIER', branchId: 'main', branchName: 'Main Branch', profilePic: '' },
-              isAuthenticated: true,
-              isLoading: false,
-            });
-            return { success: true };
-          }
 
           set({ isLoading: false });
           const errCode = err?.code || '';
@@ -686,6 +703,8 @@ export const useAuthStore = create<AuthState>()(
           passwordRequests: [],
           isTemporarilyUnlocked: false,
         });
+        clearOfflineCache();
+        clearAllTenantMediaCache().catch(() => {});
         try {
           localStorage.removeItem('jef-auth-storage');
           if (prevScope) {
@@ -1239,7 +1258,7 @@ export const useAuthStore = create<AuthState>()(
 
       refreshOfflineCachePassword: async (email, newPassword) => {
         try {
-          const hash = await hashPassword(newPassword);
+          const hash = await derivePasswordVerifier(newPassword);
           const cache = JSON.parse(localStorage.getItem(OFFLINE_CACHE_KEY) || '{}');
           const key = email.trim().toLowerCase();
           if (cache[key]) {

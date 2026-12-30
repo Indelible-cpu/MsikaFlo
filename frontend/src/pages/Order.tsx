@@ -8,6 +8,7 @@ import { auth, db, tenantDoc } from '../lib/firebase';
 import { IS_SAAS_ENABLED, SAAS_API_URL } from '../lib/tenantContext';
 import { TrendingUp, AlertCircle, Package, Printer, Download, Share2, CheckCircle, Trash2, Plus, PencilLine } from 'lucide-react';
 import { toast } from 'sonner';
+import { escapeHtml, safeMediaSrc } from '../utils/htmlEscape';
 
 interface OrderRow {
   id: string;
@@ -192,10 +193,10 @@ export default function Order() {
     const today = new Date().toLocaleDateString();
     const rows = activeOrderList.map(p =>
       `<tr>
-        <td>${p.name}</td>
+        <td>${escapeHtml(p.name)}</td>
         <td>${p.reorderAmount}</td>
-        <td>${settings.currency} ${p.costPrice.toLocaleString()}</td>
-        <td>${settings.currency} ${(p.reorderAmount * p.costPrice).toLocaleString()}</td>
+        <td>${escapeHtml(settings.currency)} ${p.costPrice.toLocaleString()}</td>
+        <td>${escapeHtml(settings.currency)} ${(p.reorderAmount * p.costPrice).toLocaleString()}</td>
       </tr>`
     ).join('');
 
@@ -205,22 +206,22 @@ export default function Order() {
     const brandHeader = `
       <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 24px;">
         <div>
-          ${settings.companyLogo ? `<img src="${settings.companyLogo}" style="width: 60px; height: 60px; border-radius: 50%; object-fit: cover; margin-bottom: 8px;" />` : ''}
-          <div style="font-weight: bold; font-size: 18px;">${settings.companyName}</div>
-          ${settings.address ? `<div style="color: #666; font-size: 12px;">${settings.address}</div>` : ''}
-          ${settings.phone ? `<div style="color: #666; font-size: 12px;">${settings.phone}</div>` : ''}
-          ${settings.email ? `<div style="color: #666; font-size: 12px;">${settings.email}</div>` : ''}
+          ${safeMediaSrc(settings.companyLogo) ? `<img src="${safeMediaSrc(settings.companyLogo)}" style="width: 60px; height: 60px; border-radius: 50%; object-fit: cover; margin-bottom: 8px;" />` : ''}
+          <div style="font-weight: bold; font-size: 18px;">${escapeHtml(settings.companyName)}</div>
+          ${settings.address ? `<div style="color: #666; font-size: 12px;">${escapeHtml(settings.address)}</div>` : ''}
+          ${settings.phone ? `<div style="color: #666; font-size: 12px;">${escapeHtml(settings.phone)}</div>` : ''}
+          ${settings.email ? `<div style="color: #666; font-size: 12px;">${escapeHtml(settings.email)}</div>` : ''}
         </div>
         <div style="text-align: right;">
           <div style="font-size: 22px; font-weight: bold; color: #1d4ed8;">ORDER LIST</div>
-          <div style="color: #666; font-size: 12px; margin-top: 4px;">Prepared on: ${today}</div>
+          <div style="color: #666; font-size: 12px; margin-top: 4px;">Prepared on: ${escapeHtml(today)}</div>
         </div>
       </div>
     `;
 
     win.document.write(`
       <html><head>
-        <title>Order List — ${settings.companyName}</title>
+        <title>Order List — ${escapeHtml(settings.companyName)}</title>
         <style>
           body{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;padding:32px;font-size:13px;color:#111;max-width:800px;margin:0 auto;}
           table{width:100%;border-collapse:collapse;margin-top:8px;}

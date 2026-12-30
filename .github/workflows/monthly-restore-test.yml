@@ -1,0 +1,44 @@
+name: Monthly Backup Restoration Verification Drill
+
+on:
+  schedule:
+    - cron: '0 3 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  monthly_restore_drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Dependencies
+        working-directory: saas-worker
+        run: npm ci --no-audit --no-fund
+
+      - name: Run Live Snapshot + AES-256-GCM Encryption + Restore Dry-Run Verification
+        working-directory: saas-worker
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JEFINVESTMENT }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          BACKUP_OUT_DIR: ./drill-backup-out
+          BACKUP_SOURCE: monthly-restore-drill
+        run: |
+          npm run backup-tenants
+          npm run verify-backup -- ./drill-backup-out
+          FIRST_SNAP=$(ls ./drill-backup-out | grep -v '^_' | head -n 1)
+          if [ -n "$FIRST_SNAP" ]; then
+            npm run restore-backup -- "./drill-backup-out/${FIRST_SNAP}"
+          fi
+
+      - name: Cleanup Drill Output
+        if: always()
+        run: rm -rf saas-worker/drill-backup-out

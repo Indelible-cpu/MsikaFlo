@@ -241,7 +241,88 @@ interface AdminAnalyticsResponse {
   }>;
 }
 
-type AdminTab = 'dashboard' | 'tenants' | 'payments' | 'packages' | 'legal' | 'settings' | 'support' | 'logs';
+type AdminTab = 'dashboard' | 'tenants' | 'payments' | 'packages' | 'legal' | 'security' | 'settings' | 'support' | 'logs';
+
+interface SecurityOverviewResponse {
+  kpis: {
+    totalIncidents: number;
+    openIncidents: number;
+    criticalOpen: number;
+    highOpen: number;
+    activeBlocks: number;
+    failedAlertsPending: number;
+  };
+  incidents: Array<{
+    id: string;
+    utcTimestamp: string;
+    malawiTimestamp: string;
+    createdAt: number;
+    sourceIp: string;
+    geoEstimate: {
+      country: string;
+      city: string;
+      region: string;
+      isEstimated: true;
+      note: string;
+    };
+    accountName: string;
+    email: string;
+    uid: string;
+    device: {
+      deviceType: string;
+      browser: string;
+      os: string;
+      userAgent: string;
+    };
+    targetTenantId: string;
+    targetEndpoint: string;
+    httpMethod: string;
+    attemptedOperation: string;
+    attackCategory: string;
+    severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+    detectionMechanism: string;
+    securityResponse: string;
+    outcome: string;
+    details: string;
+    resolved: boolean;
+    resolvedBy?: string;
+    resolutionNote?: string;
+    alertSent?: boolean;
+  }>;
+  blocks: Array<{
+    id: string;
+    scope: 'IP' | 'ACCOUNT';
+    value: string;
+    reason: string;
+    attackCategory: string;
+    severity: string;
+    strikeCount: number;
+    createdAt: number;
+    expiresAt: number;
+    released: boolean;
+    active: boolean;
+    releasedBy?: string;
+    releaseNote?: string;
+  }>;
+  alertQueue: Array<{
+    id: string;
+    incidentId: string;
+    attempts: number;
+    status: string;
+    lastError: string;
+    createdAt: number;
+  }>;
+  backupStatus?: {
+    backupDateCat?: string;
+    lastSuccessAt?: number;
+    lastAttemptAt?: number;
+    tenantCount?: number;
+    totalDocs?: number;
+    status?: string;
+    source?: string;
+    error?: string;
+  } | null;
+}
 
 function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -280,7 +361,7 @@ function resizeLogoPreserveTransparency(file: File, maxDim = 360): Promise<strin
   });
 }
 
-const VALID_ADMIN_TABS: AdminTab[] = ['dashboard', 'tenants', 'payments', 'packages', 'legal', 'settings', 'support', 'logs'];
+const VALID_ADMIN_TABS: AdminTab[] = ['dashboard', 'tenants', 'payments', 'packages', 'legal', 'security', 'settings', 'support', 'logs'];
 
 const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = {
   dashboard: {
@@ -298,6 +379,10 @@ const ADMIN_TAB_TITLES: Record<AdminTab, { title: string; subtitle: string }> = 
   legal: {
     title: 'Legal & Compliance',
     subtitle: 'Manage MsikaFlo legal policies, publish versioned agreements for Malawi review, inspect customer acceptances, and trigger re-acceptance.',
+  },
+  security: {
+    title: 'Security Intelligence & Containment',
+    subtitle: 'Monitor real-time threats, brute-force cooldowns, cross-tenant probes, backup heartbeats, alert delivery retries, and session revocations.',
   },
   settings: {
     title: 'Settings',
@@ -472,6 +557,12 @@ export default function SuperAdminDashboard() {
   const [revokeReason, setRevokeReason] = useState('');
   const [revokeConfirmKeyword, setRevokeConfirmKeyword] = useState('');
   const [revokeNextStatus, setRevokeNextStatus] = useState<'suspended' | 'trial'>('suspended');
+  const [securityOverview, setSecurityOverview] = useState<SecurityOverviewResponse | null>(null);
+  const [securityLoading, setSecurityLoading] = useState(false);
+  const [securitySeverityFilter, setSecuritySeverityFilter] = useState<'ALL' | 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL');
+  const [revokeUidInput, setRevokeUidInput] = useState('');
+  const [revokeUidReason, setRevokeUidReason] = useState('');
+  const [disableRevokedAccount, setDisableRevokedAccount] = useState(false);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -664,6 +755,108 @@ export default function SuperAdminDashboard() {
       void fetchLegalOverview();
     }
   }, [authReady, activeTab, legalOverview, fetchLegalOverview]);
+
+  const fetchSecurityOverview = useCallback(async () => {
+    if (!SAAS_API_URL || !auth.currentUser) return;
+    setSecurityLoading(true);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/security/overview`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not load security intelligence.');
+      setSecurityOverview(json);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to load Security Center.');
+    } finally {
+      setSecurityLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authReady && activeTab === 'security') {
+      void fetchSecurityOverview();
+    }
+  }, [authReady, activeTab, fetchSecurityOverview]);
+
+  const resolveSecurityIncident = async (incidentId: string) => {
+    if (!SAAS_API_URL || !auth.currentUser) return;
+    setBusyKey(`sec-res:${incidentId}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/security/incidents/${encodeURIComponent(incidentId)}/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ note: 'Reviewed & resolved in Security Center' }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not resolve incident.');
+      toast.success('Security incident marked resolved.');
+      await fetchSecurityOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Action failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const releaseSecurityBlock = async (blockId: string) => {
+    if (!SAAS_API_URL || !auth.currentUser) return;
+    setBusyKey(`sec-rel:${blockId}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/security/blocks/${encodeURIComponent(blockId)}/release`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ note: 'Manually released by Super Admin' }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not release containment block.');
+      toast.success('Containment block released.');
+      await fetchSecurityOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Release failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const revokeAccountSession = async (uid: string, disableUser = false, reasonText?: string) => {
+    const cleanUid = uid.trim();
+    if (!cleanUid || !SAAS_API_URL || !auth.currentUser) return;
+    setBusyKey(`sec-rev:${cleanUid}`);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`${SAAS_API_URL}/v1/admin/security/accounts/${encodeURIComponent(cleanUid)}/revoke`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          disableUser,
+          reason: reasonText || 'Emergency Super Admin session revocation',
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not revoke sessions.');
+      toast.success(disableUser ? `Sessions revoked & account disabled (${cleanUid}).` : `Active tokens revoked for ${cleanUid}.`);
+      setRevokeUidInput('');
+      setRevokeUidReason('');
+      await fetchSecurityOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Session revocation failed.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const selectLegalDocument = (key: LegalDocumentKey) => {
     setSelectedLegalKey(key);
@@ -1508,6 +1701,7 @@ export default function SuperAdminDashboard() {
                 {activeTab === 'payments' && <CreditCard size={19} />}
                 {activeTab === 'packages' && <Tag size={19} />}
                 {activeTab === 'legal' && <FileText size={19} />}
+                {activeTab === 'security' && <ShieldAlert size={19} />}
                 {activeTab === 'settings' && <SettingsIcon size={19} />}
                 {activeTab === 'support' && <LifeBuoy size={19} />}
                 {activeTab === 'logs' && <Activity size={19} />}
@@ -3405,6 +3599,289 @@ export default function SuperAdminDashboard() {
               </div>
             );
           })()}
+
+          {/* Security Intelligence & Containment Tab */}
+          {activeTab === 'security' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+                {[
+                  { label: 'Total Logged', value: securityOverview?.kpis.totalIncidents ?? 0, tone: 'text-slate-900 bg-white border-slate-200' },
+                  { label: 'Open Incidents', value: securityOverview?.kpis.openIncidents ?? 0, tone: 'text-amber-900 bg-amber-50 border-amber-200' },
+                  { label: 'Critical Open', value: securityOverview?.kpis.criticalOpen ?? 0, tone: 'text-rose-900 bg-rose-50 border-rose-200' },
+                  { label: 'High Open', value: securityOverview?.kpis.highOpen ?? 0, tone: 'text-orange-900 bg-orange-50 border-orange-200' },
+                  { label: 'Active Blocks', value: securityOverview?.kpis.activeBlocks ?? 0, tone: 'text-blue-900 bg-blue-50 border-blue-200' },
+                  { label: 'Alert Retries Pending', value: securityOverview?.kpis.failedAlertsPending ?? 0, tone: 'text-purple-900 bg-purple-50 border-purple-200' },
+                ].map((card) => (
+                  <div key={card.label} className={`rounded-2xl border p-4 shadow-xs ${card.tone}`}>
+                    <div className="text-[11px] font-bold uppercase opacity-75">{card.label}</div>
+                    <div className="text-2xl font-black mt-1">{card.value}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-4 shadow-xs">
+                <div className="text-xs text-slate-600 space-y-1">
+                  <div className="font-black text-slate-900 flex items-center gap-2">
+                    <ShieldCheck size={16} className="text-emerald-600" />
+                    <span>Backup &amp; Notification Pipeline Health</span>
+                  </div>
+                  <p>
+                    Last Cloud Backup:{' '}
+                    <strong className="text-slate-900">
+                      {securityOverview?.backupStatus?.lastSuccessAt
+                        ? `${new Date(securityOverview.backupStatus.lastSuccessAt).toLocaleString()} (${securityOverview.backupStatus.backupDateCat || ''})`
+                        : 'Pending first run'}
+                    </strong>
+                    {securityOverview?.backupStatus?.totalDocs ? ` • ${securityOverview.backupStatus.totalDocs} docs (${securityOverview.backupStatus.status})` : ''}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    IP location and User-Agent fields in incidents are edge-estimated evidence only (never presented as confirmed GPS or hardware identity).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={securityLoading}
+                  onClick={() => void fetchSecurityOverview()}
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw size={13} className={securityLoading ? 'animate-spin' : ''} />
+                  <span>Refresh Intelligence</span>
+                </button>
+              </div>
+
+              {/* Emergency Session Revocation Card */}
+              <div className="bg-white rounded-2xl border border-rose-200/80 p-5 shadow-xs space-y-3">
+                <div className="font-black text-sm text-slate-900 flex items-center gap-2">
+                  <ShieldAlert size={17} className="text-rose-600" />
+                  <span>Emergency Account Containment (Revoke Refresh Tokens / Disable Account)</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+                  <input
+                    type="text"
+                    value={revokeUidInput}
+                    onChange={(e) => setRevokeUidInput(e.target.value)}
+                    placeholder="Firebase User UID"
+                    className="px-3 py-2 border border-slate-200 rounded-xl text-xs font-mono"
+                  />
+                  <input
+                    type="text"
+                    value={revokeUidReason}
+                    onChange={(e) => setRevokeUidReason(e.target.value)}
+                    placeholder="Investigation reason"
+                    className="px-3 py-2 border border-slate-200 rounded-xl text-xs md:col-span-2"
+                  />
+                  <div className="flex items-center gap-2">
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={disableRevokedAccount}
+                        onChange={(e) => setDisableRevokedAccount(e.target.checked)}
+                      />
+                      <span>Disable</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={!revokeUidInput.trim() || busyKey === `sec-rev:${revokeUidInput.trim()}`}
+                      onClick={() => void revokeAccountSession(revokeUidInput, disableRevokedAccount, revokeUidReason)}
+                      className="flex-1 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Revoke Sessions
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Active & Historical Containment Blocks */}
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/50 flex items-center justify-between">
+                  <span className="font-black text-xs text-slate-800">
+                    Automatic Threat Containment Blocks ({securityOverview?.blocks?.length ?? 0})
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
+                      <tr>
+                        <th className="p-3">Scope &amp; Target</th>
+                        <th className="p-3">Category</th>
+                        <th className="p-3">Severity</th>
+                        <th className="p-3">Reason</th>
+                        <th className="p-3">Expires</th>
+                        <th className="p-3">Status</th>
+                        <th className="p-3">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(securityOverview?.blocks || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="p-6 text-center text-slate-400">
+                            No automatic containment blocks recorded.
+                          </td>
+                        </tr>
+                      ) : (
+                        (securityOverview?.blocks || []).map((b) => (
+                          <tr key={b.id} className="hover:bg-slate-50">
+                            <td className="p-3 font-mono font-bold text-slate-800">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] mr-1.5">{b.scope}</span>
+                              {b.value}
+                            </td>
+                            <td className="p-3 text-slate-600">{b.attackCategory.replace(/_/g, ' ')}</td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                b.severity === 'CRITICAL' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+                              }`}>
+                                {b.severity}
+                              </span>
+                            </td>
+                            <td className="p-3 text-slate-600 max-w-xs truncate">{b.reason}</td>
+                            <td className="p-3 text-slate-500">{new Date(b.expiresAt).toLocaleString()}</td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                b.active ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
+                              }`}>
+                                {b.released ? 'RELEASED' : b.active ? 'ACTIVE BLOCK' : 'EXPIRED'}
+                              </span>
+                            </td>
+                            <td className="p-3">
+                              {b.active && (
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `sec-rel:${b.id}`}
+                                  onClick={() => void releaseSecurityBlock(b.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                                >
+                                  Release
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Security Incidents Timeline */}
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-black text-xs text-slate-800">
+                    Centralized Security Incidents ({securityOverview?.incidents?.length ?? 0})
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {(['ALL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const).map((sev) => (
+                      <button
+                        key={sev}
+                        type="button"
+                        onClick={() => setSecuritySeverityFilter(sev)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                          securitySeverityFilter === sev ? 'bg-blue-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {sev}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-500 uppercase text-[10px]">
+                      <tr>
+                        <th className="p-3">Time (CAT / UTC)</th>
+                        <th className="p-3">Severity &amp; Category</th>
+                        <th className="p-3">Actor &amp; Tenant</th>
+                        <th className="p-3">IP, Est. Geo &amp; Device</th>
+                        <th className="p-3">Attempt &amp; Response</th>
+                        <th className="p-3">Status</th>
+                        <th className="p-3">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(securityOverview?.incidents || [])
+                        .filter((inc) => securitySeverityFilter === 'ALL' || inc.severity === securitySeverityFilter)
+                        .map((inc) => (
+                          <tr key={inc.id} className="hover:bg-slate-50 align-top">
+                            <td className="p-3 whitespace-nowrap">
+                              <div className="font-bold text-slate-800">{inc.malawiTimestamp}</div>
+                              <div className="text-[10px] text-slate-400">{inc.utcTimestamp}</div>
+                            </td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-block mb-1 ${
+                                inc.severity === 'CRITICAL'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : inc.severity === 'HIGH'
+                                    ? 'bg-orange-100 text-orange-800'
+                                    : inc.severity === 'MEDIUM'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-slate-100 text-slate-700'
+                              }`}>
+                                {inc.severity}
+                              </span>
+                              <div className="font-bold text-slate-800">{inc.attackCategory.replace(/_/g, ' ')}</div>
+                              <div className="text-[10px] text-slate-400">{inc.detectionMechanism}</div>
+                            </td>
+                            <td className="p-3">
+                              <div className="font-bold text-slate-800">{inc.email || 'Unauthenticated'}</div>
+                              {inc.uid && <div className="text-[10px] font-mono text-slate-500">{inc.uid}</div>}
+                              <div className="text-[10px] text-blue-700 font-semibold">Tenant: {inc.targetTenantId || 'Platform'}</div>
+                            </td>
+                            <td className="p-3">
+                              <div className="font-mono font-bold text-slate-800">{inc.sourceIp}</div>
+                              <div className="text-[10px] text-slate-500">
+                                {inc.geoEstimate?.city}, {inc.geoEstimate?.country} (IP est.)
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {inc.device?.deviceType} • {inc.device?.os} • {inc.device?.browser}
+                              </div>
+                            </td>
+                            <td className="p-3 max-w-xs">
+                              <div className="font-semibold text-slate-800">{inc.attemptedOperation}</div>
+                              <div className="text-[10px] font-mono text-slate-500">{inc.httpMethod} {inc.targetEndpoint}</div>
+                              <div className="text-[10px] text-slate-600 mt-0.5">{inc.details}</div>
+                              <div className="text-[10px] font-bold text-indigo-700 mt-0.5">
+                                {inc.securityResponse} ({inc.outcome})
+                              </div>
+                            </td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                inc.resolved ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                              }`}>
+                                {inc.resolved ? 'RESOLVED' : 'OPEN'}
+                              </span>
+                              <div className="text-[10px] text-slate-400 mt-1">
+                                Email alert: {inc.alertSent ? 'Sent' : 'Not triggered'}
+                              </div>
+                            </td>
+                            <td className="p-3 space-y-1">
+                              {!inc.resolved && (
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `sec-res:${inc.id}`}
+                                  onClick={() => void resolveSecurityIncident(inc.id)}
+                                  className="block w-full px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                                >
+                                  Resolve
+                                </button>
+                              )}
+                              {inc.uid && (
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `sec-rev:${inc.uid}`}
+                                  onClick={() => void revokeAccountSession(inc.uid, false, `Revoked from incident ${inc.id}`)}
+                                  className="block w-full px-2.5 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-[11px] font-bold cursor-pointer"
+                                >
+                                  Revoke Session
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Provisioning Logs Tab */}
           {activeTab === 'logs' && (

@@ -94,8 +94,23 @@ export async function verifyFirebaseIdToken(request: Request, env: Env): Promise
   const isSuperAdmin = payload.isSuperAdmin === true && allowlistedAdmins.includes(email);
   const tenantId = typeof payload.tenantId === 'string' ? payload.tenantId : undefined;
   const role = typeof payload.role === 'string' ? (payload.role as UserRole) : undefined;
+  const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : undefined;
+  const firebaseClaim = (payload.firebase && typeof payload.firebase === 'object' ? payload.firebase : {}) as Record<string, any>;
+  const signInProvider = typeof firebaseClaim.sign_in_provider === 'string' ? firebaseClaim.sign_in_provider : undefined;
+  const signInSecondFactor = typeof firebaseClaim.sign_in_second_factor === 'string' ? firebaseClaim.sign_in_second_factor : undefined;
+  const amr = Array.isArray(payload.amr) ? payload.amr.map((x) => String(x)) : undefined;
 
-  return { uid, email, tenantId, role, isSuperAdmin };
+  return {
+    uid,
+    email,
+    tenantId,
+    role,
+    isSuperAdmin,
+    ...(authTime !== undefined ? { authTime } : {}),
+    ...(signInProvider ? { signInProvider } : {}),
+    ...(signInSecondFactor ? { signInSecondFactor } : {}),
+    ...(amr ? { amr } : {}),
+  };
 }
 
 export async function createFirebaseCustomToken(
@@ -710,10 +725,31 @@ export async function adminUpdateUserPasswordAndState(
   if (!res.ok) throw new Error(`Failed to update auth account: ${await res.text()}`);
 }
 
+export async function adminLookupAuthByUid(
+  env: Env,
+  uid: string,
+): Promise<{ localId: string; email?: string; disabled?: boolean; validSince?: string; customAttributes?: string } | null> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:lookup`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ localId: [uid] }),
+  });
+  if (!res.ok) return null;
+  const body = (await res.json()) as {
+    users?: Array<{ localId: string; email?: string; disabled?: boolean; validSince?: string; customAttributes?: string }>;
+  };
+  return body?.users?.[0] || null;
+}
+
 export async function adminLookupAuthByEmail(
   env: Env,
   email: string,
-): Promise<{ localId: string; email?: string; disabled?: boolean; customAttributes?: string } | null> {
+): Promise<{ localId: string; email?: string; disabled?: boolean; validSince?: string; customAttributes?: string } | null> {
   const { accessToken } = await getAdminAccessToken(env);
   const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:lookup`;
   const res = await fetch(url, {
@@ -726,7 +762,7 @@ export async function adminLookupAuthByEmail(
   });
   if (!res.ok) return null;
   const body = (await res.json()) as {
-    users?: Array<{ localId: string; email?: string; disabled?: boolean; customAttributes?: string }>;
+    users?: Array<{ localId: string; email?: string; disabled?: boolean; validSince?: string; customAttributes?: string }>;
   };
   return body?.users?.[0] || null;
 }

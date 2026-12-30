@@ -32,13 +32,16 @@ Built and maintained by **Indelible Technologies** — [indelibletechnologiesmw@
 
 ## 3. Authentication, Passkeys & Offline Security
 
-- **Remember Me Controls:** `browserLocalPersistence` vs `browserSessionPersistence` with input sanitization and `unsubscribeAllListeners()` before sign-out to eliminate unauthenticated listener leaks on shared POS devices.
-- **Offline Credential Hash:** When online sign-in succeeds, `authStore.ts` stores a salted SHA-256 digest (`crypto.subtle.digest`) in `localStorage`—never plaintext passwords.
+- **Remember Me Controls:** `browserLocalPersistence` when checked vs `browserSessionPersistence` when unchecked, with `unsubscribeAllListeners()` before sign-out to eliminate unauthenticated listener leaks on shared POS devices.
+- **Offline Credential Verifier:** When online sign-in succeeds, `authStore.ts` stores a **PBKDF2-HMAC-SHA256** verifier (100,000 iterations, random 16-byte per-entry salt, 7-day expiry) in `localStorage`—never plaintext passwords—and wipes both the offline credential cache and tenant media IndexedDB (`msikaflo-media-v1`) on logout.
+- **Lock Screen Identity Re-Verification:** Unlocking the idle/work-hours lock screen (`Layout.tsx`) requires Administrator password re-authentication (`reauthenticateWithCredential`) rather than a one-click client toggle.
+- **Live Server Session Enforcement (`saas-worker` & `passkey-worker`):** Every authenticated API call verifies the Firebase JWKS signature, checks live Firebase Auth `disabled` state and `validSince` vs `auth_time` token revocation, and verifies live `tenants/{tenantId}/users/{uid}` active/suspended status and role.
 - **7-Day HMAC Offline Lease:** `saas-worker` signs `/v1/tenant/lease` JWTs with `OFFLINE_LEASE_SECRET` so offline terminals enforce package limits and subscription expiration deadlines.
 - **Isolated Multi-Tenant WebAuthn (`passkey-worker`):**
   - FIDO2 challenges and public keys are stored in Cloudflare D1 (`passkeys` table) scoped by `(tenant_id, user_id)` using parameterized SQL statements (`.bind(...)`).
-  - Rate limiting protects D1 against brute-force challenge/verification requests.
-  - Strict CORS allowlists (`ALLOWED_ORIGINS`) reject untrusted origins.
+  - `/v1/auth/options` returns uniform decoy WebAuthn options for unknown emails to prevent account enumeration.
+  - Rate limiting protects D1 against brute-force challenge/verification requests, and localhost origins are disabled in production unless `ALLOW_LOCALHOST_ORIGINS === 'true'`.
+- **Centralized Security Intelligence & Containment (`/admin?tab=security`):** Captures security incidents with UTC + Malawi (CAT UTC+2) timestamps, source IP, edge-estimated geo (explicitly flagged as non-GPS estimates), UA summary, target tenant/endpoint, severity, and outcome; triggers automatic temporary IP/account containment and instant deduplicated Super Admin email/push alerts with durable retry queue (`securityAlertQueue`).
 
 ---
 

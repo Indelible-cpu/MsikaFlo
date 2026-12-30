@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import dns from 'node:dns';
+import crypto from 'node:crypto';
 import {
   adminCreateAuthUser,
   adminSetCustomClaims,
@@ -134,17 +135,43 @@ async function lookupAuthByEmail(env, email) {
   return body?.users?.[0] || null;
 }
 
+function parseBackupFile(resolvedPath) {
+  const raw = readFileSync(resolvedPath, 'utf8');
+  const parsed = JSON.parse(raw);
+  if (parsed?.format === 'msikaflo-enc-v1') {
+    const secret = String(process.env.BACKUP_ENCRYPTION_KEY || '').trim();
+    if (!secret) {
+      throw new Error('Encrypted backup (.enc) requires BACKUP_ENCRYPTION_KEY.');
+    }
+    const key = crypto.createHash('sha256').update(secret).digest();
+    const iv = Buffer.from(parsed.iv, 'base64');
+    const tag = Buffer.from(parsed.tag, 'base64');
+    const ciphertext = Buffer.from(parsed.ciphertext, 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const plainBuf = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    if (parsed.sha256Plain) {
+      const actualHash = crypto.createHash('sha256').update(plainBuf).digest('hex');
+      if (actualHash !== parsed.sha256Plain) {
+        throw new Error('Backup integrity check failed (SHA-256 mismatch after decryption).');
+      }
+    }
+    return JSON.parse(plainBuf.toString('utf8'));
+  }
+  return parsed;
+}
+
 async function main() {
   const fileArg = process.argv.slice(2).find((a) => !a.startsWith('-'));
   if (!fileArg) {
-    throw new Error('Pass path to a backup JSON file.');
+    throw new Error('Pass path to a backup JSON or .json.enc file.');
   }
   const applyMode = process.argv.includes('--apply');
   if (applyMode && process.env.CONFIRM_RESTORE !== 'yes') {
     throw new Error('Refusing to write without CONFIRM_RESTORE=yes.');
   }
 
-  const backup = JSON.parse(readFileSync(path.resolve(process.cwd(), fileArg), 'utf8'));
+  const backup = parseBackupFile(path.resolve(process.cwd(), fileArg));
   const tenantId = backup.tenantId || backup.tenant?.id;
   if (!tenantId || !backup.tenant || !backup.collections) {
     throw new Error('Invalid backup JSON format.');
@@ -186,7 +213,7 @@ async function main() {
     const existingAuth = await lookupAuthByEmail(env, email);
     let uid = existingAuth?.localId || '';
     if (!uid) {
-      const tempPw = `MsikaFlo#${Math.random().toString(36).slice(2, 10)}`;
+      const tempPw = `MsikaFlo#${crypto.randomBytes(12).toString('base64url')}`;
       uid = await adminCreateAuthUser(env, {
         email,
         password: tempPw,

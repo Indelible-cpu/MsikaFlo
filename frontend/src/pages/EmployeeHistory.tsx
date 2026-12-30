@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { useEmployeeStore, useExpenseStore, type Employee, type SalaryPayRecord, type AdvancePayRecord } from '../store/dataStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useAuthStore } from '../store/authStore';
+import { escapeHtml, safeMediaSrc } from '../utils/htmlEscape';
 
 export default function EmployeeHistory() {
   const { id } = useParams<{ id: string }>();
@@ -392,10 +393,10 @@ export default function EmployeeHistory() {
       ? advList.map((r, i) => `
         <tr>
           <td style="padding:4px 6px;text-align:center;font-size:11px;">#${i + 1}</td>
-          <td style="padding:4px 6px;font-size:11px;font-weight:600;">${r.date}</td>
-          <td style="padding:4px 6px;font-size:11px;font-weight:700;color:#b45309;text-align:right;font-family:monospace;">${cur} ${r.amount.toLocaleString()}</td>
-          <td style="padding:4px 6px;font-size:11px;color:#334155;">${r.notes || '—'}</td>
-          <td style="padding:4px 6px;font-size:10px;color:#64748b;">${r.loggedBy}</td>
+          <td style="padding:4px 6px;font-size:11px;font-weight:600;">${escapeHtml(r.date)}</td>
+          <td style="padding:4px 6px;font-size:11px;font-weight:700;color:#b45309;text-align:right;font-family:monospace;">${escapeHtml(cur)} ${r.amount.toLocaleString()}</td>
+          <td style="padding:4px 6px;font-size:11px;color:#334155;">${escapeHtml(r.notes || '—')}</td>
+          <td style="padding:4px 6px;font-size:10px;color:#64748b;">${escapeHtml(r.loggedBy)}</td>
         </tr>`).join('')
       : '<tr><td colspan="5" style="padding:8px;text-align:center;color:#94a3b8;font-size:11px;">No advance records on file.</td></tr>';
 
@@ -407,13 +408,13 @@ export default function EmployeeHistory() {
           return `
           <tr>
             <td style="padding:4px 6px;text-align:center;font-size:11px;">#${i + 1}</td>
-            <td style="padding:4px 6px;font-size:11px;font-weight:700;color:#1e3a8a;">${period}</td>
-            <td style="padding:4px 6px;font-size:10.5px;color:#334155;">${r.date}</td>
-            <td style="padding:4px 6px;font-size:11px;text-align:right;font-family:monospace;">${cur} ${gross.toLocaleString()}</td>
-            <td style="padding:4px 6px;font-size:11px;color:${deduction > 0 ? '#b45309' : '#64748b'};text-align:right;font-family:monospace;">${deduction > 0 ? `-${cur} ${deduction.toLocaleString()}` : '—'}</td>
-            <td style="padding:4px 6px;font-size:11px;font-weight:700;color:#166534;text-align:right;font-family:monospace;">${cur} ${r.netPaid.toLocaleString()}</td>
-            <td style="padding:4px 6px;font-size:11px;color:#334155;">${r.notes || '—'}</td>
-            <td style="padding:4px 6px;font-size:10px;color:#64748b;">${r.loggedBy}</td>
+            <td style="padding:4px 6px;font-size:11px;font-weight:700;color:#1e3a8a;">${escapeHtml(period)}</td>
+            <td style="padding:4px 6px;font-size:10.5px;color:#334155;">${escapeHtml(r.date)}</td>
+            <td style="padding:4px 6px;font-size:11px;text-align:right;font-family:monospace;">${escapeHtml(cur)} ${gross.toLocaleString()}</td>
+            <td style="padding:4px 6px;font-size:11px;color:${deduction > 0 ? '#b45309' : '#64748b'};text-align:right;font-family:monospace;">${deduction > 0 ? `-${escapeHtml(cur)} ${deduction.toLocaleString()}` : '—'}</td>
+            <td style="padding:4px 6px;font-size:11px;font-weight:700;color:#166534;text-align:right;font-family:monospace;">${escapeHtml(cur)} ${r.netPaid.toLocaleString()}</td>
+            <td style="padding:4px 6px;font-size:11px;color:#334155;">${escapeHtml(r.notes || '—')}</td>
+            <td style="padding:4px 6px;font-size:10px;color:#64748b;">${escapeHtml(r.loggedBy)}</td>
           </tr>`;
         }).join('')
       : '<tr><td colspan="8" style="padding:8px;text-align:center;color:#94a3b8;font-size:11px;">No salary payment records on file.</td></tr>';
@@ -422,7 +423,7 @@ export default function EmployeeHistory() {
 <html>
 <head>
   <meta charset="utf-8"/>
-  <title>Payroll History — ${targetEmp.firstName} ${targetEmp.lastName}</title>
+  <title>Payroll History — ${escapeHtml(targetEmp.firstName)} ${escapeHtml(targetEmp.lastName)}</title>
   <style>
     @page {
       size: A4 portrait;
@@ -637,15 +638,15 @@ export default function EmployeeHistory() {
   <div class="sheet">
     <div class="header-bar">
       <div style="display:flex;align-items:center;gap:12px;">
-        ${settings.companyLogo ? `<img src="${settings.companyLogo}" style="max-height:46px;max-width:130px;object-fit:contain;background:#fff;padding:2px;border-radius:4px;" />` : ''}
+        ${safeMediaSrc(settings.companyLogo) ? `<img src="${safeMediaSrc(settings.companyLogo)}" style="max-height:46px;max-width:130px;object-fit:contain;background:#fff;padding:2px;border-radius:4px;" />` : ''}
         <div>
-          <h1 class="company-title">${companyName}</h1>
-          <div class="doc-subtitle">EMPLOYEE PAYROLL HISTORY &middot; <span style="font-size:11px;color:#047857;">${periodTitle}</span></div>
+          <h1 class="company-title">${escapeHtml(companyName)}</h1>
+          <div class="doc-subtitle">EMPLOYEE PAYROLL HISTORY &middot; <span style="font-size:11px;color:#047857;">${escapeHtml(periodTitle)}</span></div>
         </div>
       </div>
       <div style="text-align:right;">
         <span style="display:inline-block;padding:3px 10px;background:#e0e7ff;color:#1e3a8a;font-weight:700;font-size:10px;border-radius:10px;">OFFICIAL STATEMENT</span>
-        <div style="font-size:9.5px;color:#64748b;margin-top:2px;">Employee: ${targetEmp.firstName} ${targetEmp.lastName}</div>
+        <div style="font-size:9.5px;color:#64748b;margin-top:2px;">Employee: ${escapeHtml(targetEmp.firstName)} ${escapeHtml(targetEmp.lastName)}</div>
       </div>
     </div>
 
@@ -653,35 +654,35 @@ export default function EmployeeHistory() {
     <div class="emp-info-grid">
       <div class="info-cell">
         <span class="info-lbl">Employee Name</span>
-        <span class="info-val">${targetEmp.firstName} ${targetEmp.lastName}</span>
+        <span class="info-val">${escapeHtml(targetEmp.firstName)} ${escapeHtml(targetEmp.lastName)}</span>
       </div>
       <div class="info-cell">
         <span class="info-lbl">Employee ID</span>
-        <span class="info-val font-mono">${targetEmp.id}</span>
+        <span class="info-val font-mono">${escapeHtml(targetEmp.id)}</span>
       </div>
       <div class="info-cell">
         <span class="info-lbl">Position</span>
-        <span class="info-val">${targetEmp.role}</span>
+        <span class="info-val">${escapeHtml(targetEmp.role)}</span>
       </div>
       <div class="info-cell">
         <span class="info-lbl">Monthly Salary</span>
-        <span class="info-val font-mono">${cur} ${targetEmp.salary.toLocaleString()}</span>
+        <span class="info-val font-mono">${escapeHtml(cur)} ${targetEmp.salary.toLocaleString()}</span>
       </div>
       <div class="info-cell">
         <span class="info-lbl">Total Advances</span>
-        <span class="info-val font-mono" style="color:#b45309;">${cur} ${advTotal.toLocaleString()}</span>
+        <span class="info-val font-mono" style="color:#b45309;">${escapeHtml(cur)} ${advTotal.toLocaleString()}</span>
       </div>
       <div class="info-cell">
         <span class="info-lbl">Current Advance Balance</span>
-        <span class="info-val font-mono" style="color:${currentAdvBalance > 0 ? '#b45309' : '#0f172a'};">${cur} ${currentAdvBalance.toLocaleString()}</span>
+        <span class="info-val font-mono" style="color:${currentAdvBalance > 0 ? '#b45309' : '#0f172a'};">${escapeHtml(cur)} ${currentAdvBalance.toLocaleString()}</span>
       </div>
       <div class="info-cell">
         <span class="info-lbl">Latest Net Salary Paid</span>
-        <span class="info-val font-mono" style="color:#15803d;">${cur} ${latestNet.toLocaleString()}</span>
+        <span class="info-val font-mono" style="color:#15803d;">${escapeHtml(cur)} ${latestNet.toLocaleString()}</span>
       </div>
       <div class="info-cell">
         <span class="info-lbl">Statement Period</span>
-        <span class="info-val" style="color:#1e3a8a;font-size:10px;">${periodTitle}</span>
+        <span class="info-val" style="color:#1e3a8a;font-size:10px;">${escapeHtml(periodTitle)}</span>
       </div>
     </div>
 
@@ -769,29 +770,29 @@ export default function EmployeeHistory() {
     <div class="signatures-row">
       <div class="sig-box">
         <div class="sig-title">Prepared By</div>
-        <div class="sig-name">${preparedByName}</div>
-        <div class="sig-sub">${preparedByRole}</div>
+        <div class="sig-name">${escapeHtml(preparedByName)}</div>
+        <div class="sig-sub">${escapeHtml(preparedByRole)}</div>
       </div>
       <div class="sig-box">
         <div class="sig-title">Employee Name</div>
-        <div class="sig-name">${employeeFullName}</div>
-        <div class="sig-sub">Position: ${targetEmp.role}</div>
+        <div class="sig-name">${escapeHtml(employeeFullName)}</div>
+        <div class="sig-sub">Position: ${escapeHtml(targetEmp.role)}</div>
       </div>
       <div class="sig-box">
         <div class="sig-title">Authorized By</div>
-        <div class="sig-name">${authorizedByName}</div>
-        <div class="sig-sub">${authorizedByRole}</div>
+        <div class="sig-name">${escapeHtml(authorizedByName)}</div>
+        <div class="sig-sub">${escapeHtml(authorizedByRole)}</div>
       </div>
       <div class="sig-box">
         <div class="sig-title">Date</div>
-        <div class="sig-name">${currentDateFormatted}</div>
+        <div class="sig-name">${escapeHtml(currentDateFormatted)}</div>
         <div class="sig-sub">Official System Timestamp</div>
       </div>
     </div>
 
     <!-- Footer -->
     <div class="footer">
-      <span>&copy; ${new Date().getFullYear()} ${companyName}. All rights reserved. Powered by MsikaFlo &middot; Indelible Technologies &middot; Generated on: ${new Date().toLocaleString()} &middot; Official Employee Payroll Record</span>
+      <span>&copy; ${new Date().getFullYear()} ${escapeHtml(companyName)}. All rights reserved. Powered by MsikaFlo &middot; Indelible Technologies &middot; Generated on: ${escapeHtml(new Date().toLocaleString())} &middot; Official Employee Payroll Record</span>
     </div>
   </div>
   <script>window.onload = function(){ window.print(); }</script>
@@ -866,10 +867,10 @@ export default function EmployeeHistory() {
         ? advList.map((r, i) => `
           <tr style="border-bottom:1px solid #f1f5f9;">
             <td style="padding:6px;color:#64748b;font-size:11px;">#${i + 1}</td>
-            <td style="padding:6px;font-size:11px;font-weight:600;">${r.date}</td>
-            <td style="padding:6px;font-size:11px;color:#b45309;font-weight:700;text-align:right;">${cur} ${r.amount.toLocaleString()}</td>
-            <td style="padding:6px;font-size:11px;color:#475569;">${r.notes || '—'}</td>
-            <td style="padding:6px;font-size:10px;color:#94a3b8;">${r.loggedBy}</td>
+            <td style="padding:6px;font-size:11px;font-weight:600;">${escapeHtml(r.date)}</td>
+            <td style="padding:6px;font-size:11px;color:#b45309;font-weight:700;text-align:right;">${escapeHtml(cur)} ${r.amount.toLocaleString()}</td>
+            <td style="padding:6px;font-size:11px;color:#475569;">${escapeHtml(r.notes || '—')}</td>
+            <td style="padding:6px;font-size:10px;color:#94a3b8;">${escapeHtml(r.loggedBy)}</td>
           </tr>
         `).join('')
         : '<tr><td colspan="5" style="padding:10px;text-align:center;color:#94a3b8;font-size:11px;">No advance payments recorded.</td></tr>';
@@ -882,12 +883,12 @@ export default function EmployeeHistory() {
             return `
             <tr style="border-bottom:1px solid #f1f5f9;">
               <td style="padding:6px;color:#64748b;font-size:11px;">#${i + 1}</td>
-              <td style="padding:6px;font-size:11px;font-weight:700;color:#1e3a8a;">${period}</td>
-              <td style="padding:6px;font-size:10.5px;color:#475569;">${r.date}</td>
-              <td style="padding:6px;font-size:11px;text-align:right;">${cur} ${gross.toLocaleString()}</td>
-              <td style="padding:6px;font-size:11px;color:${deduction > 0 ? '#b45309' : '#64748b'};text-align:right;">${deduction > 0 ? `-${cur} ${deduction.toLocaleString()}` : '—'}</td>
-              <td style="padding:6px;font-size:11px;font-weight:700;color:#15803d;text-align:right;">${cur} ${r.netPaid.toLocaleString()}</td>
-              <td style="padding:6px;font-size:11px;color:#475569;">${r.notes || '—'}</td>
+              <td style="padding:6px;font-size:11px;font-weight:700;color:#1e3a8a;">${escapeHtml(period)}</td>
+              <td style="padding:6px;font-size:10.5px;color:#475569;">${escapeHtml(r.date)}</td>
+              <td style="padding:6px;font-size:11px;text-align:right;">${escapeHtml(cur)} ${gross.toLocaleString()}</td>
+              <td style="padding:6px;font-size:11px;color:${deduction > 0 ? '#b45309' : '#64748b'};text-align:right;">${deduction > 0 ? `-${escapeHtml(cur)} ${deduction.toLocaleString()}` : '—'}</td>
+              <td style="padding:6px;font-size:11px;font-weight:700;color:#15803d;text-align:right;">${escapeHtml(cur)} ${r.netPaid.toLocaleString()}</td>
+              <td style="padding:6px;font-size:11px;color:#475569;">${escapeHtml(r.notes || '—')}</td>
             </tr>`;
           }).join('')
         : '<tr><td colspan="7" style="padding:10px;text-align:center;color:#94a3b8;font-size:11px;">No salary payments recorded.</td></tr>';
@@ -895,20 +896,20 @@ export default function EmployeeHistory() {
       container.innerHTML = `
         <div style="border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;">
           <div style="display:flex;align-items:center;gap:10px;">
-            ${settings.companyLogo ? `<img src="${settings.companyLogo}" style="max-height:42px;max-width:110px;object-fit:contain;background:#fff;padding:2px;border-radius:4px;" />` : ''}
+            ${safeMediaSrc(settings.companyLogo) ? `<img src="${safeMediaSrc(settings.companyLogo)}" style="max-height:42px;max-width:110px;object-fit:contain;background:#fff;padding:2px;border-radius:4px;" />` : ''}
             <div>
-              <h2 style="margin:0;font-size:18px;font-weight:800;color:#0f172a;">${companyName}</h2>
-              <div style="font-size:12px;font-weight:700;color:#1e3a8a;margin-top:2px;">EMPLOYEE PAYROLL HISTORY &middot; <span style="font-size:11px;color:#047857;">${periodTitle}</span></div>
+              <h2 style="margin:0;font-size:18px;font-weight:800;color:#0f172a;">${escapeHtml(companyName)}</h2>
+              <div style="font-size:12px;font-weight:700;color:#1e3a8a;margin-top:2px;">EMPLOYEE PAYROLL HISTORY &middot; <span style="font-size:11px;color:#047857;">${escapeHtml(periodTitle)}</span></div>
             </div>
           </div>
           <div style="text-align:right;">
-            <span style="display:inline-block;padding:2px 8px;background:#dbeafe;color:#1e40af;font-weight:700;font-size:11px;border-radius:10px;">${targetEmp.role}</span>
-            <div style="font-size:10px;color:#94a3b8;margin-top:2px;">ID: ${targetEmp.id}</div>
+            <span style="display:inline-block;padding:2px 8px;background:#dbeafe;color:#1e40af;font-weight:700;font-size:11px;border-radius:10px;">${escapeHtml(targetEmp.role)}</span>
+            <div style="font-size:10px;color:#94a3b8;margin-top:2px;">ID: ${escapeHtml(targetEmp.id)}</div>
           </div>
         </div>
 
         <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-bottom:14px;">
-          <div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:8px;">${targetEmp.firstName} ${targetEmp.lastName}</div>
+          <div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:8px;">${escapeHtml(targetEmp.firstName)} ${escapeHtml(targetEmp.lastName)}</div>
           <div style="display:grid;grid-template-columns:repeat(4, 1fr);gap:8px;font-size:11px;">
             <div style="background:#fff;padding:6px 8px;border-radius:6px;border:1px solid #e2e8f0;">
               <span style="font-size:9px;color:#64748b;font-weight:600;display:block;">MONTHLY SALARY</span>
@@ -1000,28 +1001,28 @@ export default function EmployeeHistory() {
         <div style="display:grid;grid-template-columns:repeat(4, 1fr);gap:8px;margin-bottom:12px;border-top:1px solid #cbd5e1;padding-top:10px;">
           <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;">
             <div style="font-size:8px;font-weight:700;color:#64748b;text-transform:uppercase;border-bottom:1px solid #e2e8f0;padding-bottom:2px;margin-bottom:3px;">Prepared By</div>
-            <div style="font-size:10.5px;font-weight:800;color:#0f172a;">${preparedByName}</div>
-            <div style="font-size:8.5px;color:#64748b;">${preparedByRole}</div>
+            <div style="font-size:10.5px;font-weight:800;color:#0f172a;">${escapeHtml(preparedByName)}</div>
+            <div style="font-size:8.5px;color:#64748b;">${escapeHtml(preparedByRole)}</div>
           </div>
           <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;">
             <div style="font-size:8px;font-weight:700;color:#64748b;text-transform:uppercase;border-bottom:1px solid #e2e8f0;padding-bottom:2px;margin-bottom:3px;">Employee Name</div>
-            <div style="font-size:10.5px;font-weight:800;color:#0f172a;">${employeeFullName}</div>
-            <div style="font-size:8.5px;color:#64748b;">Position: ${targetEmp.role}</div>
+            <div style="font-size:10.5px;font-weight:800;color:#0f172a;">${escapeHtml(employeeFullName)}</div>
+            <div style="font-size:8.5px;color:#64748b;">Position: ${escapeHtml(targetEmp.role)}</div>
           </div>
           <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;">
             <div style="font-size:8px;font-weight:700;color:#64748b;text-transform:uppercase;border-bottom:1px solid #e2e8f0;padding-bottom:2px;margin-bottom:3px;">Authorized By</div>
-            <div style="font-size:10.5px;font-weight:800;color:#0f172a;">${authorizedByName}</div>
-            <div style="font-size:8.5px;color:#64748b;">${authorizedByRole}</div>
+            <div style="font-size:10.5px;font-weight:800;color:#0f172a;">${escapeHtml(authorizedByName)}</div>
+            <div style="font-size:8.5px;color:#64748b;">${escapeHtml(authorizedByRole)}</div>
           </div>
           <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;">
             <div style="font-size:8px;font-weight:700;color:#64748b;text-transform:uppercase;border-bottom:1px solid #e2e8f0;padding-bottom:2px;margin-bottom:3px;">Date</div>
-            <div style="font-size:10.5px;font-weight:800;color:#0f172a;">${currentDateFormatted}</div>
+            <div style="font-size:10.5px;font-weight:800;color:#0f172a;">${escapeHtml(currentDateFormatted)}</div>
             <div style="font-size:8.5px;color:#64748b;">Official Timestamp</div>
           </div>
         </div>
 
         <div style="border-top:1px solid #e2e8f0;padding-top:7px;font-size:9px;color:#94a3b8;text-align:center;">
-          &copy; ${new Date().getFullYear()} ${companyName}. All rights reserved. Powered by MsikaFlo &middot; Indelible Technologies &middot; Generated on ${new Date().toLocaleString()} &middot; Official Employee Payroll Record
+          &copy; ${new Date().getFullYear()} ${escapeHtml(companyName)}. All rights reserved. Powered by MsikaFlo &middot; Indelible Technologies &middot; Generated on ${escapeHtml(new Date().toLocaleString())} &middot; Official Employee Payroll Record
         </div>
       `;
 

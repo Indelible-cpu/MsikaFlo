@@ -83,6 +83,7 @@ const mockEnv = {
   RP_NAME: 'MsikaFlo',
   EXPECTED_ORIGIN: 'https://jefinvestment-e1fc1.web.app',
   FIREBASE_PROJECT_ID: 'jefinvestment-e1fc1',
+  ALLOW_LOCALHOST_ORIGINS: 'true',
   FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({
     client_email: 'test@example.com',
     private_key: 'dummy',
@@ -159,7 +160,7 @@ async function runTests() {
     console.log('✓ Test 4 Passed: Empty email rejected with 400');
   }
 
-  // Test 5: Auth Options for Unregistered Email
+  // Test 5: Auth Options Prevents Account Enumeration on Unregistered Email
   {
     const req = new Request('http://worker.internal/v1/auth/options', {
       method: 'POST',
@@ -167,10 +168,10 @@ async function runTests() {
       body: JSON.stringify({ email: 'nobody@msikaflo.com' })
     });
     const res = await worker.fetch(req, mockEnv);
-    assert.equal(res.status, 404);
+    assert.equal(res.status, 200);
     const body = await res.json();
-    assert.equal(body.error, 'No passkey is registered for this email address.');
-    console.log('✓ Test 5 Passed: Unregistered email returns 404');
+    assert.ok(body.options && body.challengeId && body.challengeId.startsWith('noop_'));
+    console.log('✓ Test 5 Passed: Unregistered email returns uniform decoy options (no account enumeration)');
   }
 
   // Test 6: Rate Limiting Enforcement
@@ -298,6 +299,7 @@ async function runTests() {
       entitlements: { mapValue: { fields: { passkeysEnabled: { booleanValue: false } } } },
     };
 
+    let mockAuthDisabled = false;
     const origFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -306,6 +308,16 @@ async function runTests() {
       }
       if (urlStr === 'https://oauth2.googleapis.com/token') {
         return new Response(JSON.stringify({ access_token: 'mock-tok', expires_in: 3600 }), { status: 200 });
+      }
+      if (urlStr.endsWith('/accounts:lookup')) {
+        return new Response(JSON.stringify({
+          users: [{
+            localId: 'uid_t1_admin',
+            email: 'admin@t1.com',
+            disabled: mockAuthDisabled,
+            customAttributes: JSON.stringify({ tenantId: 't_plan_test', role: 'ADMIN', isSuperAdmin: false }),
+          }],
+        }), { status: 200 });
       }
       if (urlStr.endsWith('/documents/tenants/t_plan_test/users/uid_t1_admin')) {
         return new Response(JSON.stringify({
@@ -361,7 +373,24 @@ async function runTests() {
         headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${idToken}` },
       }), pkEnv);
       assert.equal(okRes.status, 200);
-      console.log('✓ Test 9 Passed: passkeysEnabled plan gate & expired trial rejection verified');
+
+      // Disabled Firebase Auth user rejected on passkey registration
+      mockAuthDisabled = true;
+      const disabledRes = await worker.fetch(new Request('http://worker.internal/v1/register/options', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${idToken}` },
+      }), pkEnv);
+      assert.equal(disabledRes.status, 400);
+      assert.match((await disabledRes.json()).error, /disabled/i);
+
+      // Localhost origin blocked when ALLOW_LOCALHOST_ORIGINS is omitted/false
+      const prodLocalRes = await worker.fetch(new Request('http://worker.internal/v1/auth/options', {
+        method: 'POST',
+        headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@t1.com' }),
+      }), { ...pkEnv, ALLOW_LOCALHOST_ORIGINS: 'false' });
+      assert.equal(prodLocalRes.status, 403);
+      console.log('✓ Test 9 Passed: passkeysEnabled plan gate, expired trial, disabled Auth user & localhost prod gate verified');
     } finally {
       globalThis.fetch = origFetch;
     }

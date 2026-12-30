@@ -8,6 +8,9 @@ on:
     - cron: '52 21 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: msikaflo-daily-backup
   cancel-in-progress: false
@@ -32,6 +35,7 @@ jobs:
         working-directory: saas-worker
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JEFINVESTMENT }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
           BACKUP_OUT_DIR: ./daily-backup-out
           BACKUP_SOURCE: github-actions-2340-cat
         run: |
@@ -41,12 +45,24 @@ jobs:
             npm run backup-tenants
           fi
 
+      - name: Verify Backup Checksums & Decryption Integrity
+        if: success()
+        working-directory: saas-worker
+        env:
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          if [ -d "./daily-backup-out" ] && [ -f "./daily-backup-out/_manifest.json" ]; then
+            npm run verify-backup -- ./daily-backup-out
+          fi
+
       - name: Compress & Upload 90-Day Backup Artifact
         if: success()
         run: |
           if [ -d "saas-worker/daily-backup-out" ]; then
             DATE_CAT=$(TZ="Africa/Blantyre" date +"%Y-%m-%d")
-            tar -czf "msikaflo-backup-${DATE_CAT}-${{ github.run_id }}.tar.gz" -C saas-worker/daily-backup-out .
+            ARCHIVE="msikaflo-backup-${DATE_CAT}-${{ github.run_id }}.tar.gz"
+            tar -czf "$ARCHIVE" -C saas-worker/daily-backup-out .
+            echo "ARCHIVE_NAME=$ARCHIVE" >> $GITHUB_ENV
             echo "HAS_BACKUP=true" >> $GITHUB_ENV
           else
             echo "HAS_BACKUP=false" >> $GITHUB_ENV
@@ -58,6 +74,39 @@ jobs:
           name: msikaflo-daily-backup-${{ github.run_number }}
           path: msikaflo-backup-*.tar.gz
           retention-days: 90
+
+      - name: Replicate Encrypted Snapshot Outside GitHub (Cloudflare R2 Free Tier)
+        if: success() && env.HAS_BACKUP == 'true' && secrets.R2_BACKUP_BUCKET != ''
+        working-directory: saas-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_BACKUP_BUCKET: ${{ secrets.R2_BACKUP_BUCKET }}
+        run: |
+          npx wrangler r2 object put "${R2_BACKUP_BUCKET}/daily/${{ env.ARCHIVE_NAME }}" --file "../${{ env.ARCHIVE_NAME }}" --remote
+
+      - name: Alert Security Admin on Backup Failure
+        if: failure() && secrets.RESEND_API_KEY != ''
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          ADMIN_EMAIL: ${{ secrets.SECURITY_ALERT_EMAIL || 'indelibletechnologiesmw@gmail.com' }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM || 'MsikaFlo Security <onboarding@resend.dev>' }}
+        run: |
+          node -e '
+            fetch("https://api.resend.com/emails", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from: process.env.EMAIL_FROM,
+                to: [process.env.ADMIN_EMAIL],
+                subject: "[MsikaFlo CRITICAL] Daily Tenant Backup Workflow Failed",
+                html: `<p>Daily Tenant Backup run #${process.env.GITHUB_RUN_NUMBER} failed. Inspect GitHub Actions immediately.</p>`,
+              }),
+            });
+          '
 
       - name: Cleanup Backup Workspace
         if: always()

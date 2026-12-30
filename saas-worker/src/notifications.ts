@@ -1,4 +1,5 @@
 import type { CustomerNotificationRecord } from './types';
+import { escapeHtml } from './security';
 
 function formatMoney(amount: number, currency: string): string {
   return `${currency || 'MWK'} ${Number(amount || 0).toLocaleString()}`;
@@ -136,7 +137,7 @@ MsikaFlo – Powered by Indelible Technologies.`;
         createdAt: params.activatedAtMs,
       },
       emailSubject: title,
-      emailHtml: `<div style="font-family:sans-serif;line-height:1.6;color:#0f172a"><h2>${title}</h2><pre style="white-space:pre-wrap;font-family:inherit">${message}</pre></div>`,
+      emailHtml: `<div style="font-family:sans-serif;line-height:1.6;color:#0f172a"><h2>${escapeHtml(title)}</h2><pre style="white-space:pre-wrap;font-family:inherit">${escapeHtml(message)}</pre></div>`,
     };
   }
 
@@ -189,7 +190,7 @@ MsikaFlo – Powered by Indelible Technologies.`;
         createdAt: params.activatedAtMs,
       },
       emailSubject: title,
-      emailHtml: `<div style="font-family:sans-serif;line-height:1.6;color:#0f172a"><h2>${title}</h2><pre style="white-space:pre-wrap;font-family:inherit">${message}</pre></div>`,
+      emailHtml: `<div style="font-family:sans-serif;line-height:1.6;color:#0f172a"><h2>${escapeHtml(title)}</h2><pre style="white-space:pre-wrap;font-family:inherit">${escapeHtml(message)}</pre></div>`,
     };
   }
 
@@ -241,7 +242,7 @@ MsikaFlo – Powered by Indelible Technologies.`;
       createdAt: params.activatedAtMs,
     },
     emailSubject: title,
-    emailHtml: `<div style="font-family:sans-serif;line-height:1.6;color:#0f172a"><h2>${title}</h2><pre style="white-space:pre-wrap;font-family:inherit">${message}</pre></div>`,
+    emailHtml: `<div style="font-family:sans-serif;line-height:1.6;color:#0f172a"><h2>${escapeHtml(title)}</h2><pre style="white-space:pre-wrap;font-family:inherit">${escapeHtml(message)}</pre></div>`,
   };
 }
 
@@ -291,6 +292,6 @@ Your plan has not been activated.`;
       createdAt: nowMs,
     },
     emailSubject: `MsikaFlo — ${title} (Ref: ${params.paymentReference})`,
-    emailHtml: `<div style="font-family:sans-serif;line-height:1.6;color:#0f172a"><h2>${title}</h2><pre style="white-space:pre-wrap;font-family:inherit">${message}</pre></div>`,
+    emailHtml: `<div style="font-family:sans-serif;line-height:1.6;color:#0f172a"><h2>${escapeHtml(title)}</h2><pre style="white-space:pre-wrap;font-family:inherit">${escapeHtml(message)}</pre></div>`,
   };
 }
