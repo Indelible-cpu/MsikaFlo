@@ -60,14 +60,18 @@ jobs:
           retention-days: 14
 
       - name: Replicate Encrypted Incremental Snapshot to Cloudflare R2
-        if: success() && secrets.R2_BACKUP_BUCKET != ''
+        if: success()
         working-directory: saas-worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           R2_BACKUP_BUCKET: ${{ secrets.R2_BACKUP_BUCKET }}
         run: |
-          npx wrangler r2 object put "${R2_BACKUP_BUCKET}/incremental/${{ env.ARCHIVE_NAME }}" --file "../${{ env.ARCHIVE_NAME }}" --remote
+          if [ -n "${R2_BACKUP_BUCKET}" ]; then
+            npx wrangler r2 object put "${R2_BACKUP_BUCKET}/incremental/${{ env.ARCHIVE_NAME }}" --file "../${{ env.ARCHIVE_NAME }}" --remote
+          else
+            echo "R2_BACKUP_BUCKET not configured; skipping optional R2 replication."
+          fi
 
       - name: Cleanup Temporary Backup Files
         if: always()
