@@ -829,14 +829,17 @@ const playSound = (type: 'success' | 'error') => {
           {/* Category Tabs & Quick Action Rows */}
           {/* Mobile View: 2 structured non-scrollable rows without truncation */}
           <div className="flex flex-col gap-1.5 mb-3 md:hidden">
-            {/* Row 1: Product Categories - 4 equal columns wrapping cleanly */}
-            <div className="flex w-full items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1">
+            {/* All product categories fit in one responsive row without horizontal scrolling. */}
+            <div
+              className="grid w-full items-stretch gap-1"
+              style={{ gridTemplateColumns: `repeat(${Math.max(categories.length, 1)}, minmax(0, 1fr))` }}
+            >
               {categories.map(c => (
                 <button
                   key={c}
                   type="button"
                   onClick={() => setCatFilter(c)}
-                  className={`shrink-0 py-2 px-3 text-center rounded-xl text-[11px] xs:text-xs font-semibold leading-tight transition min-h-[38px] ${
+                  className={`min-w-0 w-full px-0.5 py-2 text-center rounded-xl text-[10px] xs:text-[11px] font-semibold leading-tight transition min-h-[38px] break-words ${
                     catFilter === c
                       ? 'bg-primary text-white shadow-xs'
                       : 'bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-200/60'
