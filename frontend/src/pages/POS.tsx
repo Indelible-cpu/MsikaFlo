@@ -1063,10 +1063,6 @@ const playSound = (type: 'success' | 'error') => {
                 const isOverStock = Number.isFinite(maxAllowedQty) && item.quantity > maxAllowedQty;
                 const isAtStockLimit = Number.isFinite(maxAllowedQty) && item.quantity >= maxAllowedQty;
                 const itemIssue = cartModeCheck.issues.find((iss) => iss.itemId === item.id);
-                const canQuickSetMin =
-                  itemIssue?.reason === 'BELOW_MIN_WHOLESALE_QTY' &&
-                  itemIssue.minQty !== undefined &&
-                  (!Number.isFinite(maxAllowedQty) || maxAllowedQty >= itemIssue.minQty);
                 return (
                 <div key={item.id} className={`flex justify-between items-start border-b pb-4 ${isOverStock || (itemIssue && itemIssue.reason !== 'BELOW_MIN_WHOLESALE_QTY') ? 'bg-red-50/80 -mx-2 px-2 py-2 rounded-lg border-red-200' : ''}`}>
                   <div className="flex-1">
@@ -1083,18 +1079,6 @@ const playSound = (type: 'success' | 'error') => {
                           <div className="text-[11px] font-semibold text-red-700">
                             {itemIssue.message}
                           </div>
-                        )}
-                        {canQuickSetMin && itemIssue.minQty && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const res = cart.updateQuantity(item.id, itemIssue.minQty!);
-                              if (!res.ok) toast.error('Cannot set minimum quantity', { description: res.error });
-                            }}
-                            className="text-[11px] font-bold px-2 py-0.5 rounded bg-indigo-600 text-white hover:bg-indigo-700 transition"
-                          >
-                            Set Qty to {itemIssue.minQty}
-                          </button>
                         )}
                       </div>
                     )}
