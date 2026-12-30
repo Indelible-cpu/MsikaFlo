@@ -1626,11 +1626,15 @@ export default {
 
       if (url.pathname === '/v1/tenant/notifications' && request.method === 'GET') {
         const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
-        const list = (await fsListAllDocs<CustomerNotificationRecord>(
+        const nowMs = Date.now();
+        const stored = await fsListAllDocs<CustomerNotificationRecord>(
           env,
           `tenants/${caller.tenantId}/notifications`,
           250,
-        ).catch(() => []))
+        ).catch(() => []);
+        // Expired scheduled system notices must not be returned to any device/session.
+        const list = stored
+          .filter((n) => n.type !== 'SYSTEM_UPDATE_NOTICE' || !Number(n.expiresAt || 0) || Number(n.expiresAt) > nowMs)
           .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
         return jsonResponse(request, env, {
           notifications: list,
