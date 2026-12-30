@@ -252,6 +252,7 @@ export interface CustomerNotificationRecord {
   readAt?: number | null;
   emailSent?: boolean;
   createdAt: number;
+  expiresAt?: number;
 }
 
 export interface VerifiedFirebaseUser {
@@ -365,6 +366,7 @@ export interface SystemUpdateNoticeRecord {
   status: 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
   publishedBy: string;
   createdAt: number;
+  expiresAt?: number;
   updatedAt: number;
   completedAt?: number | null;
   completedBy?: string;
