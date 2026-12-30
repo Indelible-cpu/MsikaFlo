@@ -1076,17 +1076,28 @@ export default function Layout() {
       return true;
     });
   }, [customerNotifications, isPlatformAdminOnly, isAdmin, tenantCtx?.tenantId]);
-  // System-update notices remain available in the notification centre until acknowledged,
-  // but stop contributing to the unread badge once their scheduled window has ended.
+  // Re-render at the nearest system-notice expiry so the item disappears immediately
+  // even when Firestore's notification snapshot remains cached on this device.
   useEffect(() => {
-    if (!liveSystemNotice?.id) return;
-    const expiresAt = Number(liveSystemNotice.scheduledStartAt || 0) +
-      Math.max(1, Number(liveSystemNotice.durationMinutes) || 15) * 60 * 1000;
-    const remaining = expiresAt - Date.now();
-    if (remaining <= 0) return;
-    const timer = window.setTimeout(() => setSystemNoticeBadgeTick((tick) => tick + 1), remaining + 25);
+    const now = Date.now();
+    const expiries = customerNotifications
+      .filter((n) => n.type === 'SYSTEM_UPDATE_NOTICE')
+      .map((n) => Number(n.expiresAt || (Number(n.createdAt || 0) + 15 * 60 * 1000)))
+      .filter((expiresAt) => expiresAt > now);
+    if (liveSystemNotice?.id) {
+      expiries.push(
+        Number(liveSystemNotice.scheduledStartAt || 0) +
+        Math.max(1, Number(liveSystemNotice.durationMinutes) || 15) * 60 * 1000,
+      );
+    }
+    if (expiries.length === 0) return;
+    const nextExpiry = Math.min(...expiries);
+    const timer = window.setTimeout(
+      () => setSystemNoticeBadgeTick((tick) => tick + 1),
+      Math.max(25, nextExpiry - now + 25),
+    );
     return () => window.clearTimeout(timer);
-  }, [liveSystemNotice]);
+  }, [customerNotifications, liveSystemNotice]);
 
   const systemNoticeWithinWindow = Boolean(
     liveSystemNotice?.id && Date.now() < (
