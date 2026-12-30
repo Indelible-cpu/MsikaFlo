@@ -1601,22 +1601,8 @@ const playSound = (type: 'success' | 'error') => {
       {modeSwitchPreview && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={() => setModeSwitchPreview(null)}>
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border" onClick={e => e.stopPropagation()}>
-            <div className="p-4 border-b bg-gray-50 flex items-center justify-between">
-              <div className="flex items-center gap-2 font-bold text-gray-900">
-                <ArrowRightLeft size={18} className="text-indigo-600" />
-                <span>Switch to {modeSwitchPreview.targetMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'} Mode?</span>
-              </div>
-              <button onClick={() => setModeSwitchPreview(null)} className="text-gray-400 hover:text-gray-600 p-1 rounded-full">
-                <X size={18} />
-              </button>
-            </div>
-
             <div className="p-5 space-y-4 text-sm">
-              <p className="text-gray-600">
-                Switching modes will recalculate prices for all items currently in your cart.
-              </p>
-
-              <div className="grid grid-cols-2 gap-3 bg-gray-50 border rounded-xl p-3">
+              <div className="grid grid-cols-2 gap-3 bg-gray-50 border rounded-xl p-4">
                 <div>
                   <div className="text-[11px] uppercase font-semibold text-gray-500">Current Total</div>
                   <div className="font-bold text-gray-800">{settings.currency} {modeSwitchPreview.currentTotal.toLocaleString()}</div>
@@ -1667,7 +1653,7 @@ const playSound = (type: 'success' | 'error') => {
                 onClick={handleConfirmModeSwitch}
                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold transition shadow-sm"
               >
-                Confirm &amp; Recalculate
+                Switch to {modeSwitchPreview.targetMode === 'WHOLESALE' ? 'Wholesale' : 'Retail'}
               </button>
             </div>
           </div>
