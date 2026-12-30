@@ -1626,11 +1626,13 @@ export default {
 
       if (url.pathname === '/v1/tenant/notifications' && request.method === 'GET') {
         const { caller } = await verifyLiveRequestSession(request, env, { requireTenant: true });
+        const nowMs = Date.now();
         const list = (await fsListAllDocs<CustomerNotificationRecord>(
           env,
           `tenants/${caller.tenantId}/notifications`,
           250,
         ).catch(() => []))
+          .filter((n) => n.type !== 'SYSTEM_UPDATE_NOTICE' || Number(n.expiresAt || (Number(n.createdAt || 0) + 15 * 60 * 1000)) > nowMs)
           .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
         return jsonResponse(request, env, {
           notifications: list,
@@ -1679,6 +1681,11 @@ export default {
         ).catch(() => null);
         if (!activeDoc || activeDoc.status !== 'ACTIVE' || !activeDoc.id) {
           return jsonResponse(request, env, { activeNotice: null, acknowledged: false });
+        }
+        const noticeExpiresAt = Number(activeDoc.scheduledStartAt || 0) +
+          Math.max(1, Number(activeDoc.durationMinutes) || 15) * 60 * 1000;
+        if (Date.now() >= noticeExpiresAt) {
+          return jsonResponse(request, env, { activeNotice: null, acknowledged: false, expired: true });
         }
         const ack = await fsGetDoc<SystemNoticeAcknowledgementRecord>(
           env,
@@ -5695,6 +5702,7 @@ export default {
             scheduledTimeLabel,
             durationMinutes,
             durationLabel,
+            expiresAt: scheduledStartAt + durationMinutes * 60 * 1000,
             usabilityMode,
             canContinueUsing,
             usabilityGuidance,
@@ -5742,6 +5750,7 @@ export default {
                 read: false,
                 readAt: null,
                 createdAt: nowMs,
+                expiresAt: scheduledStartAt + durationMinutes * 60 * 1000,
               },
               createOnly: false,
             }));
