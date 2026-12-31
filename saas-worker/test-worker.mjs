@@ -2217,9 +2217,25 @@ async function runTests() {
       const p1 = await worker.fetch(new Request('http://worker.internal/v1/tenant/products', {
         method: 'POST',
         headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: 'prod_sec_1', name: 'Sugar 1kg', sellingPrice: 3200, costPrice: 2500, stock: 10 }),
+        body: JSON.stringify({ id: 'prod_sec_1', name: 'Sugar 1kg', sku: 'SUG-001', sellingPrice: 3200, costPrice: 2500, stock: 10 }),
       }), realEnv);
       assert.equal(p1.status, 201);
+
+      const duplicateName = await worker.fetch(new Request('http://worker.internal/v1/tenant/products', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'prod_sec_duplicate_name', name: 'sugar 1KG', sellingPrice: 3200, costPrice: 2500, stock: 1 }),
+      }), realEnv);
+      assert.equal(duplicateName.status, 409);
+      assert.equal((await duplicateName.json()).code, 'DUPLICATE_PRODUCT_NAME');
+
+      const duplicateSku = await worker.fetch(new Request('http://worker.internal/v1/tenant/products', {
+        method: 'POST',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'prod_sec_duplicate_sku', name: 'Brown Sugar', sku: 'sug-001', sellingPrice: 3300, costPrice: 2600, stock: 1 }),
+      }), realEnv);
+      assert.equal(duplicateSku.status, 409);
+      assert.equal((await duplicateSku.json()).code, 'DUPLICATE_PRODUCT_SKU');
 
       const p2 = await worker.fetch(new Request('http://worker.internal/v1/tenant/products', {
         method: 'POST',
