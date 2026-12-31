@@ -3581,7 +3581,7 @@ export default {
         );
         if (duplicateName) {
           return jsonResponse(request, env, {
-            error: `A product named "${name}" already exists. Select the existing product and update its stock instead of creating another record.`,
+            error: 'Product already saved.',
             code: 'DUPLICATE_PRODUCT_NAME',
           }, 409);
         }
@@ -3591,7 +3591,7 @@ export default {
           );
           if (duplicateSku) {
             return jsonResponse(request, env, {
-              error: `SKU "${sku}" is already assigned to "${String(duplicateSku.name || 'another product')}".`,
+              error: 'Product already saved.',
               code: 'DUPLICATE_PRODUCT_SKU',
             }, 409);
           }
