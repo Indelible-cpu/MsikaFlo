@@ -3571,12 +3571,35 @@ export default {
           return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
         }
         const existingProducts = await fsListAllDocs<any>(env, `tenants/${caller.tenantId}/products`, 15000);
+        const body = await readJsonBody<Record<string, any>>(request, 512 * 1024);
+        const name = String(body.name || '').trim().slice(0, 160);
+        const normalizedName = name.toLocaleLowerCase();
+        const sku = String(body.sku || '').trim();
+        const normalizedSku = sku.toLocaleLowerCase();
+        const duplicateName = existingProducts.find((item: any) =>
+          String(item.name || '').trim().toLocaleLowerCase() === normalizedName
+        );
+        if (duplicateName) {
+          return jsonResponse(request, env, {
+            error: `A product named "${name}" already exists. Select the existing product and update its stock instead of creating another record.`,
+            code: 'DUPLICATE_PRODUCT_NAME',
+          }, 409);
+        }
+        if (normalizedSku) {
+          const duplicateSku = existingProducts.find((item: any) =>
+            String(item.sku || '').trim().toLocaleLowerCase() === normalizedSku
+          );
+          if (duplicateSku) {
+            return jsonResponse(request, env, {
+              error: `SKU "${sku}" is already assigned to "${String(duplicateSku.name || 'another product')}".`,
+              code: 'DUPLICATE_PRODUCT_SKU',
+            }, 409);
+          }
+        }
         const maxProducts = Number(tenant.entitlements?.maxProducts || 300);
         if (existingProducts.length >= maxProducts) {
           return jsonResponse(request, env, { error: `Product limit reached (${maxProducts}) for your ${tenant.packageId} plan.` }, 403);
         }
-        const body = await readJsonBody<Record<string, any>>(request, 512 * 1024);
-        const name = String(body.name || '').trim().slice(0, 160);
         const isService = Boolean(body.isService);
         const isEquipment = Boolean(body.isEquipment);
         const retailAvailable = isEquipment ? false : (isService ? true : body.retailAvailable !== false);
