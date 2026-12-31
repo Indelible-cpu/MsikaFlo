@@ -227,7 +227,7 @@ export const useProductStore = create<ProductState>()(
           }
         }
 
-        addDoc(tenantCollection('products'), payload).catch((e) => console.warn('Offline write deferred or failed:', e));
+        await addDoc(tenantCollection('products'), payload);
       },
 
       updateProduct: async (product) => {
