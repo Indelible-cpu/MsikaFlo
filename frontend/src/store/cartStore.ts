@@ -161,13 +161,13 @@ export const useProductStore = create<ProductState>()(
 
         const existingName = currentProducts.find((p) => p.name.trim().toLowerCase() === nameLower);
         if (existingName) {
-          throw new Error(`An item named "${product.name.trim()}" already exists.`);
+          throw new Error('Product already saved.');
         }
 
         if (skuLower) {
           const existingSku = currentProducts.find((p) => p.sku.trim().toLowerCase() === skuLower);
           if (existingSku) {
-            throw new Error(`SKU "${product.sku.trim()}" is already assigned to "${existingSku.name}".`);
+            throw new Error('Product already saved.');
           }
         }
 
