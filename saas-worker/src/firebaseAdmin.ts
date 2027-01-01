@@ -413,7 +413,7 @@ export async function fsQueryLessThanInCollection<T = Record<string, any>>(
   limit = 10000,
 ): Promise<Array<T & { id: string }>> {
   const { accessToken } = await getAdminAccessToken(env);
-  const cleanParent = parentPath.replace(/^\\/+|\\/+$/g, '');
+  const cleanParent = parentPath;
   const parent = `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${cleanParent}`;
   const url = `https://firestore.googleapis.com/v1/${parent}:runQuery`;
   const res = await upstreamFetch(
