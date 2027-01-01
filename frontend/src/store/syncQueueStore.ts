@@ -445,44 +445,59 @@ async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success:
       if (!auth.currentUser) {
         return { id: sale.id, success: false, error: 'Authentication required' };
       }
-      const token = await auth.currentUser.getIdToken();
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9000);
-      try {
-        const res = await fetch(`${SAAS_API_URL}/v1/tenant/sales`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ saleId: sale.id, sale: cleanData }),
-          signal: controller.signal,
-        });
-        const body = await res.json().catch(() => ({}));
-        if (res.ok) {
-          return { id: sale.id, success: true };
+      let token = await auth.currentUser.getIdToken();
+      const postSale = async (authToken: string) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 9000);
+        try {
+          return await fetch(`${SAAS_API_URL}/v1/tenant/sales`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({ saleId: sale.id, sale: cleanData }),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
         }
-        if (res.status === 409 && body?.error === 'INSUFFICIENT_STOCK') {
-          return {
-            id: sale.id,
-            success: false,
-            conflict: true,
-            rejected: true,
-            error: body?.message || 'Insufficient stock to complete sale.',
-          };
+      };
+
+      let res = await postSale(token);
+      if (res.status === 401) {
+        try {
+          token = await auth.currentUser.getIdToken(true);
+          res = await postSale(token);
+        } catch {
+          // Keep original 401 response if forced token refresh fails
         }
-        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-          return {
-            id: sale.id,
-            success: false,
-            rejected: true,
-            error: body?.message || body?.error || 'Sale rejected by server.',
-          };
-        }
-        return { id: sale.id, success: false, error: body?.message || body?.error || `Server error (${res.status})` };
-      } finally {
-        clearTimeout(timer);
       }
+      const body = await res.json().catch(() => ({}));
+      if (res.ok) {
+        return { id: sale.id, success: true };
+      }
+      if (res.status === 409 && body?.error === 'INSUFFICIENT_STOCK') {
+        return {
+          id: sale.id,
+          success: false,
+          conflict: true,
+          rejected: true,
+          error: body?.message || 'Insufficient stock to complete sale.',
+        };
+      }
+      if (body?.retryable === true || res.status === 401 || res.status === 408 || res.status === 429 || res.status >= 500) {
+        return { id: sale.id, success: false, error: body?.message || body?.error || `Temporary server error (${res.status})` };
+      }
+      if (res.status >= 400 && res.status < 500) {
+        return {
+          id: sale.id,
+          success: false,
+          rejected: true,
+          error: body?.message || body?.error || 'Sale rejected by server.',
+        };
+      }
+      return { id: sale.id, success: false, error: body?.message || body?.error || `Server error (${res.status})` };
     }
 
     await withTimeout(setDoc(saleRef, cleanData, { merge: true }), 7000, 'setDoc');

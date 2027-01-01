@@ -69,6 +69,27 @@ function SaleDetailModal({ sale, onClose, isAdmin, onUpdateStatus, onViewReceipt
 }) {
   const settings = useSettingsStore();
   const [confirmAction, setConfirmAction] = useState<'refunded' | 'voided' | null>(null);
+  const [retryingSync, setRetryingSync] = useState(false);
+
+  const handleRetrySync = async () => {
+    if (retryingSync) return;
+    setRetryingSync(true);
+    try {
+      const { saveSaleToOfflineBackup, useSyncQueueStore } = await import('../store/syncQueueStore');
+      saveSaleToOfflineBackup(sale.id, sale);
+      const res = await useSyncQueueStore.getState().syncSaleNowWithResult(sale.id, { archiveOnReject: true });
+      if (res.success) {
+        toast.success(`Sale ${sale.invoiceNumber} synced to cloud.`);
+        onClose();
+      } else {
+        toast.error(res.error || 'Could not sync sale yet. It remains saved locally.');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Retry failed.');
+    } finally {
+      setRetryingSync(false);
+    }
+  };
 
   const profit = (sale as any).profit !== undefined
     ? (sale as any).profit
@@ -266,11 +287,33 @@ function SaleDetailModal({ sale, onClose, isAdmin, onUpdateStatus, onViewReceipt
           )}
 
           {/* Sync status */}
-          <div className="flex items-center gap-2 text-xs font-semibold">
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold">
             {sale.syncStatus === 'synced' ? (
               <span className="text-green-600 dark:text-green-400 flex items-center gap-1.5"><Wifi size={14} className="text-green-500 shrink-0" /> Confirmed synced to cloud database</span>
+            ) : sale.syncStatus === 'conflict' ? (
+              <>
+                <span className="text-red-600 dark:text-red-400 flex items-center gap-1.5"><WifiOff size={14} className="text-red-500 shrink-0" /> Cloud sync rejected or conflicted — saved locally only</span>
+                <button
+                  type="button"
+                  onClick={handleRetrySync}
+                  disabled={retryingSync}
+                  className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <CloudUpload size={12} /> {retryingSync ? 'Syncing...' : 'Retry Sync'}
+                </button>
+              </>
             ) : (
-              <span className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 animate-pulse"><WifiOff size={14} className="text-amber-500 shrink-0" /> Saved locally on this device — awaiting cloud sync</span>
+              <>
+                <span className="text-amber-600 dark:text-amber-400 flex items-center gap-1.5 animate-pulse"><WifiOff size={14} className="text-amber-500 shrink-0" /> Saved locally on this device — awaiting cloud sync</span>
+                <button
+                  type="button"
+                  onClick={handleRetrySync}
+                  disabled={retryingSync}
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <CloudUpload size={12} /> {retryingSync ? 'Syncing...' : 'Retry Sync'}
+                </button>
+              </>
             )}
           </div>
 
@@ -688,6 +731,10 @@ export default function Sales() {
                         {sale.syncStatus === 'pending' ? (
                           <span className="ml-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800 animate-pulse" title="Recorded offline, pending cloud sync">
                             <WifiOff size={10} /> Pending Sync
+                          </span>
+                        ) : sale.syncStatus === 'conflict' ? (
+                          <span className="ml-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-700 border border-red-300 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800" title="Cloud sync failed or rejected — click to inspect and retry">
+                            <WifiOff size={10} /> Sync Failed
                           </span>
                         ) : (
                           <span className="ml-2 inline-flex items-center gap-0.5 text-[10px] text-green-600 dark:text-green-400 opacity-60 hover:opacity-100 transition" title="Confirmed synced to cloud">

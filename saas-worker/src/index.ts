@@ -23,6 +23,7 @@ import {
   fsSetDoc,
   FsTxConflictError,
   sendFcmMessages,
+  UpstreamServiceError,
   verifyFirebaseIdToken,
 } from './firebaseAdmin';
 import { signOfflineLease } from './lease';
@@ -383,7 +384,15 @@ async function verifyLiveRequestSession(
   let callerUser: Record<string, any> | null = null;
   let liveRole: UserRole = (caller.role || 'CASHIER') as UserRole;
   if (caller.tenantId) {
-    callerUser = await fsGetDoc<Record<string, any>>(env, `tenants/${caller.tenantId}/users/${caller.uid}`).catch(() => null);
+    try {
+      callerUser = await fsGetDoc<Record<string, any>>(env, `tenants/${caller.tenantId}/users/${caller.uid}`);
+    } catch (err) {
+      if (options.allowMissingTenantUserDoc) {
+        callerUser = null;
+      } else {
+        throw err;
+      }
+    }
     if (!options.allowMissingTenantUserDoc) {
       if (!callerUser || callerUser.isSuspended === true || callerUser.isActive === false) {
         throw new HttpError(403, 'Your staff account is inactive or suspended.');
@@ -5995,6 +6004,13 @@ export default {
     } catch (err: any) {
       if (err instanceof HttpError) {
         return jsonResponse(request, env, { error: sanitizeClientError(err) }, err.status);
+      }
+      if (err instanceof UpstreamServiceError) {
+        const msg =
+          err.status === 429
+            ? 'Server database capacity temporarily reached. Please retry in a moment.'
+            : 'Database service is temporarily unavailable. Please retry shortly.';
+        return jsonResponse(request, env, { error: msg, retryable: true }, err.status);
       }
       return jsonResponse(request, env, { error: sanitizeClientError(err, 'Unexpected server error.') }, 400);
     }

@@ -13,6 +13,33 @@ const firebaseKeys = createRemoteJWKSet(
 
 let cachedToken: { token: string; exp: number; projectId: string } | null = null;
 
+export class UpstreamServiceError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'UpstreamServiceError';
+    this.status = status;
+  }
+}
+
+function throwFirestoreError(action: string, status: number, bodyText: string): never {
+  if (status === 429 || bodyText.includes('RESOURCE_EXHAUSTED')) {
+    throw new UpstreamServiceError(429, `Firestore ${action} quota exceeded (${status}): ${bodyText}`);
+  }
+  if (status >= 500 || status === 408) {
+    throw new UpstreamServiceError(503, `Firestore ${action} unavailable (${status}): ${bodyText}`);
+  }
+  throw new Error(`Firestore ${action} failed (${status}): ${bodyText}`);
+}
+
+async function upstreamFetch(url: string, init?: RequestInit, action = 'request'): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err: any) {
+    throw new UpstreamServiceError(503, `Upstream ${action} network error: ${err?.message || String(err)}`);
+  }
+}
+
 export function parseServiceAccount(raw: string): ServiceAccount {
   let parsed: any;
   try {
@@ -53,15 +80,28 @@ export async function getAdminAccessToken(env: Env): Promise<{ accessToken: stri
     .setExpirationTime('1h')
     .sign(key);
 
-  const res = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
-    }),
-  });
-  if (!res.ok) throw new Error(`Google OAuth failed: ${await res.text()}`);
+  const res = await upstreamFetch(
+    'https://oauth2.googleapis.com/token',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }),
+    },
+    'Google OAuth',
+  );
+  if (!res.ok) {
+    const errText = await res.text();
+    if (res.status === 429) {
+      throw new UpstreamServiceError(429, `Google OAuth rate limited: ${errText}`);
+    }
+    if (res.status >= 500 || res.status === 408) {
+      throw new UpstreamServiceError(503, `Google OAuth unavailable (${res.status}): ${errText}`);
+    }
+    throw new Error(`Google OAuth failed: ${errText}`);
+  }
   const body = (await res.json()) as { access_token?: string; expires_in?: number };
   if (!body.access_token) throw new Error('Missing Google access token.');
 
@@ -197,11 +237,13 @@ function docBaseUrl(env: Env, docPath: string): string {
 
 export async function fsGetDoc<T = Record<string, any>>(env: Env, docPath: string): Promise<(T & { id: string }) | null> {
   const { accessToken } = await getAdminAccessToken(env);
-  const res = await fetch(docBaseUrl(env, docPath), {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const res = await upstreamFetch(
+    docBaseUrl(env, docPath),
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    'Firestore read',
+  );
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`Firestore read failed (${res.status}): ${await res.text()}`);
+  if (!res.ok) throwFirestoreError('read', res.status, await res.text());
   const doc = (await res.json()) as { name: string; fields?: Record<string, any> };
   const id = doc.name.split('/').pop() || '';
   return { id, ...(decodeFsDoc(doc.fields || {}) as T) };
@@ -218,25 +260,33 @@ export async function fsSetDoc(env: Env, docPath: string, data: Record<string, u
     const qs = params.toString();
     if (qs) url += `?${qs}`;
   }
-  const res = await fetch(url, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
+  const res = await upstreamFetch(
+    url,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ fields: encodeFsFields(data) }),
     },
-    body: JSON.stringify({ fields: encodeFsFields(data) }),
-  });
-  if (!res.ok) throw new Error(`Firestore write failed (${res.status}): ${await res.text()}`);
+    'Firestore write',
+  );
+  if (!res.ok) throwFirestoreError('write', res.status, await res.text());
 }
 
 export async function fsDeleteDoc(env: Env, docPath: string): Promise<void> {
   const { accessToken } = await getAdminAccessToken(env);
-  const res = await fetch(docBaseUrl(env, docPath), {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const res = await upstreamFetch(
+    docBaseUrl(env, docPath),
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    },
+    'Firestore delete',
+  );
   if (!res.ok && res.status !== 404) {
-    throw new Error(`Firestore delete failed (${res.status}): ${await res.text()}`);
+    throwFirestoreError('delete', res.status, await res.text());
   }
 }
 
@@ -248,11 +298,13 @@ export async function fsListCollection<T = Record<string, any>>(
   const { accessToken } = await getAdminAccessToken(env);
   const cleanPath = collectionPath.replace(/^\/+/, '');
   const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${cleanPath}?pageSize=${pageSize}`;
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const res = await upstreamFetch(
+    url,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    'Firestore list',
+  );
   if (res.status === 404) return [];
-  if (!res.ok) throw new Error(`Firestore list failed (${res.status}): ${await res.text()}`);
+  if (!res.ok) throwFirestoreError('list', res.status, await res.text());
   const body = (await res.json()) as { documents?: Array<{ name: string; fields?: Record<string, any> }> };
   return (body.documents || []).map((doc) => ({
     id: doc.name.split('/').pop() || '',
@@ -274,11 +326,13 @@ export async function fsListAllDocs<T = Record<string, any>>(
     const qs = new URLSearchParams({ pageSize: '300' });
     if (pageToken) qs.set('pageToken', pageToken);
     const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${cleanPath}?${qs}`;
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    const res = await upstreamFetch(
+      url,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+      'Firestore list',
+    );
     if (res.status === 404) break;
-    if (!res.ok) throw new Error(`Firestore list failed (${res.status}): ${await res.text()}`);
+    if (!res.ok) throwFirestoreError('list', res.status, await res.text());
     const body = (await res.json()) as {
       documents?: Array<{ name: string; fields?: Record<string, any> }>;
       nextPageToken?: string;
@@ -319,21 +373,25 @@ export async function fsQueryEquals<T = Record<string, any>>(
       ? fieldFilters[0]
       : { compositeFilter: { op: 'AND', filters: fieldFilters } };
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId }],
-        where,
-        limit,
+  const res = await upstreamFetch(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
       },
-    }),
-  });
-  if (!res.ok) throw new Error(`Firestore query failed (${res.status}): ${await res.text()}`);
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where,
+          limit,
+        },
+      }),
+    },
+    'Firestore query',
+  );
+  if (!res.ok) throwFirestoreError('query', res.status, await res.text());
   const rows = (await res.json()) as Array<{ document?: { name: string; fields?: Record<string, any> } }>;
   const docs: Array<T & { id: string }> = [];
   for (const row of rows) {
@@ -448,11 +506,13 @@ export async function fsListAllDocPaths(env: Env, collectionPath: string): Promi
     const qs = new URLSearchParams({ pageSize: '300' });
     if (pageToken) qs.set('pageToken', pageToken);
     const url = `https://firestore.googleapis.com/v1/${prefix}${cleanPath}?${qs}`;
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    const res = await upstreamFetch(
+      url,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+      'Firestore list',
+    );
     if (res.status === 404) break;
-    if (!res.ok) throw new Error(`Firestore list failed (${res.status}): ${await res.text()}`);
+    if (!res.ok) throwFirestoreError('list', res.status, await res.text());
     const body = (await res.json()) as { documents?: Array<{ name: string }>; nextPageToken?: string };
     for (const doc of body.documents || []) {
       if (doc.name.startsWith(prefix)) {
@@ -478,15 +538,19 @@ export async function fsBatchDelete(env: Env, docPaths: string[]): Promise<numbe
     const writes = chunk.map((p) => ({
       delete: `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${p.replace(/^\/+/, '')}`,
     }));
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
+    const res = await upstreamFetch(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ writes }),
       },
-      body: JSON.stringify({ writes }),
-    });
-    if (!res.ok) throw new Error(`Firestore batch delete failed (${res.status}): ${await res.text()}`);
+      'Firestore batch delete',
+    );
+    if (!res.ok) throwFirestoreError('batch delete', res.status, await res.text());
     deleted += chunk.length;
   }
   return deleted;
@@ -506,15 +570,19 @@ export async function fsBatchWrite(
     },
     ...(w.createOnly ? { currentDocument: { exists: false } } : {}),
   }));
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
+  const res = await upstreamFetch(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ writes: formattedWrites }),
     },
-    body: JSON.stringify({ writes: formattedWrites }),
-  });
-  if (!res.ok) throw new Error(`Firestore batch commit failed (${res.status}): ${await res.text()}`);
+    'Firestore batch commit',
+  );
+  if (!res.ok) throwFirestoreError('batch commit', res.status, await res.text());
 }
 
 export async function fsBatchWriteChunked(
@@ -554,17 +622,21 @@ export class FsTxConflictError extends Error {
 export async function fsBeginTransaction(env: Env): Promise<string> {
   const { accessToken } = await getAdminAccessToken(env);
   const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents:beginTransaction`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
+  const res = await upstreamFetch(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ options: { readWrite: {} } }),
     },
-    body: JSON.stringify({ options: { readWrite: {} } }),
-  });
-  if (!res.ok) throw new Error(`Firestore beginTransaction failed (${res.status}): ${await res.text()}`);
+    'Firestore beginTransaction',
+  );
+  if (!res.ok) throwFirestoreError('beginTransaction', res.status, await res.text());
   const body = (await res.json()) as { transaction?: string };
-  if (!body.transaction) throw new Error('Firestore did not return transaction token.');
+  if (!body.transaction) throw new UpstreamServiceError(503, 'Firestore did not return transaction token.');
   return body.transaction;
 }
 
@@ -575,11 +647,13 @@ export async function fsGetDocTx<T = Record<string, any>>(
 ): Promise<(T & { id: string; _updateTime?: string }) | null> {
   const { accessToken } = await getAdminAccessToken(env);
   const url = `${docBaseUrl(env, docPath)}?transaction=${encodeURIComponent(transaction)}`;
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const res = await upstreamFetch(
+    url,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    'Firestore tx read',
+  );
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`Firestore tx read failed (${res.status}): ${await res.text()}`);
+  if (!res.ok) throwFirestoreError('tx read', res.status, await res.text());
   const doc = (await res.json()) as { name: string; fields?: Record<string, any>; updateTime?: string };
   const id = doc.name.split('/').pop() || '';
   return { id, _updateTime: doc.updateTime, ...(decodeFsDoc(doc.fields || {}) as T) };
@@ -633,14 +707,18 @@ export async function fsCommitTx(
     return writeObj;
   });
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
+  const res = await upstreamFetch(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ transaction, writes: formattedWrites }),
     },
-    body: JSON.stringify({ transaction, writes: formattedWrites }),
-  });
+    'Firestore tx commit',
+  );
   if (res.status === 409) {
     throw new FsTxConflictError(await res.text());
   }
@@ -649,7 +727,7 @@ export async function fsCommitTx(
     if (errText.includes('ABORTED') || errText.includes('FAILED_PRECONDITION') || errText.includes('ALREADY_EXISTS')) {
       throw new FsTxConflictError(errText);
     }
-    throw new Error(`Firestore tx commit failed (${res.status}): ${errText}`);
+    throwFirestoreError('tx commit', res.status, errText);
   }
 }
 
@@ -731,15 +809,24 @@ export async function adminLookupAuthByUid(
 ): Promise<{ localId: string; email?: string; disabled?: boolean; validSince?: string; customAttributes?: string } | null> {
   const { accessToken } = await getAdminAccessToken(env);
   const url = `https://identitytoolkit.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/accounts:lookup`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
+  const res = await upstreamFetch(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ localId: [uid] }),
     },
-    body: JSON.stringify({ localId: [uid] }),
-  });
-  if (!res.ok) return null;
+    'Identity Toolkit lookup',
+  );
+  if (!res.ok) {
+    throw new UpstreamServiceError(
+      res.status === 429 ? 429 : 503,
+      `Identity Toolkit lookup failed (${res.status})`,
+    );
+  }
   const body = (await res.json()) as {
     users?: Array<{ localId: string; email?: string; disabled?: boolean; validSince?: string; customAttributes?: string }>;
   };

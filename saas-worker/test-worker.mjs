@@ -2672,11 +2672,122 @@ async function runTests() {
       assert.equal(fsDocs.get('tenants/t_A/products/prod_oil_dual').data.stock, 24);
       console.log('✓ Test 47 Passed: Wholesale enforcement, min qty, retail-only services, storefront filtering, shared stock & offline grace verified');
     }
+
+    // 48. Transient Firestore 429 / 503 must not misreport staff suspension (403) or Unexpected server error (400)
+    {
+      const cashierTokenA = await mintFirebaseIdToken({
+        uid: 'uid_cashier_A',
+        email: 'cashier@a.com',
+        tenantId: 't_A',
+        role: 'CASHIER',
+      });
+      const superToken = await mintFirebaseIdToken({
+        uid: 'uid_super_admin',
+        email: 'indelibletechnologiesmw@gmail.com',
+        isSuperAdmin: true,
+      });
+
+      const baseMockFetch = globalThis.fetch;
+      let simulatedMode = 'none';
+      globalThis.fetch = async (input, init = {}) => {
+        const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (simulatedMode === 'quota_429' && urlStr.includes('/documents/tenants/t_A/users/uid_cashier_A')) {
+          return new Response(
+            JSON.stringify({ error: { code: 429, message: 'Quota exceeded.', status: 'RESOURCE_EXHAUSTED' } }),
+            { status: 429 },
+          );
+        }
+        if (simulatedMode === 'overview_503' && urlStr.includes('/documents/tenants?')) {
+          return new Response(
+            JSON.stringify({ error: { code: 503, message: 'The service is currently unavailable.', status: 'UNAVAILABLE' } }),
+            { status: 503 },
+          );
+        }
+        return baseMockFetch(input, init);
+      };
+
+      try {
+        simulatedMode = 'quota_429';
+        const quotaSaleRes = await worker.fetch(
+          new Request('http://worker.internal/v1/tenant/sales', {
+            method: 'POST',
+            headers: {
+              Origin: 'https://msikaflo.web.app',
+              Authorization: `Bearer ${cashierTokenA}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              saleId: 'sale_quota_429_test',
+              sale: {
+                invoiceNumber: 'RCP-429-1',
+                items: [{ productId: 'prod_5', name: 'Ink Cartridge', quantity: 1, unitPrice: 5000 }],
+                total: 5000,
+              },
+            }),
+          }),
+          realEnv,
+        );
+        assert.equal(quotaSaleRes.status, 429);
+        const quotaSaleBody = await quotaSaleRes.json();
+        assert.equal(quotaSaleBody.retryable, true);
+        assert.doesNotMatch(String(quotaSaleBody.error || ''), /inactive or suspended/i);
+
+        simulatedMode = 'overview_503';
+        const overviewRes = await worker.fetch(
+          new Request('http://worker.internal/v1/admin/overview', {
+            method: 'GET',
+            headers: {
+              Origin: 'https://msikaflo.web.app',
+              Authorization: `Bearer ${superToken}`,
+            },
+          }),
+          realEnv,
+        );
+        assert.equal(overviewRes.status, 503);
+        const overviewBody = await overviewRes.json();
+        assert.equal(overviewBody.retryable, true);
+        assert.doesNotMatch(String(overviewBody.error || ''), /Unexpected server error/i);
+
+        simulatedMode = 'none';
+        const missingUserToken = await mintFirebaseIdToken({
+          uid: 'uid_missing_user_404',
+          email: 'ghost@a.com',
+          tenantId: 't_A',
+          role: 'CASHIER',
+        });
+        const missingUserRes = await worker.fetch(
+          new Request('http://worker.internal/v1/tenant/sales', {
+            method: 'POST',
+            headers: {
+              Origin: 'https://msikaflo.web.app',
+              Authorization: `Bearer ${missingUserToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              saleId: 'sale_missing_user_404',
+              sale: {
+                invoiceNumber: 'RCP-404-1',
+                items: [{ productId: 'prod_5', name: 'Ink Cartridge', quantity: 1, unitPrice: 5000 }],
+                total: 5000,
+              },
+            }),
+          }),
+          realEnv,
+        );
+        assert.equal(missingUserRes.status, 403);
+        const missingUserBody = await missingUserRes.json();
+        assert.match(String(missingUserBody.error || ''), /inactive or suspended/i);
+
+        console.log('✓ Test 48 Passed: Transient Firestore 429/503 returns retryable 429/503 instead of false suspension (403) or Unexpected server error (400)');
+      } finally {
+        globalThis.fetch = baseMockFetch;
+      }
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (47/47) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (48/48) ---');
 }
 
 runTests().catch((err) => {
