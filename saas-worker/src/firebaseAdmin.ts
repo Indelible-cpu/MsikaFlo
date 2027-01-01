@@ -23,8 +23,15 @@ export class UpstreamServiceError extends Error {
 }
 
 function throwFirestoreError(action: string, status: number, bodyText: string): never {
+  // Keep upstream diagnostics in Worker logs, but never return raw Google error details to customers.
+  console.error('[firestore-upstream-error]', JSON.stringify({
+    action,
+    status,
+    response: bodyText.slice(0, 1200),
+    timestamp: new Date().toISOString(),
+  }));
   if (status === 429 || bodyText.includes('RESOURCE_EXHAUSTED')) {
-    throw new UpstreamServiceError(429, `Firestore ${action} quota exceeded (${status}): ${bodyText}`);
+    throw new UpstreamServiceError(429, `Firestore ${action} quota or capacity limit reached (${status}): ${bodyText}`);
   }
   if (status >= 500 || status === 408) {
     throw new UpstreamServiceError(503, `Firestore ${action} unavailable (${status}): ${bodyText}`);
@@ -416,30 +423,47 @@ export async function fsQueryLessThanInCollection<T = Record<string, any>>(
   const cleanParent = parentPath;
   const parent = `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${cleanParent}`;
   const url = `https://firestore.googleapis.com/v1/${parent}:runQuery`;
-  const res = await upstreamFetch(
-    url,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: field },
-              op: 'LESS_THAN',
-              value: encodeFsValue(value),
-            },
-          },
-          limit,
-        },
-      }),
+  const queryInit: RequestInit = {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
     },
-    'Firestore range query',
-  );
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: field },
+            op: 'LESS_THAN',
+            value: encodeFsValue(value),
+          },
+        },
+        limit,
+      },
+    }),
+  };
+
+  // This is a read-only query, so a small bounded retry is safe for transient
+  // Firestore throttling. Never retry writes or deletes automatically.
+  let res: Response | undefined;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    res = await upstreamFetch(url, queryInit, 'Firestore range query');
+    if (res.status !== 429 || attempt === 2) break;
+    const retryAfterHeader = Number(res.headers.get('Retry-After') || 0);
+    const delayMs = retryAfterHeader > 0
+      ? Math.min(3000, retryAfterHeader * 1000)
+      : 400 * (2 ** attempt);
+    console.warn('[firestore-range-query-retry]', JSON.stringify({
+      attempt: attempt + 1,
+      delayMs,
+      status: res.status,
+      timestamp: new Date().toISOString(),
+    }));
+    await res.text(); // release the response body before retrying
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  if (!res) throw new UpstreamServiceError(503, 'Firestore range query did not return a response.');
   if (!res.ok) throwFirestoreError('range query', res.status, await res.text());
   const rows = (await res.json()) as Array<{ document?: { name: string; fields?: Record<string, any> } }>;
   return rows
