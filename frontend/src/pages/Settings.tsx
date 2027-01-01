@@ -360,6 +360,12 @@ export default function Settings() {
     storefrontAnalytics: true,
   });
   const [isResetting, setIsResetting] = useState(false);
+  const [salesCleanupBeforeDate, setSalesCleanupBeforeDate] = useState(`${new Date().getFullYear()}-01-01`);
+  const [salesCleanupPreview, setSalesCleanupPreview] = useState<{ eligibleCount: number; protectedCreditCount: number; undatedCount: number } | null>(null);
+  const [salesCleanupBusy, setSalesCleanupBusy] = useState(false);
+  const [salesCleanupBackupConfirmed, setSalesCleanupBackupConfirmed] = useState(false);
+  const [salesCleanupConfirmText, setSalesCleanupConfirmText] = useState('');
+
 
   // Backup Export / Import State
   const [isExportingBackup, setIsExportingBackup] = useState(false);
@@ -775,6 +781,90 @@ export default function Settings() {
     } catch (err: any) {
       toast.error(err?.message || 'Failed to restore backup.');
       setIsImportingBackup(false);
+    }
+  };
+
+  const handlePreviewSalesCleanup = async () => {
+    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(salesCleanupBeforeDate)) {
+      toast.error('Choose a valid cutoff date.');
+      return;
+    }
+    if (!IS_SAAS_ENABLED || !SAAS_API_URL || !auth.currentUser) {
+      toast.error('Historical sales cleanup is available only for an online SaaS workspace.');
+      return;
+    }
+    setSalesCleanupBusy(true);
+    try {
+      const idToken = await auth.currentUser.getIdToken(true);
+      const res = await fetch(\`\${SAAS_API_URL}/v1/tenant/sales-cleanup?beforeDate=\${encodeURIComponent(salesCleanupBeforeDate)}\`, {
+        headers: { Authorization: \`Bearer \${idToken}\` },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Could not inspect historical sales.');
+      setSalesCleanupPreview({
+        eligibleCount: Number(json.eligibleCount || 0),
+        protectedCreditCount: Number(json.protectedCreditCount || 0),
+        undatedCount: Number(json.undatedCount || 0),
+      });
+      setSalesCleanupBackupConfirmed(false);
+      setSalesCleanupConfirmText('');
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not inspect historical sales.');
+    } finally {
+      setSalesCleanupBusy(false);
+    }
+  };
+
+  const handleBulkSalesCleanup = async () => {
+    if (!salesCleanupPreview || salesCleanupPreview.eligibleCount <= 0) return;
+    if (!salesCleanupBackupConfirmed) {
+      toast.error('Download and safely store a full backup before continuing.');
+      return;
+    }
+    if (salesCleanupConfirmText.trim().toUpperCase() !== 'DELETE') {
+      toast.error('Type DELETE to confirm permanent deletion.');
+      return;
+    }
+    const queue = (await import('../store/syncQueueStore')).useSyncQueueStore.getState();
+    if (queue.isSyncing || queue.pendingCount > 0 || queue.pendingOpsCount > 0 || queue.pendingSales.length > 0) {
+      toast.error('Sync all pending sales and offline operations before cleanup. Nothing has been deleted.');
+      return;
+    }
+    if (!IS_SAAS_ENABLED || !SAAS_API_URL || !auth.currentUser || !navigator.onLine) {
+      toast.error('An active internet connection and signed-in SaaS session are required.');
+      return;
+    }
+
+    setSalesCleanupBusy(true);
+    try {
+      const idToken = await auth.currentUser.getIdToken(true);
+      const res = await fetch(\`\${SAAS_API_URL}/v1/tenant/sales-cleanup\`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: \`Bearer \${idToken}\`,
+        },
+        body: JSON.stringify({
+          beforeDate: salesCleanupBeforeDate,
+          backupConfirmed: true,
+          confirmKeyword: 'DELETE',
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || 'Historical sales cleanup failed.');
+      const [{ clearLocalSalesCache, useCreditStore }] = await Promise.all([import('../store/dataStore')]);
+      unsubscribeAllListeners();
+      clearLocalSalesCache();
+      useCreditStore.setState({ credits: [], isLoading: false });
+      toast.success(\`Deleted \${Number(json.deletedCount || 0).toLocaleString()} historical sale(s). Outstanding credit sales were preserved.\`);
+      setSalesCleanupPreview(null);
+      setSalesCleanupConfirmText('');
+      setSalesCleanupBackupConfirmed(false);
+      window.setTimeout(() => window.location.reload(), 700);
+    } catch (err: any) {
+      toast.error(err?.message || 'Historical sales cleanup failed.');
+    } finally {
+      setSalesCleanupBusy(false);
     }
   };
 
@@ -2580,6 +2670,69 @@ export default function Settings() {
                   <h4 className="font-bold text-red-700 mb-1">Data Reset</h4>
                   <p className="text-xs text-gray-500 mb-4">Selectively wipe Sales, Expenses, Inventory, or Audit Logs. Irreversible.</p>
                   <button onClick={handleFactoryReset} className="w-full py-2 bg-red-600 text-white rounded-lg text-sm font-bold hover:bg-red-700 transition mt-auto active:scale-95">Reset Data...</button>
+                </div>
+              </div>
+              <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+                <div className="flex items-start gap-3">
+                  <div className="rounded-full bg-amber-100 p-2 text-amber-700"><Database size={19} /></div>
+                  <div className="min-w-0 flex-1">
+                    <h4 className="font-bold text-gray-800">Bulk Historical Sales Cleanup</h4>
+                    <p className="mt-1 text-xs leading-relaxed text-gray-600">
+                      Permanently remove cloud sales dated before a selected date to reduce Firestore storage. This does not delete products, stock quantities, inventory movement history, expenses, staff, or settings. Unpaid and partially paid credit sales are automatically protected.
+                    </p>
+                    <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-gray-700">Delete sales dated before</label>
+                        <input
+                          type="date"
+                          value={salesCleanupBeforeDate}
+                          onChange={e => { setSalesCleanupBeforeDate(e.target.value); setSalesCleanupPreview(null); }}
+                          className="w-full rounded-lg border bg-white px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handlePreviewSalesCleanup}
+                        disabled={salesCleanupBusy || !salesCleanupBeforeDate}
+                        className="rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                      >
+                        {salesCleanupBusy ? 'Please wait...' : 'Preview records'}
+                      </button>
+                    </div>
+                    {salesCleanupPreview && (
+                      <div className="mt-4 rounded-lg border border-gray-200 bg-white p-3 text-sm">
+                        <div className="flex justify-between gap-3"><span className="text-gray-600">Sales eligible for deletion</span><strong>{salesCleanupPreview.eligibleCount.toLocaleString()}</strong></div>
+                        <div className="mt-2 flex justify-between gap-3"><span className="text-gray-600">Outstanding credit sales protected</span><strong>{salesCleanupPreview.protectedCreditCount.toLocaleString()}</strong></div>
+                        <div className="mt-2 flex justify-between gap-3"><span className="text-gray-600">Sales with unreadable dates skipped</span><strong>{salesCleanupPreview.undatedCount.toLocaleString()}</strong></div>
+                        <p className="mt-3 rounded-md bg-amber-50 p-2 text-xs leading-relaxed text-amber-900">
+                          Deletion is permanent. Sales history and transaction-level reports for the deleted period will no longer be available in MsikaFlo. Export and keep your backup outside Firestore first. This cleanup does not recalculate stock or delete inventory movement records.
+                        </p>
+                        <label className="mt-3 flex items-start gap-2 text-xs text-gray-700">
+                          <input type="checkbox" checked={salesCleanupBackupConfirmed} onChange={e => setSalesCleanupBackupConfirmed(e.target.checked)} className="mt-0.5" />
+                          <span>I have downloaded the full business backup and safely stored it outside MsikaFlo.</span>
+                        </label>
+                        <label className="mt-3 block text-xs font-semibold text-gray-700">
+                          Type DELETE to confirm
+                          <input
+                            type="text"
+                            value={salesCleanupConfirmText}
+                            onChange={e => setSalesCleanupConfirmText(e.target.value)}
+                            autoComplete="off"
+                            className="mt-1 w-full rounded-lg border px-3 py-2 text-sm font-normal"
+                            placeholder="DELETE"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleBulkSalesCleanup}
+                          disabled={salesCleanupBusy || salesCleanupPreview.eligibleCount <= 0 || !salesCleanupBackupConfirmed || salesCleanupConfirmText.trim().toUpperCase() !== 'DELETE'}
+                          className="mt-3 w-full rounded-lg bg-red-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {salesCleanupBusy ? 'Cleaning up...' : \`Permanently delete \${salesCleanupPreview.eligibleCount.toLocaleString()} old sales\`}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
