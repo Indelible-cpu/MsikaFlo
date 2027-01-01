@@ -583,6 +583,36 @@ export default function Reports() {
     return { itemRows, chartData };
   }, [periodSales]);
 
+  // Generic tenant services only. Stationery Services use their own costing and
+  // reporting workflow and are intentionally excluded from this breakdown.
+  const serviceData = useMemo(() => {
+    const byService: Record<string, { quantity: number; revenue: number; cost: number; profit: number }> = {};
+    for (const sale of periodSales) {
+      if (sale.isStationeryService || !Array.isArray(sale.items)) continue;
+      for (const item of sale.items) {
+        if (item.isService !== true) continue;
+        const name = item.name || 'Unnamed service';
+        if (!byService[name]) byService[name] = { quantity: 0, revenue: 0, cost: 0, profit: 0 };
+        const revenue = (Number(item.quantity) || 0) * (Number(item.unitPrice) || 0);
+        const cost = (Number(item.quantity) || 0) * (Number(item.costPrice) || 0);
+        byService[name].quantity += Number(item.quantity) || 0;
+        byService[name].revenue += revenue;
+        byService[name].cost += cost;
+        byService[name].profit += revenue - cost;
+      }
+    }
+    const rows = Object.entries(byService)
+      .map(([name, values]) => ({ name, ...values }))
+      .sort((a, b) => b.revenue - a.revenue);
+    return {
+      rows,
+      quantity: rows.reduce((sum, row) => sum + row.quantity, 0),
+      revenue: rows.reduce((sum, row) => sum + row.revenue, 0),
+      cost: rows.reduce((sum, row) => sum + row.cost, 0),
+      profit: rows.reduce((sum, row) => sum + row.profit, 0),
+    };
+  }, [periodSales]);
+
   const showWholesaleBreakdown = settings.wholesaleEnabled === true || summary.wholesale.txCount > 0;
 
   // ── Period transactions (paginated, sorted newest first) ──
@@ -1076,6 +1106,64 @@ export default function Reports() {
                     <td className="py-2 text-right font-semibold">{cur} {r.revenue.toLocaleString()}</td>
                     <td className={`py-2 text-right font-bold ${r.profit >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
                       {cur} {r.profit.toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ── Generic Service Sales (Stationery Services remain on their own workflow) ── */}
+      {serviceData.rows.length > 0 && (
+        <div className="bg-white rounded-xl border shadow-sm p-5 mb-6">
+          <h2 className="font-bold text-gray-700 mb-1 flex items-center gap-2">
+            <Package size={20} /> Service Sales Breakdown
+          </h2>
+          <p className="text-xs text-gray-500 mb-4">
+            Generic services sold through Inventory and POS · {PRESET_LABELS[preset]}{label ? ` · ${label}` : ''}
+          </p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+            <div className="rounded-lg bg-gray-50 p-3">
+              <div className="text-xs text-gray-500">Units Sold</div>
+              <div className="text-xl font-bold text-gray-800">{serviceData.quantity.toLocaleString()}</div>
+            </div>
+            <div className="rounded-lg bg-gray-50 p-3">
+              <div className="text-xs text-gray-500">Sales Value</div>
+              <div className="text-xl font-bold text-gray-800">{cur} {serviceData.revenue.toLocaleString()}</div>
+            </div>
+            <div className="rounded-lg bg-gray-50 p-3">
+              <div className="text-xs text-gray-500">Recorded Cost</div>
+              <div className="text-xl font-bold text-gray-800">{cur} {serviceData.cost.toLocaleString()}</div>
+            </div>
+            <div className="rounded-lg bg-gray-50 p-3">
+              <div className="text-xs text-gray-500">Gross Profit</div>
+              <div className={`text-xl font-bold ${serviceData.profit >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                {cur} {serviceData.profit.toLocaleString()}
+              </div>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm min-w-[460px]">
+              <thead>
+                <tr className="border-b text-xs text-gray-500 uppercase tracking-wider">
+                  <th className="py-2 text-left">Service</th>
+                  <th className="py-2 text-right">Units</th>
+                  <th className="py-2 text-right">Sales Value</th>
+                  <th className="py-2 text-right">Recorded Cost</th>
+                  <th className="py-2 text-right">Gross Profit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {serviceData.rows.map(row => (
+                  <tr key={row.name} className="border-b last:border-0">
+                    <td className="py-2 font-medium text-gray-800">{row.name}</td>
+                    <td className="py-2 text-right">{row.quantity.toLocaleString()}</td>
+                    <td className="py-2 text-right">{cur} {row.revenue.toLocaleString()}</td>
+                    <td className="py-2 text-right">{cur} {row.cost.toLocaleString()}</td>
+                    <td className={`py-2 text-right font-semibold ${row.profit >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                      {cur} {row.profit.toLocaleString()}
                     </td>
                   </tr>
                 ))}
