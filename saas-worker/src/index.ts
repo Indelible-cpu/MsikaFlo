@@ -2362,16 +2362,6 @@ export default {
         const eligiblePaths: string[] = [];
         let protectedCreditCount = 0;
         for (const sale of sales) {
-          const validCreatedAt = typeof sale.createdAt === 'number' && Number.isFinite(sale.createdAt) && sale.createdAt > 0 && sale.createdAt <= 8640000000000000;
-          const saleDate = typeof sale.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(sale.date)
-            ? sale.date.slice(0, 10)
-            : (validCreatedAt ? new Date(sale.createdAt).toISOString().slice(0, 10) : '');
-          if (!saleDate) {
-            undatedCount += 1;
-            continue;
-          }
-          if (saleDate >= beforeDate) continue;
-
           if (sale.isCredit === true || String(sale.paymentMethod || '').toUpperCase() === 'CREDIT') {
             const total = Number(sale.total || 0);
             const initialDeposit = Number(sale.amountPaid || 0);
