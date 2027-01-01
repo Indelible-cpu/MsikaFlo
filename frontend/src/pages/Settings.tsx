@@ -816,6 +816,38 @@ export default function Settings() {
     }
   };
 
+  const handleDownloadCleanupBackup = async () => {
+    if (!IS_SAAS_ENABLED || !SAAS_API_URL || !auth.currentUser || !navigator.onLine) {
+      toast.error('An active internet connection and signed-in SaaS session are required for a full cloud backup.');
+      return;
+    }
+    setIsExportingBackup(true);
+    try {
+      const idToken = await auth.currentUser.getIdToken(true);
+      const res = await fetch(`${SAAS_API_URL}/v1/tenant/export`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(json?.error || 'Cloud backup export failed. No sales have been deleted.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `MsikaFlo_Backup_${tenantCtx?.slug || 'shop'}_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success('Full cloud backup download started. Save it somewhere safe before confirming cleanup.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not download a full cloud backup.');
+    } finally {
+      setIsExportingBackup(false);
+    }
+  };
+
   const handleBulkSalesCleanup = async () => {
     if (!salesCleanupPreview || salesCleanupPreview.eligibleCount <= 0) return;
     if (!salesCleanupBackupConfirmed) {
@@ -2710,9 +2742,17 @@ export default function Settings() {
                         <p className="mt-3 rounded-md bg-amber-50 p-2 text-xs leading-relaxed text-amber-900">
                           Deletion is permanent. Sales history and transaction-level reports for the deleted period will no longer be available in MsikaFlo. Export and keep your backup outside Firestore first. This cleanup does not recalculate stock or delete inventory movement records.
                         </p>
+                        <button
+                          type="button"
+                          onClick={handleDownloadCleanupBackup}
+                          disabled={isExportingBackup || salesCleanupBusy}
+                          className="mt-3 w-full rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                        >
+                          {isExportingBackup ? 'Preparing full cloud backup...' : 'Download full cloud backup'}
+                        </button>
                         <label className="mt-3 flex items-start gap-2 text-xs text-gray-700">
                           <input type="checkbox" checked={salesCleanupBackupConfirmed} onChange={e => setSalesCleanupBackupConfirmed(e.target.checked)} className="mt-0.5" />
-                          <span>I have downloaded the full business backup and safely stored it outside MsikaFlo.</span>
+                          <span>I have saved the downloaded full business backup somewhere safe outside Firestore.</span>
                         </label>
                         <label className="mt-3 block text-xs font-semibold text-gray-700">
                           Type DELETE to confirm
