@@ -354,22 +354,29 @@ async function runTests() {
     }
 
     const docPrefix = `https://firestore.googleapis.com/v1/projects/${realEnv.FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-    if (urlStr === `${docPrefix}:runQuery`) {
+    if (urlStr.startsWith(`${docPrefix}`) && urlStr.endsWith(':runQuery')) {
       const reqBody = JSON.parse(String(init.body || '{}'));
       const sq = reqBody.structuredQuery || {};
       const colId = sq.from?.[0]?.collectionId || '';
+      const parentPath = urlStr.slice(docPrefix.length, -':runQuery'.length);
+      const collectionPath = [parentPath, colId].filter(Boolean).join('/');
       const rawFilters = sq.where?.compositeFilter?.filters || (sq.where?.fieldFilter ? [sq.where] : []);
       const filters = rawFilters
         .map((f) => f.fieldFilter)
         .filter(Boolean)
         .map((ff) => ({
           field: ff.field?.fieldPath,
+          op: ff.op,
           value: decodeFsDoc({ v: ff.value }).v,
         }));
       const matched = [];
       for (const [docPath, doc] of fsDocs.entries()) {
-        if (!docPath.startsWith(`${colId}/`) || docPath.slice(colId.length + 1).includes('/')) continue;
-        const ok = filters.every((fl) => doc.data?.[fl.field] === fl.value);
+        if (!docPath.startsWith(`${collectionPath}/`) || docPath.slice(collectionPath.length + 1).includes('/')) continue;
+        const ok = filters.every((fl) => {
+          const actual = doc.data?.[fl.field];
+          if (fl.op === 'LESS_THAN') return actual !== undefined && actual < fl.value;
+          return actual === fl.value;
+        });
         if (ok) {
           matched.push({
             document: {
@@ -379,7 +386,8 @@ async function runTests() {
           });
         }
       }
-      return new Response(JSON.stringify(matched.length > 0 ? matched : [{}]), { status: 200 });
+      const limited = matched.slice(0, Number(sq.limit || 200));
+      return new Response(JSON.stringify(limited.length > 0 ? limited : [{}]), { status: 200 });
     }
     if (urlStr === `${docPrefix}:beginTransaction`) {
       return new Response(JSON.stringify({ transaction: `tx_${Date.now()}_${Math.random()}` }), { status: 200 });
@@ -1051,6 +1059,58 @@ async function runTests() {
       }), mockEnv);
       assert.equal(unauthResetRes.status, 400);
       console.log('✓ Test 24 Passed: Tenant reset-data rejects unauthenticated callers');
+    }
+
+    // 24b. Historical sales cleanup requires an authenticated tenant admin session
+    {
+      const unauthCleanupRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales-cleanup?beforeDate=2027-01-01', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app' },
+      }), mockEnv);
+      assert.equal(unauthCleanupRes.status, 400);
+      console.log('✓ Test 24b Passed: Historical sales cleanup rejects unauthenticated callers');
+    }
+
+    // 24c. Historical sales cleanup preserves outstanding credits, stock movement history and other tenants
+    {
+      setMockDoc('tenants/t_A/sales/old_cash', { date: '2026-12-31', total: 5000, paymentMethod: 'CASH', status: 'completed' });
+      setMockDoc('tenants/t_A/sales/old_credit_open', { date: '2026-12-20', total: 1000, amountPaid: 100, creditPaid: 0, repayments: [], isCredit: true, status: 'completed' });
+      setMockDoc('tenants/t_A/sales/current_cash', { date: '2027-01-01', total: 2500, paymentMethod: 'CASH', status: 'completed' });
+      setMockDoc('tenants/t_A/inventoryMovements/movement_keep', { productId: 'prod_5', delta: -1 });
+      setMockDoc('tenants/t_B/sales/other_tenant_old', { date: '2026-12-01', total: 900, paymentMethod: 'CASH' });
+
+      const previewRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales-cleanup?beforeDate=2027-01-01', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}` },
+      }), realEnv);
+      assert.equal(previewRes.status, 200);
+      const preview = await previewRes.json();
+      assert.equal(preview.eligibleCount, 1);
+      assert.equal(preview.protectedCreditCount, 1);
+
+      const cleanupRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales-cleanup', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${adminTokenA}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          beforeDate: '2027-01-01',
+          confirmKeyword: 'DELETE',
+          backupConfirmed: true,
+          expectedEligibleCount: 1,
+        }),
+      }), realEnv);
+      assert.equal(cleanupRes.status, 200);
+      const cleanup = await cleanupRes.json();
+      assert.equal(cleanup.deletedCount, 1);
+      assert.equal(fsDocs.has('tenants/t_A/sales/old_cash'), false);
+      assert.equal(fsDocs.has('tenants/t_A/sales/old_credit_open'), true);
+      assert.equal(fsDocs.has('tenants/t_A/sales/current_cash'), true);
+      assert.equal(fsDocs.has('tenants/t_A/inventoryMovements/movement_keep'), true);
+      assert.equal(fsDocs.has('tenants/t_B/sales/other_tenant_old'), true);
+      console.log('✓ Test 24c Passed: Bulk sales cleanup deletes only eligible tenant sales and preserves open credit, current sales, inventory movements and other tenants');
     }
 
     // 25. Super Admin configures Lifetime Licence price & instructions dynamically (not hardcoded)

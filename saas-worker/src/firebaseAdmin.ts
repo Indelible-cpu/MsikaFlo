@@ -404,6 +404,52 @@ export async function fsQueryEquals<T = Record<string, any>>(
   return docs;
 }
 
+export async function fsQueryLessThanInCollection<T = Record<string, any>>(
+  env: Env,
+  parentPath: string,
+  collectionId: string,
+  field: string,
+  value: string | number,
+  limit = 10000,
+): Promise<Array<T & { id: string }>> {
+  const { accessToken } = await getAdminAccessToken(env);
+  const cleanParent = parentPath;
+  const parent = `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${cleanParent}`;
+  const url = `https://firestore.googleapis.com/v1/${parent}:runQuery`;
+  const res = await upstreamFetch(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: field },
+              op: 'LESS_THAN',
+              value: encodeFsValue(value),
+            },
+          },
+          limit,
+        },
+      }),
+    },
+    'Firestore range query',
+  );
+  if (!res.ok) throwFirestoreError('range query', res.status, await res.text());
+  const rows = (await res.json()) as Array<{ document?: { name: string; fields?: Record<string, any> } }>;
+  return rows
+    .filter((row) => Boolean(row.document))
+    .map((row) => ({
+      id: row.document!.name.split('/').pop() || '',
+      ...(decodeFsDoc(row.document!.fields || {}) as T),
+    }));
+}
+
 export async function fsAggregateTenantCollection(
   env: Env,
   tenantId: string,
