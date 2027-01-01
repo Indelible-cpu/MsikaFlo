@@ -2336,7 +2336,7 @@ export default {
           roleError: 'Only tenant administrators can clean up historical sales.',
         });
         const isDelete = request.method === 'POST';
-        if (!checkRateLimit(`tenant:sales-cleanup:${caller.tenantId}:${caller.uid}`, isDelete ? 2 : 20, 300)) {
+        if (!checkRateLimit(`tenant:sales-cleanup:${isDelete ? 'delete' : 'preview'}:${caller.tenantId}:${caller.uid}`, isDelete ? 2 : 20, 300)) {
           return jsonResponse(request, env, { error: 'Too many cleanup requests. Please wait a few minutes.' }, 429);
         }
         const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
@@ -2387,7 +2387,10 @@ export default {
           });
         }
 
-        if (isDelete && Number.isInteger(input.expectedEligibleCount) && input.expectedEligibleCount !== eligiblePaths.length) {
+        if (isDelete && (!Number.isInteger(input.expectedEligibleCount) || Number(input.expectedEligibleCount) < 0)) {
+          return jsonResponse(request, env, { error: 'Run a fresh preview before deleting historical sales.' }, 400);
+        }
+        if (isDelete && input.expectedEligibleCount !== eligiblePaths.length) {
           return jsonResponse(request, env, { error: 'Sales changed after the preview. Run Preview records again before deleting.' }, 409);
         }
 
