@@ -785,7 +785,7 @@ export default function Settings() {
   };
 
   const handlePreviewSalesCleanup = async () => {
-    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(salesCleanupBeforeDate)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(salesCleanupBeforeDate)) {
       toast.error('Choose a valid cutoff date.');
       return;
     }
@@ -796,8 +796,8 @@ export default function Settings() {
     setSalesCleanupBusy(true);
     try {
       const idToken = await auth.currentUser.getIdToken(true);
-      const res = await fetch(\`\${SAAS_API_URL}/v1/tenant/sales-cleanup?beforeDate=\${encodeURIComponent(salesCleanupBeforeDate)}\`, {
-        headers: { Authorization: \`Bearer \${idToken}\` },
+      const res = await fetch(`${SAAS_API_URL}/v1/tenant/sales-cleanup?beforeDate=${encodeURIComponent(salesCleanupBeforeDate)}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || 'Could not inspect historical sales.');
@@ -838,16 +838,17 @@ export default function Settings() {
     setSalesCleanupBusy(true);
     try {
       const idToken = await auth.currentUser.getIdToken(true);
-      const res = await fetch(\`\${SAAS_API_URL}/v1/tenant/sales-cleanup\`, {
+      const res = await fetch(`${SAAS_API_URL}/v1/tenant/sales-cleanup`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: \`Bearer \${idToken}\`,
+          Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
           beforeDate: salesCleanupBeforeDate,
           backupConfirmed: true,
           confirmKeyword: 'DELETE',
+          expectedEligibleCount: salesCleanupPreview.eligibleCount,
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -856,7 +857,7 @@ export default function Settings() {
       unsubscribeAllListeners();
       clearLocalSalesCache();
       useCreditStore.setState({ credits: [], isLoading: false });
-      toast.success(\`Deleted \${Number(json.deletedCount || 0).toLocaleString()} historical sale(s). Outstanding credit sales were preserved.\`);
+      toast.success(`Deleted ${Number(json.deletedCount || 0).toLocaleString()} historical sale(s). Outstanding credit sales were preserved.`);
       setSalesCleanupPreview(null);
       setSalesCleanupConfirmText('');
       setSalesCleanupBackupConfirmed(false);
@@ -2728,7 +2729,7 @@ export default function Settings() {
                           disabled={salesCleanupBusy || salesCleanupPreview.eligibleCount <= 0 || !salesCleanupBackupConfirmed || salesCleanupConfirmText.trim().toUpperCase() !== 'DELETE'}
                           className="mt-3 w-full rounded-lg bg-red-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {salesCleanupBusy ? 'Cleaning up...' : \`Permanently delete \${salesCleanupPreview.eligibleCount.toLocaleString()} old sales\`}
+                          {salesCleanupBusy ? 'Cleaning up...' : `Permanently delete ${salesCleanupPreview.eligibleCount.toLocaleString()} old sales`}
                         </button>
                       </div>
                     )}
