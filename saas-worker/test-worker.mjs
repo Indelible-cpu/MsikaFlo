@@ -1053,6 +1053,16 @@ async function runTests() {
       console.log('✓ Test 24 Passed: Tenant reset-data rejects unauthenticated callers');
     }
 
+    // 24b. Historical sales cleanup requires an authenticated tenant admin session
+    {
+      const unauthCleanupRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales-cleanup?beforeDate=2027-01-01', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app' },
+      }), mockEnv);
+      assert.equal(unauthCleanupRes.status, 400);
+      console.log('✓ Test 24b Passed: Historical sales cleanup rejects unauthenticated callers');
+    }
+
     // 25. Super Admin configures Lifetime Licence price & instructions dynamically (not hardcoded)
     const superAdminToken = await mintFirebaseIdToken({
       uid: 'uid_super_admin',
