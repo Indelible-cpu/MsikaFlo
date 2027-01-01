@@ -2328,6 +2328,108 @@ export default {
         });
       }
 
+      if (url.pathname === '/v1/tenant/sales-cleanup' && (request.method === 'GET' || request.method === 'POST')) {
+        const { caller } = await verifyLiveRequestSession(request, env, {
+          requireTenant: true,
+          allowedRoles: ['ADMIN'],
+          roleError: 'Only tenant administrators can clean up historical sales.',
+        });
+        const isDelete = request.method === 'POST';
+        if (!checkRateLimit(\`tenant:sales-cleanup:\${caller.tenantId}:\${caller.uid}\`, isDelete ? 2 : 20, 300)) {
+          return jsonResponse(request, env, { error: 'Too many cleanup requests. Please wait a few minutes.' }, 429);
+        }
+        const tenant = await fsGetDoc<TenantRecord>(env, \`tenants/\${caller.tenantId}\`);
+        if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
+          return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
+        }
+
+        const input = isDelete
+          ? await readJsonBody<{ beforeDate?: string; confirmKeyword?: string; backupConfirmed?: boolean }>(request)
+          : { beforeDate: url.searchParams.get('beforeDate') || '' };
+        const beforeDate = String(input.beforeDate || '').trim();
+        if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(beforeDate) || Number.isNaN(Date.parse(\`\${beforeDate}T00:00:00Z\`))) {
+          return jsonResponse(request, env, { error: 'Choose a valid cutoff date in YYYY-MM-DD format.' }, 400);
+        }
+        if (isDelete && String(input.confirmKeyword || '').trim().toUpperCase() !== 'DELETE') {
+          return jsonResponse(request, env, { error: 'Type DELETE to confirm permanent sales cleanup.' }, 400);
+        }
+        if (isDelete && input.backupConfirmed !== true) {
+          return jsonResponse(request, env, { error: 'Confirm that you have downloaded and safely stored a business backup before deleting sales.' }, 400);
+        }
+
+        const sales = await fsListAllDocs<Record<string, any>>(env, \`tenants/\${caller.tenantId}/sales\`, 10000);
+        const eligiblePaths: string[] = [];
+        let protectedCreditCount = 0;
+        let undatedCount = 0;
+        for (const sale of sales) {
+          const saleDate = typeof sale.date === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(sale.date)
+            ? sale.date.slice(0, 10)
+            : (typeof sale.createdAt === 'number' && sale.createdAt > 0
+                ? new Date(sale.createdAt).toISOString().slice(0, 10)
+                : '');
+          if (!saleDate) {
+            undatedCount += 1;
+            continue;
+          }
+          if (saleDate >= beforeDate) continue;
+
+          if (sale.isCredit === true || String(sale.paymentMethod || '').toUpperCase() === 'CREDIT') {
+            const total = Number(sale.total || 0);
+            const initialDeposit = Number(sale.amountPaid || 0);
+            const repayments = Array.isArray(sale.repayments)
+              ? sale.repayments.reduce((sum: number, repayment: any) => sum + Math.max(0, Number(repayment?.amount) || 0), 0)
+              : Math.max(0, Number(sale.creditPaid || 0));
+            const paid = initialDeposit + repayments;
+            if (!(total > 0) || paid + 0.01 < total) {
+              protectedCreditCount += 1;
+              continue;
+            }
+          }
+          eligiblePaths.push(\`tenants/\${caller.tenantId}/sales/\${sale.id}\`);
+        }
+
+        if (!isDelete) {
+          return jsonResponse(request, env, {
+            ok: true,
+            beforeDate,
+            eligibleCount: eligiblePaths.length,
+            protectedCreditCount,
+            undatedCount,
+          });
+        }
+
+        if (eligiblePaths.length === 0) {
+          return jsonResponse(request, env, {
+            ok: true,
+            deletedCount: 0,
+            protectedCreditCount,
+            undatedCount,
+            message: 'No eligible historical sales were found.',
+          });
+        }
+
+        const deletedCount = await fsBatchDelete(env, eligiblePaths);
+        const nowMs = Date.now();
+        await fsSetDoc(env, \`tenants/\${caller.tenantId}/auditLogs/\${crypto.randomUUID()}\`, {
+          action: 'HISTORICAL_SALES_CLEANUP',
+          details: \`Admin \${caller.email} permanently deleted \${deletedCount} historical sales dated before \${beforeDate}. Outstanding credit sales were preserved. Inventory movements, products, expenses, customers, and staff were not changed.\`,
+          user: caller.email,
+          userId: caller.uid,
+          timestamp: nowMs,
+          beforeDate,
+          deletedCount,
+          protectedCreditCount,
+        }, false).catch(() => {});
+
+        return jsonResponse(request, env, {
+          ok: true,
+          beforeDate,
+          deletedCount,
+          protectedCreditCount,
+          undatedCount,
+        });
+      }
+
       if (url.pathname === '/v1/tenant/reset-data' && request.method === 'POST') {
         const { caller } = await verifyLiveRequestSession(request, env, {
           requireTenant: true,
