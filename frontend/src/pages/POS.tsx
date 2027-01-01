@@ -632,6 +632,7 @@ const playSound = (type: 'success' | 'error') => {
       quantity: quantityToAdd,
       discount: 0,
       isService: product.isService,
+      category: product.category,
       pricingMode: sellingMode,
       minWholesaleQty,
     });
