@@ -354,22 +354,29 @@ async function runTests() {
     }
 
     const docPrefix = `https://firestore.googleapis.com/v1/projects/${realEnv.FIREBASE_PROJECT_ID}/databases/(default)/documents`;
-    if (urlStr === `${docPrefix}:runQuery`) {
+    if (urlStr.startsWith(`${docPrefix}`) && urlStr.endsWith(':runQuery')) {
       const reqBody = JSON.parse(String(init.body || '{}'));
       const sq = reqBody.structuredQuery || {};
       const colId = sq.from?.[0]?.collectionId || '';
+      const parentPath = urlStr.slice(docPrefix.length, -':runQuery'.length).replace(/^\\/+|\\/+$/g, '');
+      const collectionPath = [parentPath, colId].filter(Boolean).join('/');
       const rawFilters = sq.where?.compositeFilter?.filters || (sq.where?.fieldFilter ? [sq.where] : []);
       const filters = rawFilters
         .map((f) => f.fieldFilter)
         .filter(Boolean)
         .map((ff) => ({
           field: ff.field?.fieldPath,
+          op: ff.op,
           value: decodeFsDoc({ v: ff.value }).v,
         }));
       const matched = [];
       for (const [docPath, doc] of fsDocs.entries()) {
-        if (!docPath.startsWith(`${colId}/`) || docPath.slice(colId.length + 1).includes('/')) continue;
-        const ok = filters.every((fl) => doc.data?.[fl.field] === fl.value);
+        if (!docPath.startsWith(`${collectionPath}/`) || docPath.slice(collectionPath.length + 1).includes('/')) continue;
+        const ok = filters.every((fl) => {
+          const actual = doc.data?.[fl.field];
+          if (fl.op === 'LESS_THAN') return actual !== undefined && actual < fl.value;
+          return actual === fl.value;
+        });
         if (ok) {
           matched.push({
             document: {
@@ -379,7 +386,8 @@ async function runTests() {
           });
         }
       }
-      return new Response(JSON.stringify(matched.length > 0 ? matched : [{}]), { status: 200 });
+      const limited = matched.slice(0, Number(sq.limit || 200));
+      return new Response(JSON.stringify(limited.length > 0 ? limited : [{}]), { status: 200 });
     }
     if (urlStr === `${docPrefix}:beginTransaction`) {
       return new Response(JSON.stringify({ transaction: `tx_${Date.now()}_${Math.random()}` }), { status: 200 });
