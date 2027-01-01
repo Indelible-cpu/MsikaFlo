@@ -361,7 +361,7 @@ export default function Settings() {
   });
   const [isResetting, setIsResetting] = useState(false);
   const [salesCleanupBeforeDate, setSalesCleanupBeforeDate] = useState(`${new Date().getFullYear()}-01-01`);
-  const [salesCleanupPreview, setSalesCleanupPreview] = useState<{ eligibleCount: number; protectedCreditCount: number; undatedCount: number; scanLimitReached: boolean } | null>(null);
+  const [salesCleanupPreview, setSalesCleanupPreview] = useState<{ eligibleCount: number; protectedCreditCount: number; scanLimitReached: boolean } | null>(null);
   const [salesCleanupBusy, setSalesCleanupBusy] = useState(false);
   const [salesCleanupBackupConfirmed, setSalesCleanupBackupConfirmed] = useState(false);
   const [salesCleanupConfirmText, setSalesCleanupConfirmText] = useState('');
@@ -804,7 +804,6 @@ export default function Settings() {
       setSalesCleanupPreview({
         eligibleCount: Number(json.eligibleCount || 0),
         protectedCreditCount: Number(json.protectedCreditCount || 0),
-        undatedCount: Number(json.undatedCount || 0),
         scanLimitReached: Boolean(json.scanLimitReached),
       });
       setSalesCleanupBackupConfirmed(false);
@@ -2737,7 +2736,6 @@ export default function Settings() {
                       <div className="mt-4 rounded-lg border border-gray-200 bg-white p-3 text-sm">
                         <div className="flex justify-between gap-3"><span className="text-gray-600">Sales eligible for deletion</span><strong>{salesCleanupPreview.eligibleCount.toLocaleString()}</strong></div>
                         <div className="mt-2 flex justify-between gap-3"><span className="text-gray-600">Outstanding credit sales protected</span><strong>{salesCleanupPreview.protectedCreditCount.toLocaleString()}</strong></div>
-                        <div className="mt-2 flex justify-between gap-3"><span className="text-gray-600">Sales with unreadable dates skipped</span><strong>{salesCleanupPreview.undatedCount.toLocaleString()}</strong></div>
                         {salesCleanupPreview.scanLimitReached && <p className="mt-2 rounded-md bg-blue-50 p-2 text-xs text-blue-800">The preview reached its 10,000-record safety limit. After this batch, run Preview records again to check whether more old sales remain.</p>}
                         <p className="mt-3 rounded-md bg-amber-50 p-2 text-xs leading-relaxed text-amber-900">
                           Deletion is permanent. Sales history and transaction-level reports for the deleted period will no longer be available in MsikaFlo. Export and keep your backup outside Firestore first. This cleanup does not recalculate stock or delete inventory movement records.
