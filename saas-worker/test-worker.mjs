@@ -358,7 +358,7 @@ async function runTests() {
       const reqBody = JSON.parse(String(init.body || '{}'));
       const sq = reqBody.structuredQuery || {};
       const colId = sq.from?.[0]?.collectionId || '';
-      const parentPath = urlStr.slice(docPrefix.length, -':runQuery'.length);
+      const parentPath = urlStr.slice(docPrefix.length, -':runQuery'.length).replace(/^\/+/, '');
       const collectionPath = [parentPath, colId].filter(Boolean).join('/');
       const rawFilters = sq.where?.compositeFilter?.filters || (sq.where?.fieldFilter ? [sq.where] : []);
       const filters = rawFilters
