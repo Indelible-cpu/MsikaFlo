@@ -19,6 +19,7 @@ import {
   fsListAllDocs,
   fsListCollection,
   fsQueryEquals,
+  fsQueryLessThanInCollection,
   fsRollbackTx,
   fsSetDoc,
   FsTxConflictError,
@@ -2357,10 +2358,9 @@ export default {
           return jsonResponse(request, env, { error: 'Confirm that you have downloaded and safely stored a business backup before deleting sales.' }, 400);
         }
 
-        const sales = await fsListAllDocs<Record<string, any>>(env, `tenants/${caller.tenantId}/sales`, 10000);
+        const sales = await fsQueryLessThanInCollection<Record<string, any>>(env, `tenants/${caller.tenantId}`, 'sales', 'date', beforeDate, 10000);
         const eligiblePaths: string[] = [];
         let protectedCreditCount = 0;
-        let undatedCount = 0;
         for (const sale of sales) {
           const validCreatedAt = typeof sale.createdAt === 'number' && Number.isFinite(sale.createdAt) && sale.createdAt > 0 && sale.createdAt <= 8640000000000000;
           const saleDate = typeof sale.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(sale.date)
@@ -2393,7 +2393,6 @@ export default {
             beforeDate,
             eligibleCount: eligiblePaths.length,
             protectedCreditCount,
-            undatedCount,
             scanLimitReached: sales.length >= 10000,
           });
         }
@@ -2407,7 +2406,6 @@ export default {
             ok: true,
             deletedCount: 0,
             protectedCreditCount,
-            undatedCount,
             scanLimitReached: sales.length >= 10000,
             message: 'No eligible historical sales were found.',
           });
@@ -2431,7 +2429,6 @@ export default {
           beforeDate,
           deletedCount,
           protectedCreditCount,
-          undatedCount,
           scanLimitReached: sales.length >= 10000,
         });
       }
