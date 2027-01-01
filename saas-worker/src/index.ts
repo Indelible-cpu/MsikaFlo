@@ -2362,11 +2362,10 @@ export default {
         let protectedCreditCount = 0;
         let undatedCount = 0;
         for (const sale of sales) {
+          const validCreatedAt = typeof sale.createdAt === 'number' && Number.isFinite(sale.createdAt) && sale.createdAt > 0 && sale.createdAt <= 8640000000000000;
           const saleDate = typeof sale.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(sale.date)
             ? sale.date.slice(0, 10)
-            : (typeof sale.createdAt === 'number' && sale.createdAt > 0
-                ? new Date(sale.createdAt).toISOString().slice(0, 10)
-                : '');
+            : (validCreatedAt ? new Date(sale.createdAt).toISOString().slice(0, 10) : '');
           if (!saleDate) {
             undatedCount += 1;
             continue;
@@ -2395,6 +2394,7 @@ export default {
             eligibleCount: eligiblePaths.length,
             protectedCreditCount,
             undatedCount,
+            scanLimitReached: sales.length >= 10000,
           });
         }
 
@@ -2408,6 +2408,7 @@ export default {
             deletedCount: 0,
             protectedCreditCount,
             undatedCount,
+            scanLimitReached: sales.length >= 10000,
             message: 'No eligible historical sales were found.',
           });
         }
@@ -2431,6 +2432,7 @@ export default {
           deletedCount,
           protectedCreditCount,
           undatedCount,
+          scanLimitReached: sales.length >= 10000,
         });
       }
 
