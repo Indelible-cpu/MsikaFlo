@@ -320,7 +320,7 @@ export interface SaleRecord {
   createdAt?: number;
   cashier: string;
   sellingMode?: 'RETAIL' | 'WHOLESALE';
-  items: Array<{ name: string; quantity: number; unitPrice: number; costPrice?: number; productId?: string; id?: string; isService?: boolean; isOther?: boolean; pricingMode?: 'RETAIL' | 'WHOLESALE' }>;
+  items: Array<{ name: string; quantity: number; unitPrice: number; costPrice?: number; productId?: string; id?: string; isService?: boolean; isOther?: boolean; category?: string; pricingMode?: 'RETAIL' | 'WHOLESALE' }>;
   subtotal: number;
   discount: number;
   taxAmount: number;
