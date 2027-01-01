@@ -2335,19 +2335,19 @@ export default {
           roleError: 'Only tenant administrators can clean up historical sales.',
         });
         const isDelete = request.method === 'POST';
-        if (!checkRateLimit(\`tenant:sales-cleanup:\${caller.tenantId}:\${caller.uid}\`, isDelete ? 2 : 20, 300)) {
+        if (!checkRateLimit(`tenant:sales-cleanup:${caller.tenantId}:${caller.uid}`, isDelete ? 2 : 20, 300)) {
           return jsonResponse(request, env, { error: 'Too many cleanup requests. Please wait a few minutes.' }, 429);
         }
-        const tenant = await fsGetDoc<TenantRecord>(env, \`tenants/\${caller.tenantId}\`);
+        const tenant = await fsGetDoc<TenantRecord>(env, `tenants/${caller.tenantId}`);
         if (!tenant || tenant.deletedAt || tenant.subscriptionStatus === 'suspended') {
           return jsonResponse(request, env, { error: 'Business workspace is inactive or locked.' }, 403);
         }
 
-        const input = isDelete
-          ? await readJsonBody<{ beforeDate?: string; confirmKeyword?: string; backupConfirmed?: boolean }>(request)
+        const input: { beforeDate?: string; confirmKeyword?: string; backupConfirmed?: boolean; expectedEligibleCount?: number } = isDelete
+          ? await readJsonBody<{ beforeDate?: string; confirmKeyword?: string; backupConfirmed?: boolean; expectedEligibleCount?: number }>(request)
           : { beforeDate: url.searchParams.get('beforeDate') || '' };
         const beforeDate = String(input.beforeDate || '').trim();
-        if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(beforeDate) || Number.isNaN(Date.parse(\`\${beforeDate}T00:00:00Z\`))) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(beforeDate) || Number.isNaN(Date.parse(`${beforeDate}T00:00:00Z`)) || new Date(`${beforeDate}T00:00:00Z`).toISOString().slice(0, 10) !== beforeDate) {
           return jsonResponse(request, env, { error: 'Choose a valid cutoff date in YYYY-MM-DD format.' }, 400);
         }
         if (isDelete && String(input.confirmKeyword || '').trim().toUpperCase() !== 'DELETE') {
@@ -2357,12 +2357,12 @@ export default {
           return jsonResponse(request, env, { error: 'Confirm that you have downloaded and safely stored a business backup before deleting sales.' }, 400);
         }
 
-        const sales = await fsListAllDocs<Record<string, any>>(env, \`tenants/\${caller.tenantId}/sales\`, 10000);
+        const sales = await fsListAllDocs<Record<string, any>>(env, `tenants/${caller.tenantId}/sales`, 10000);
         const eligiblePaths: string[] = [];
         let protectedCreditCount = 0;
         let undatedCount = 0;
         for (const sale of sales) {
-          const saleDate = typeof sale.date === 'string' && /^\\d{4}-\\d{2}-\\d{2}/.test(sale.date)
+          const saleDate = typeof sale.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(sale.date)
             ? sale.date.slice(0, 10)
             : (typeof sale.createdAt === 'number' && sale.createdAt > 0
                 ? new Date(sale.createdAt).toISOString().slice(0, 10)
@@ -2385,7 +2385,7 @@ export default {
               continue;
             }
           }
-          eligiblePaths.push(\`tenants/\${caller.tenantId}/sales/\${sale.id}\`);
+          eligiblePaths.push(`tenants/${caller.tenantId}/sales/${sale.id}`);
         }
 
         if (!isDelete) {
@@ -2396,6 +2396,10 @@ export default {
             protectedCreditCount,
             undatedCount,
           });
+        }
+
+        if (isDelete && Number.isInteger(input.expectedEligibleCount) && input.expectedEligibleCount !== eligiblePaths.length) {
+          return jsonResponse(request, env, { error: 'Sales changed after the preview. Run Preview records again before deleting.' }, 409);
         }
 
         if (eligiblePaths.length === 0) {
@@ -2410,9 +2414,9 @@ export default {
 
         const deletedCount = await fsBatchDelete(env, eligiblePaths);
         const nowMs = Date.now();
-        await fsSetDoc(env, \`tenants/\${caller.tenantId}/auditLogs/\${crypto.randomUUID()}\`, {
+        await fsSetDoc(env, `tenants/${caller.tenantId}/auditLogs/${crypto.randomUUID()}`, {
           action: 'HISTORICAL_SALES_CLEANUP',
-          details: \`Admin \${caller.email} permanently deleted \${deletedCount} historical sales dated before \${beforeDate}. Outstanding credit sales were preserved. Inventory movements, products, expenses, customers, and staff were not changed.\`,
+          details: `Admin ${caller.email} permanently deleted ${deletedCount} historical sales dated before ${beforeDate}. Outstanding credit sales were preserved. Inventory movements, products, expenses, customers, and staff were not changed.`,
           user: caller.email,
           userId: caller.uid,
           timestamp: nowMs,
