@@ -141,10 +141,57 @@ export default function Inventory() {
   const expectedProfit = expectedRevenue - totalInventoryCost;
 
   const openAdd = () => { setForm(emptyForm); setEditId(null); setShowModal(true); };
-  const openAddSoftwareSale = () => {
-    setForm({ ...emptyForm, name: '', sku: '', category: 'Software Sales', isService: true, isEquipment: false, retailAvailable: true, wholesaleAvailable: false, stock: 0 });
-    setEditId(null);
-    setShowModal(true);
+  const addSoftwarePackages = async () => {
+    const packages = [
+      { name: 'MsikaFlo Basic - Monthly', sku: 'SW-BASIC-MONTHLY', sellingPrice: 10000 },
+      { name: 'MsikaFlo Professional - Monthly', sku: 'SW-PRO-MONTHLY', sellingPrice: 20000 },
+      { name: 'MsikaFlo Enterprise - Monthly', sku: 'SW-ENTERPRISE-MONTHLY', sellingPrice: 40000 },
+      { name: 'MsikaFlo Basic - Annual', sku: 'SW-BASIC-ANNUAL', sellingPrice: 100000 },
+      { name: 'MsikaFlo Professional - Annual', sku: 'SW-PRO-ANNUAL', sellingPrice: 200000 },
+      { name: 'MsikaFlo Enterprise - Annual', sku: 'SW-ENTERPRISE-ANNUAL', sellingPrice: 400000 },
+    ];
+    const existingSkus = new Set(products.map(p => p.sku.trim().toLowerCase()));
+    const existingNames = new Set(products.map(p => p.name.trim().toLowerCase()));
+    const missing = packages.filter(p =>
+      !existingSkus.has(p.sku.toLowerCase()) && !existingNames.has(p.name.toLowerCase())
+    );
+    if (missing.length === 0) {
+      toast.info('Software packages already exist', { description: 'No duplicate package records were created.' });
+      return;
+    }
+    setIsSubmitting(true);
+    let added = 0;
+    try {
+      for (const item of missing) {
+        await addProduct({
+          id: `software_${item.sku.toLowerCase()}`,
+          name: item.name,
+          sku: item.sku,
+          category: 'Software Sales',
+          costPrice: 0,
+          sellingPrice: item.sellingPrice,
+          retailAvailable: true,
+          wholesaleAvailable: false,
+          wholesalePrice: null,
+          minWholesaleQty: null,
+          stock: 0,
+          reorderLevel: 0,
+          isService: true,
+          isEquipment: false,
+          unit: 'subscription',
+        });
+        added += 1;
+      }
+      toast.success('Software packages added', {
+        description: `${added} package option(s) are now available in POS under Software Sales.`,
+      });
+    } catch (error: any) {
+      toast.error('Could not add all software packages', {
+        description: `${added} added. ${error?.message || 'Please check the inventory and try again.'}`,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
   const openEdit = (p: Product) => {
     const { id, ...rest } = p;
@@ -438,8 +485,8 @@ export default function Inventory() {
               )}
             </button>
           )}
-          <button onClick={openAddSoftwareSale} className="bg-purple-600 text-white px-3.5 py-2 rounded-lg font-medium hover:bg-purple-700 flex items-center gap-1.5 transition shadow-sm text-xs sm:text-sm">
-            <Plus size={18} /> Add Software Service
+          <button type="button" onClick={addSoftwarePackages} disabled={isSubmitting} className="bg-purple-600 text-white px-3.5 py-2 rounded-lg font-medium hover:bg-purple-700 disabled:opacity-60 flex items-center gap-1.5 transition shadow-sm text-xs sm:text-sm">
+            <Plus size={18} /> {isSubmitting ? 'Adding Packages...' : 'Add Software Packages'}
           </button>
           <button onClick={openAdd} className="bg-primary text-white px-3.5 py-2 rounded-lg font-medium hover:bg-blue-700 flex items-center gap-1.5 transition shadow-sm sm:shadow-md text-xs sm:text-sm">
             <Plus size={18} /> Add Product / Equipment
