@@ -1063,6 +1063,48 @@ async function runTests() {
       console.log('✓ Test 24b Passed: Historical sales cleanup rejects unauthenticated callers');
     }
 
+    // 24c. Historical sales cleanup preserves outstanding credits, stock movement history and other tenants
+    {
+      setMockDoc('tenants/t_A/sales/old_cash', { date: '2026-12-31', total: 5000, paymentMethod: 'CASH', status: 'completed' });
+      setMockDoc('tenants/t_A/sales/old_credit_open', { date: '2026-12-20', total: 1000, amountPaid: 100, creditPaid: 0, repayments: [], isCredit: true, status: 'completed' });
+      setMockDoc('tenants/t_A/sales/current_cash', { date: '2027-01-01', total: 2500, paymentMethod: 'CASH', status: 'completed' });
+      setMockDoc('tenants/t_A/inventoryMovements/movement_keep', { productId: 'prod_5', delta: -1 });
+      setMockDoc('tenants/t_B/sales/other_tenant_old', { date: '2026-12-01', total: 900, paymentMethod: 'CASH' });
+
+      const previewRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales-cleanup?beforeDate=2027-01-01', {
+        method: 'GET',
+        headers: { Origin: 'https://msikaflo.web.app', Authorization: `Bearer ${adminTokenA}` },
+      }), realEnv);
+      assert.equal(previewRes.status, 200);
+      const preview = await previewRes.json();
+      assert.equal(preview.eligibleCount, 1);
+      assert.equal(preview.protectedCreditCount, 1);
+
+      const cleanupRes = await worker.fetch(new Request('http://worker.internal/v1/tenant/sales-cleanup', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://msikaflo.web.app',
+          Authorization: `Bearer ${adminTokenA}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          beforeDate: '2027-01-01',
+          confirmKeyword: 'DELETE',
+          backupConfirmed: true,
+          expectedEligibleCount: 1,
+        }),
+      }), realEnv);
+      assert.equal(cleanupRes.status, 200);
+      const cleanup = await cleanupRes.json();
+      assert.equal(cleanup.deletedCount, 1);
+      assert.equal(fsDocs.has('tenants/t_A/sales/old_cash'), false);
+      assert.equal(fsDocs.has('tenants/t_A/sales/old_credit_open'), true);
+      assert.equal(fsDocs.has('tenants/t_A/sales/current_cash'), true);
+      assert.equal(fsDocs.has('tenants/t_A/inventoryMovements/movement_keep'), true);
+      assert.equal(fsDocs.has('tenants/t_B/sales/other_tenant_old'), true);
+      console.log('✓ Test 24c Passed: Bulk sales cleanup deletes only eligible tenant sales and preserves open credit, current sales, inventory movements and other tenants');
+    }
+
     // 25. Super Admin configures Lifetime Licence price & instructions dynamically (not hardcoded)
     const superAdminToken = await mintFirebaseIdToken({
       uid: 'uid_super_admin',
