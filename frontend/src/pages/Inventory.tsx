@@ -109,7 +109,8 @@ export default function Inventory() {
     'Accessories',
     'Electronics & Accessories',
     ...(stationeryEnabled ? ['Stationery Items', 'Stationery Service'] : []),
-    ...(servicesEnabled ? ['Services', 'Software Sales'] : []),
+    ...(servicesEnabled ? ['Services'] : []),
+    'Software Sales',
     ...products
       .filter(p => servicesEnabled || !p.isService)
       .map(p => (stationeryEnabled && p.category === 'Stationery') ? 'Stationery Items' : p.category)
