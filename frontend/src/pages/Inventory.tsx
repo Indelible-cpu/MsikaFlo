@@ -109,7 +109,7 @@ export default function Inventory() {
     'Accessories',
     'Electronics & Accessories',
     ...(stationeryEnabled ? ['Stationery Items', 'Stationery Service'] : []),
-    ...(servicesEnabled ? ['Services'] : []),
+    ...(servicesEnabled ? ['Services', 'Software Sales'] : []),
     ...products
       .filter(p => servicesEnabled || !p.isService)
       .map(p => (stationeryEnabled && p.category === 'Stationery') ? 'Stationery Items' : p.category)
@@ -140,6 +140,11 @@ export default function Inventory() {
   const expectedProfit = expectedRevenue - totalInventoryCost;
 
   const openAdd = () => { setForm(emptyForm); setEditId(null); setShowModal(true); };
+  const openAddSoftwareSale = () => {
+    setForm({ ...emptyForm, name: '', sku: '', category: 'Software Sales', isService: true, isEquipment: false, retailAvailable: true, wholesaleAvailable: false, stock: 0 });
+    setEditId(null);
+    setShowModal(true);
+  };
   const openEdit = (p: Product) => {
     const { id, ...rest } = p;
     setForm({
@@ -432,6 +437,9 @@ export default function Inventory() {
               )}
             </button>
           )}
+          <button onClick={openAddSoftwareSale} className="bg-purple-600 text-white px-3.5 py-2 rounded-lg font-medium hover:bg-purple-700 flex items-center gap-1.5 transition shadow-sm text-xs sm:text-sm">
+            <Plus size={18} /> Add Software Service
+          </button>
           <button onClick={openAdd} className="bg-primary text-white px-3.5 py-2 rounded-lg font-medium hover:bg-blue-700 flex items-center gap-1.5 transition shadow-sm sm:shadow-md text-xs sm:text-sm">
             <Plus size={18} /> Add Product / Equipment
           </button>
