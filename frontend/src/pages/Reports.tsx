@@ -19,8 +19,32 @@ import { normalizeSellingMode } from '../utils/wholesaleUtils';
 
 // ─── Date Filter Types & Helpers ───────────────────────────────────────────────
 
-const HISTORICAL_CACHE_TTL_MS = 120_000;
-const historicalReportCache = new Map<string, { sales: SaleRecord[]; expenses: Expense[]; cachedAt: number }>();
+const HISTORICAL_CACHE_TTL_MS = 30 * 60 * 1000; // 30m ceiling with data-driven invalidation
+const historicalReportCache = new Map<
+  string,
+  { sales: SaleRecord[]; expenses: Expense[]; signature: string; cachedAt: number }
+>();
+
+function computeDataSignature(sales: SaleRecord[], expenses: Expense[]): string {
+  let latestSaleTs = 0;
+  let saleTotalSum = 0;
+  let statusHash = 0;
+  for (const s of sales) {
+    const ts = Number(s.createdAt || 0);
+    if (ts > latestSaleTs) latestSaleTs = ts;
+    saleTotalSum += Number(s.total || 0);
+    const st = String(s.status || 'completed');
+    statusHash += st.charCodeAt(0) || 0;
+  }
+  let latestExpTs = 0;
+  let expSum = 0;
+  for (const e of expenses) {
+    const ts = Number(e.createdAt || 0);
+    if (ts > latestExpTs) latestExpTs = ts;
+    expSum += Number(e.amount || 0);
+  }
+  return `${sales.length}:${latestSaleTs}:${saleTotalSum}:${statusHash}|${expenses.length}:${latestExpTs}:${expSum}`;
+}
 
 export type PeriodPreset =
   | 'this_month'
@@ -226,8 +250,9 @@ export default function Reports() {
         const branchId = user?.branchId || 'main';
         const isAdmin = user?.role === 'ADMIN';
         const cacheKey = `${tenantKey}:${branchId}:${isAdmin ? 'A' : 'S'}:${preset}:${dateRange?.start || ''}:${dateRange?.end || ''}`;
+        const dataSignature = computeDataSignature(sales, expenses);
         const cached = historicalReportCache.get(cacheKey);
-        if (cached && now - cached.cachedAt < HISTORICAL_CACHE_TTL_MS) {
+        if (cached && cached.signature === dataSignature && now - cached.cachedAt < HISTORICAL_CACHE_TTL_MS) {
           if (!isCancelled) {
             setHistoricalSales(cached.sales);
             setHistoricalExpenses(cached.expenses);
@@ -370,6 +395,7 @@ export default function Reports() {
           historicalReportCache.set(cacheKey, {
             sales: mappedSales,
             expenses: mappedExpenses,
+            signature: dataSignature,
             cachedAt: Date.now(),
           });
           setHistoricalSales(mappedSales);

@@ -9,6 +9,7 @@ import {
 import { auth, firebaseConfig, nudgeFirestoreNetwork, tenantDoc } from '../lib/firebase';
 import { IS_SAAS_ENABLED, SAAS_API_URL, getActiveTenantId, registerTenantResetHandler, tenantDocPath, tenantStorageKey } from '../lib/tenantContext';
 import { isRetryableHttpStatus } from '../lib/retryBackoff';
+import { getAdaptiveBatchSize } from '../lib/syncScheduler';
 import { toast } from 'sonner';
 
 const OFFLINE_SALES_STORAGE_KEY = 'msikaflo_offline_sales_backup';
@@ -274,6 +275,51 @@ async function saasSaleKeepalive(sale: any): Promise<boolean> {
 let inFlightConnectivityCheck: Promise<boolean> | null = null;
 let lastConnectivityCheck: { ok: boolean; at: number } | null = null;
 const CONNECTIVITY_CACHE_TTL_MS = 10000;
+const SYNC_BUS_CHANNEL_NAME = 'msikaflo_sync_bus';
+
+let syncBusChannel: BroadcastChannel | null = null;
+function getSyncBus(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  if (!syncBusChannel) {
+    try {
+      syncBusChannel = new BroadcastChannel(SYNC_BUS_CHANNEL_NAME);
+      syncBusChannel.onmessage = (event) => {
+        const msg = event?.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'CONNECTIVITY' && typeof msg.at === 'number') {
+          lastConnectivityCheck = { ok: Boolean(msg.ok), at: msg.at };
+          useSyncQueueStore.getState().setOnline(Boolean(msg.ok));
+        } else if (msg.type === 'SYNC_DONE' && typeof msg.lastSyncedAt === 'number') {
+          const activeTenant = getActiveTenantId() || 'legacy';
+          if (msg.tenantId === activeTenant) {
+            useSyncQueueStore.setState({
+              lastSyncedAt: msg.lastSyncedAt,
+              syncError: null,
+              consecutiveFailures: 0,
+              isRateLimited: false,
+            });
+            useSyncQueueStore.getState().recalculatePending();
+          }
+        }
+      };
+    } catch {
+      syncBusChannel = null;
+    }
+  }
+  return syncBusChannel;
+}
+
+function broadcastSyncBus(payload: Record<string, any>): void {
+  try {
+    getSyncBus()?.postMessage(payload);
+  } catch {
+    // Ignore channel errors
+  }
+}
+
+export function getLastConnectivityCheckAt(): number {
+  return lastConnectivityCheck?.at ?? 0;
+}
 
 export function invalidateConnectivityCache(): void {
   lastConnectivityCheck = null;
@@ -336,7 +382,9 @@ export const checkRealConnectivity = async (bypassCache = false): Promise<boolea
         requireOk: true,
       });
       if (apiOk) {
-        lastConnectivityCheck = { ok: true, at: Date.now() };
+        const checkedAt = Date.now();
+        lastConnectivityCheck = { ok: true, at: checkedAt };
+        broadcastSyncBus({ type: 'CONNECTIVITY', ok: true, at: checkedAt });
         return true;
       }
     }
@@ -347,7 +395,9 @@ export const checkRealConnectivity = async (bypassCache = false): Promise<boolea
     }
 
     const fallbackOk = await probeUrl(`https://connectivitycheck.gstatic.com/generate_204?t=${ts}`, 2500);
-    lastConnectivityCheck = { ok: fallbackOk, at: Date.now() };
+    const checkedAt = Date.now();
+    lastConnectivityCheck = { ok: fallbackOk, at: checkedAt };
+    broadcastSyncBus({ type: 'CONNECTIVITY', ok: fallbackOk, at: checkedAt });
     return fallbackOk;
   })().finally(() => {
     inFlightConnectivityCheck = null;
@@ -388,6 +438,7 @@ interface SyncQueueState {
   syncError: string | null;
   cloudReadError: string | null;
   consecutiveFailures: number;
+  isRateLimited: boolean;
 
   setOnline: (online: boolean) => void;
   setCloudReadError: (error: string | null) => void;
@@ -462,7 +513,9 @@ function saveStockConflictRecord(sale: any, reason: string) {
   }
 }
 
-async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success: boolean; conflict?: boolean; rejected?: boolean; error?: string }> {
+async function uploadSaleWithFallback(
+  sale: any,
+): Promise<{ id: string; success: boolean; conflict?: boolean; rejected?: boolean; rateLimited?: boolean; error?: string }> {
   const cleanData = cleanSalePayload(sale);
   const saleRef = tenantDoc('sales', sale.id);
 
@@ -514,7 +567,12 @@ async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success:
         };
       }
       if (body?.retryable === true || res.status === 401 || res.status === 408 || res.status === 429 || res.status >= 500) {
-        return { id: sale.id, success: false, error: body?.message || body?.error || `Temporary server error (${res.status})` };
+        return {
+          id: sale.id,
+          success: false,
+          rateLimited: res.status === 429,
+          error: body?.message || body?.error || `Temporary server error (${res.status})`,
+        };
       }
       if (res.status >= 400 && res.status < 500) {
         return {
@@ -552,7 +610,9 @@ async function uploadSaleWithFallback(sale: any): Promise<{ id: string; success:
   }
 }
 
-async function flushOfflineOp(op: OfflineOp): Promise<{ ok: boolean; drop?: boolean; reason?: string }> {
+async function flushOfflineOp(
+  op: OfflineOp,
+): Promise<{ ok: boolean; drop?: boolean; rateLimited?: boolean; reason?: string }> {
   try {
     if (op.type === 'EXPENSE_CREATE') {
       const expRef = tenantDoc('expenses', op.docId);
@@ -610,7 +670,7 @@ async function flushOfflineOp(op: OfflineOp): Promise<{ ok: boolean; drop?: bool
           if (res.status >= 400 && res.status < 500 && !isRetryableHttpStatus(res.status) && !errBody?.retryable) {
             return { ok: false, drop: true, reason: errBody?.error || 'Repayment rejected by server.' };
           }
-          return { ok: false };
+          return { ok: false, rateLimited: res.status === 429 };
         } catch {
           // Network or timeout glitch — preserve in offline queue for retry
           return { ok: false };
@@ -697,7 +757,7 @@ async function flushOfflineOp(op: OfflineOp): Promise<{ ok: boolean; drop?: bool
               reason: errBody?.error || errBody?.message || 'Status update rejected.',
             };
           }
-          return { ok: false };
+          return { ok: false, rateLimited: res.status === 429 };
         } catch {
           return { ok: false };
         }
@@ -745,6 +805,7 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
   syncError: null,
   cloudReadError: null,
   consecutiveFailures: 0,
+  isRateLimited: false,
 
   setOnline: (isOnline: boolean) => set({ isOnline }),
   setCloudReadError: (cloudReadError: string | null) => set({ cloudReadError }),
@@ -796,8 +857,12 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
           s.id === saleId ? { ...s, syncStatus: 'synced' as const } : s,
         ),
       }));
-      set({ isOnline: true, lastSyncedAt: Date.now(), syncError: null, consecutiveFailures: 0 });
+      set({ isOnline: true, lastSyncedAt: Date.now(), syncError: null, consecutiveFailures: 0, isRateLimited: false });
       return { success: true };
+    }
+
+    if (!result.conflict && !result.rejected && result.rateLimited) {
+      set({ isRateLimited: true });
     }
 
     if (options?.archiveOnReject && (result.conflict || result.rejected)) {
@@ -857,197 +922,233 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
     }
 
     const runSync = async (): Promise<SyncResult> => {
-      const wasOffline = !get().isOnline || reconnected;
-      set({ isSyncing: true, syncError: null });
+      const locks = typeof navigator !== 'undefined' ? (navigator as any).locks : null;
+      const lockName = `msikaflo_sync_${getActiveTenantId() || 'legacy'}`;
 
-      const watchdog = setTimeout(() => {
-        if (get().isSyncing) {
-          console.warn('Sync watchdog reset stalled isSyncing flag.');
-          set({ isSyncing: false });
-        }
-      }, 20000);
+      const executeSync = async (): Promise<SyncResult> => {
+        const wasOffline = !get().isOnline || reconnected;
+        set({ isSyncing: true, syncError: null });
 
-      try {
-        const online = await checkRealConnectivity(force);
-        set({ isOnline: online });
-
-        if (!online) {
-          clearTimeout(watchdog);
-          set({ isSyncing: false });
-          if (force) {
-            toast.error('Offline', {
-              description: 'Cannot sync. No active internet connection detected.',
-            });
+        const watchdog = setTimeout(() => {
+          if (get().isSyncing) {
+            console.warn('Sync watchdog reset stalled isSyncing flag.');
+            set({ isSyncing: false });
           }
-          return { success: false, syncedCount: 0, error: 'No internet connection' };
-        }
+        }, 20000);
 
-        if (IS_SAAS_ENABLED && !auth.currentUser) {
-          clearTimeout(watchdog);
-          set({ isSyncing: false });
-          if (force) {
-            toast.warning('Sign-in required to sync', {
-              description: 'Please re-authenticate to synchronize queued offline records with cloud.',
-            });
+        try {
+          const online = await checkRealConnectivity(force);
+          set({ isOnline: online });
+
+          if (!online) {
+            clearTimeout(watchdog);
+            set({ isSyncing: false });
+            if (force) {
+              toast.error('Offline', {
+                description: 'Cannot sync. No active internet connection detected.',
+              });
+            }
+            return { success: false, syncedCount: 0, error: 'No internet connection' };
           }
-          return { success: false, syncedCount: 0, error: 'Authentication required' };
-        }
 
-        if (wasOffline || force) {
-          nudgeFirestoreNetwork(false).catch(() => {});
-        }
-
-        let syncedCount = 0;
-
-        const { useSaleStore } = await import('./dataStore');
-        const inMemorySales = useSaleStore.getState().sales;
-        const localBackup = getOfflineSalesBackup();
-
-        const allPendingMap = new Map<string, any>();
-        for (const s of localBackup) {
-          if (s?.id) allPendingMap.set(s.id, s);
-        }
-        for (const s of inMemorySales) {
-          if (s?.id && s.syncStatus === 'pending' && !allPendingMap.has(s.id)) {
-            allPendingMap.set(s.id, s);
-            saveSaleToOfflineBackup(s.id, s);
+          if (IS_SAAS_ENABLED && !auth.currentUser) {
+            clearTimeout(watchdog);
+            set({ isSyncing: false });
+            if (force) {
+              toast.warning('Sign-in required to sync', {
+                description: 'Please re-authenticate to synchronize queued offline records with cloud.',
+              });
+            }
+            return { success: false, syncedCount: 0, error: 'Authentication required' };
           }
-        }
 
-        const now = Date.now();
-        const pendingList = Array.from(allPendingMap.values()).filter((s) => {
-          const startedAt = inFlightSaleUploads.get(s.id);
-          return !startedAt || now - startedAt > 10000;
-        });
+          if (wasOffline || force) {
+            nudgeFirestoreNetwork(false).catch(() => {});
+          }
 
-        let hadFailures = false;
+          let syncedCount = 0;
 
-        if (pendingList.length > 0) {
-          const confirmedIds: string[] = [];
-          const conflictIds: string[] = [];
-          const batchSize = 5;
-          for (let i = 0; i < pendingList.length; i += batchSize) {
-            const chunk = pendingList.slice(i, i + batchSize);
-            const results = await Promise.all(chunk.map(uploadSaleWithFallback));
-            for (const r of results) {
-              if (r.success) {
-                confirmedIds.push(r.id);
-              } else if (r.conflict || r.rejected) {
-                conflictIds.push(r.id);
-                const flaggedSale = pendingList.find((s) => s.id === r.id);
-                if (flaggedSale) {
-                  saveStockConflictRecord(flaggedSale, r.error || 'Rejected during cloud sync.');
+          const { useSaleStore } = await import('./dataStore');
+          const inMemorySales = useSaleStore.getState().sales;
+          const localBackup = getOfflineSalesBackup();
+
+          const allPendingMap = new Map<string, any>();
+          for (const s of localBackup) {
+            if (s?.id) allPendingMap.set(s.id, s);
+          }
+          for (const s of inMemorySales) {
+            if (s?.id && s.syncStatus === 'pending' && !allPendingMap.has(s.id)) {
+              allPendingMap.set(s.id, s);
+              saveSaleToOfflineBackup(s.id, s);
+            }
+          }
+
+          const now = Date.now();
+          const pendingList = Array.from(allPendingMap.values()).filter((s) => {
+            const startedAt = inFlightSaleUploads.get(s.id);
+            return !startedAt || now - startedAt > 10000;
+          });
+
+          let hadFailures = false;
+          let hitRateLimit = false;
+
+          if (pendingList.length > 0) {
+            const confirmedIds: string[] = [];
+            const conflictIds: string[] = [];
+            const batchSize = getAdaptiveBatchSize(
+              typeof navigator !== 'undefined' ? ((navigator as any).connection ?? null) : null,
+            );
+            for (let i = 0; i < pendingList.length; i += batchSize) {
+              const chunk = pendingList.slice(i, i + batchSize);
+              const results = await Promise.all(chunk.map(uploadSaleWithFallback));
+              for (const r of results) {
+                if (r.success) {
+                  confirmedIds.push(r.id);
+                } else if (r.conflict || r.rejected) {
+                  conflictIds.push(r.id);
+                  const flaggedSale = pendingList.find((s) => s.id === r.id);
+                  if (flaggedSale) {
+                    saveStockConflictRecord(flaggedSale, r.error || 'Rejected during cloud sync.');
+                  }
+                  toast.error(r.conflict ? 'Offline Sale Stock Conflict' : 'Offline Sale Rejected', {
+                    description: r.error || `Sale ${flaggedSale?.invoiceNumber || r.id} could not sync cleanly and was archived for review.`,
+                    duration: 10000,
+                  });
+                } else {
+                  hadFailures = true;
+                  if (r.rateLimited) hitRateLimit = true;
                 }
-                toast.error(r.conflict ? 'Offline Sale Stock Conflict' : 'Offline Sale Rejected', {
-                  description: r.error || `Sale ${flaggedSale?.invoiceNumber || r.id} could not sync cleanly and was archived for review.`,
-                  duration: 10000,
+              }
+            }
+
+            if (conflictIds.length > 0) {
+              removeSalesFromOfflineBackup(conflictIds);
+              const conflictSet = new Set(conflictIds);
+              useSaleStore.setState((prev) => ({
+                sales: prev.sales.map((s) =>
+                  conflictSet.has(s.id) ? { ...s, syncStatus: 'conflict' as any } : s,
+                ),
+              }));
+            }
+
+            if (confirmedIds.length > 0) {
+              removeSalesFromOfflineBackup(confirmedIds);
+              syncedCount += confirmedIds.length;
+              const flushedSet = new Set(confirmedIds);
+              useSaleStore.setState((prev) => ({
+                sales: prev.sales.map((s) =>
+                  flushedSet.has(s.id) ? { ...s, syncStatus: 'synced' as const } : s,
+                ),
+              }));
+            }
+          }
+
+          const pendingOps = getOfflineOps().sort((a, b) => a.createdAt - b.createdAt);
+          if (pendingOps.length > 0) {
+            const completedOpIds: string[] = [];
+            const droppedOpIds: string[] = [];
+            for (const op of pendingOps) {
+              const res = await flushOfflineOp(op);
+              if (res.ok) {
+                completedOpIds.push(op.id);
+                syncedCount += 1;
+              } else if (res.drop) {
+                droppedOpIds.push(op.id);
+                saveStockConflictRecord(op, res.reason || 'Offline operation rejected by server.');
+                toast.error('Offline Update Rejected', {
+                  description: res.reason || 'A queued offline change was rejected and archived.',
                 });
               } else {
                 hadFailures = true;
+                if (res.rateLimited) hitRateLimit = true;
               }
             }
-          }
-
-          if (conflictIds.length > 0) {
-            removeSalesFromOfflineBackup(conflictIds);
-            const conflictSet = new Set(conflictIds);
-            useSaleStore.setState((prev) => ({
-              sales: prev.sales.map((s) =>
-                conflictSet.has(s.id) ? { ...s, syncStatus: 'conflict' as any } : s,
-              ),
-            }));
-          }
-
-          if (confirmedIds.length > 0) {
-            removeSalesFromOfflineBackup(confirmedIds);
-            syncedCount += confirmedIds.length;
-            const flushedSet = new Set(confirmedIds);
-            useSaleStore.setState((prev) => ({
-              sales: prev.sales.map((s) =>
-                flushedSet.has(s.id) ? { ...s, syncStatus: 'synced' as const } : s,
-              ),
-            }));
-          }
-        }
-
-        const pendingOps = getOfflineOps().sort((a, b) => a.createdAt - b.createdAt);
-        if (pendingOps.length > 0) {
-          const completedOpIds: string[] = [];
-          const droppedOpIds: string[] = [];
-          for (const op of pendingOps) {
-            const res = await flushOfflineOp(op);
-            if (res.ok) {
-              completedOpIds.push(op.id);
-              syncedCount += 1;
-            } else if (res.drop) {
-              droppedOpIds.push(op.id);
-              saveStockConflictRecord(op, res.reason || 'Offline operation rejected by server.');
-              toast.error('Offline Update Rejected', {
-                description: res.reason || 'A queued offline change was rejected and archived.',
-              });
-            } else {
-              hadFailures = true;
+            if (completedOpIds.length > 0 || droppedOpIds.length > 0) {
+              removeOfflineOps([...completedOpIds, ...droppedOpIds]);
             }
           }
-          if (completedOpIds.length > 0 || droppedOpIds.length > 0) {
-            removeOfflineOps([...completedOpIds, ...droppedOpIds]);
+
+          if (force) {
+            useSaleStore.getState().refreshFromServer().catch(() => {});
           }
+
+          clearTimeout(watchdog);
+          const finalBackup = getOfflineSalesBackup();
+          const finalOps = getOfflineOps();
+          const stillPendingSales = useSaleStore
+            .getState()
+            .sales.filter((s) => finalBackup.some((b) => b.id === s.id));
+
+          const nextFailures = hadFailures ? get().consecutiveFailures + 1 : 0;
+          const syncedAt = Date.now();
+
+          set({
+            isSyncing: false,
+            lastSyncedAt: syncedAt,
+            syncError: hadFailures
+              ? hitRateLimit
+                ? 'Server database is temporarily busy. Retrying automatically with backoff.'
+                : 'Some records could not be uploaded yet. Will retry automatically.'
+              : null,
+            consecutiveFailures: nextFailures,
+            isRateLimited: hitRateLimit,
+            pendingSales: stillPendingSales,
+            queue: finalBackup,
+            pendingOpsCount: finalOps.length,
+            pendingCount: finalBackup.length + finalOps.length,
+          });
+
+          if (!hadFailures) {
+            broadcastSyncBus({
+              type: 'SYNC_DONE',
+              tenantId: getActiveTenantId() || 'legacy',
+              lastSyncedAt: syncedAt,
+            });
+          }
+
+          if (force) {
+            if (hadFailures) {
+              toast.warning('Partial Sync', {
+                description: `${syncedCount} synced, ${finalBackup.length + finalOps.length} still pending retry.`,
+              });
+            } else {
+              toast.success('Synced with Cloud', {
+                description:
+                  syncedCount > 0
+                    ? `${syncedCount} queued record(s) uploaded and cloud data refreshed.`
+                    : 'All data is fully synchronized with cloud storage.',
+              });
+            }
+          }
+
+          return { success: !hadFailures, syncedCount };
+        } catch (error: any) {
+          clearTimeout(watchdog);
+          const errMsg = error?.message || 'Sync encountered an error';
+          console.error('syncAll error:', error);
+          set((prev) => ({
+            isSyncing: false,
+            syncError: errMsg,
+            consecutiveFailures: prev.consecutiveFailures + 1,
+          }));
+          if (force) {
+            toast.error('Sync Error', { description: errMsg });
+          }
+          return { success: false, syncedCount: 0, error: errMsg };
         }
+      };
 
-        if (force) {
-          useSaleStore.getState().refreshFromServer().catch(() => {});
-        }
-
-        clearTimeout(watchdog);
-        const finalBackup = getOfflineSalesBackup();
-        const finalOps = getOfflineOps();
-        const stillPendingSales = useSaleStore
-          .getState()
-          .sales.filter((s) => finalBackup.some((b) => b.id === s.id));
-
-        const nextFailures = hadFailures ? get().consecutiveFailures + 1 : 0;
-
-        set({
-          isSyncing: false,
-          lastSyncedAt: Date.now(),
-          syncError: hadFailures ? 'Some records could not be uploaded yet. Will retry automatically.' : null,
-          consecutiveFailures: nextFailures,
-          pendingSales: stillPendingSales,
-          queue: finalBackup,
-          pendingOpsCount: finalOps.length,
-          pendingCount: finalBackup.length + finalOps.length,
+      if (locks && typeof locks.request === 'function' && !force) {
+        return await locks.request(lockName, { ifAvailable: true }, async (lock: any) => {
+          if (!lock) {
+            // Another open browser tab holds the sync lock and is already draining the queue
+            return { success: true, syncedCount: 0 };
+          }
+          return await executeSync();
         });
-
-        if (force) {
-          if (hadFailures) {
-            toast.warning('Partial Sync', {
-              description: `${syncedCount} synced, ${finalBackup.length + finalOps.length} still pending retry.`,
-            });
-          } else {
-            toast.success('Synced with Cloud', {
-              description:
-                syncedCount > 0
-                  ? `${syncedCount} queued record(s) uploaded and cloud data refreshed.`
-                  : 'All data is fully synchronized with cloud storage.',
-            });
-          }
-        }
-
-        return { success: !hadFailures, syncedCount };
-      } catch (error: any) {
-        clearTimeout(watchdog);
-        const errMsg = error?.message || 'Sync encountered an error';
-        console.error('syncAll error:', error);
-        set((prev) => ({
-          isSyncing: false,
-          syncError: errMsg,
-          consecutiveFailures: prev.consecutiveFailures + 1,
-        }));
-        if (force) {
-          toast.error('Sync Error', { description: errMsg });
-        }
-        return { success: false, syncedCount: 0, error: errMsg };
       }
+
+      return await executeSync();
     };
 
     activeSyncPromise = runSync().finally(() => {
@@ -1094,6 +1195,7 @@ registerTenantResetHandler((nextTenantId) => {
       syncError: null,
       cloudReadError: null,
       consecutiveFailures: 0,
+      isRateLimited: false,
     });
   } else {
     useSyncQueueStore.setState({ cloudReadError: null });

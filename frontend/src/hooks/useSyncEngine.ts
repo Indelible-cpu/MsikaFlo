@@ -2,38 +2,38 @@ import { useEffect } from 'react';
 import {
   useSyncQueueStore,
   checkRealConnectivity,
+  getLastConnectivityCheckAt,
   invalidateConnectivityCache,
   getOfflineSalesBackup,
   getOfflineOps,
 } from '../store/syncQueueStore';
-import { computeBackoffDelayMs } from '../lib/retryBackoff';
+import {
+  computeNextSyncIntervalMs,
+  shouldProbeConnectivityOnVisibility,
+  DIRTY_QUEUE_DEBOUNCE_MS,
+} from '../lib/syncScheduler';
 import { hasDirtyForm, isTransactionInFlight } from '../utils/appSessionGuard';
 
 let daemonMountCount = 0;
 let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 let listenersAttached = false;
+let unsubscribeQueueObserver: (() => void) | null = null;
 let nextRetryAllowedAt = 0;
 
-function computeNextSyncIntervalMs(isOnline: boolean, pendingCount: number, consecutiveFailures: number): number {
-  if (pendingCount > 0) {
-    // Exponential backoff with ±20% jitter: 4s -> 8s -> 16s -> 32s -> 64s -> 128s -> 256s -> 300s max
-    return isOnline
-      ? computeBackoffDelayMs(consecutiveFailures, { baseMs: 4_000, maxMs: 300_000, jitterRatio: 0.2 })
-      : 15_000;
-  }
-  return isOnline ? 60_000 : 15_000;
-}
-
-function scheduleNextHeartbeat() {
+function scheduleNextHeartbeat(overrideDelayMs?: number) {
   if (heartbeatTimer) {
     clearTimeout(heartbeatTimer);
     heartbeatTimer = null;
   }
   if (daemonMountCount <= 0) return;
 
-  const { isOnline, pendingCount, consecutiveFailures } = useSyncQueueStore.getState();
-  const nextInterval = computeNextSyncIntervalMs(isOnline, pendingCount, consecutiveFailures);
-  if (pendingCount > 0 && consecutiveFailures > 0) {
+  const { isOnline, pendingCount, consecutiveFailures, isRateLimited } = useSyncQueueStore.getState();
+  const nextInterval =
+    typeof overrideDelayMs === 'number'
+      ? Math.max(250, overrideDelayMs)
+      : computeNextSyncIntervalMs({ isOnline, pendingCount, consecutiveFailures, isRateLimited });
+
+  if (pendingCount > 0 && consecutiveFailures > 0 && typeof overrideDelayMs !== 'number') {
     nextRetryAllowedAt = Date.now() + nextInterval;
   } else if (pendingCount === 0 || consecutiveFailures === 0) {
     nextRetryAllowedAt = 0;
@@ -54,13 +54,15 @@ async function runHeartbeat(ignoreBackoff = false) {
     return;
   }
 
+  const preState = useSyncQueueStore.getState();
+  // Idle & already online with no queued data: only run /health after the 30-min interval or cooldown
   const realOnline = await checkRealConnectivity();
   const state = useSyncQueueStore.getState();
-  const wasOffline = !state.isOnline;
+  const wasOffline = !preState.isOnline;
   state.setOnline(realOnline);
 
   const backoffReady = ignoreBackoff || state.consecutiveFailures === 0 || Date.now() >= nextRetryAllowedAt;
-  if (realOnline && (state.pendingCount > 0 || wasOffline) && !state.isSyncing && backoffReady) {
+  if (realOnline && (state.pendingCount > 0 || (wasOffline && state.pendingCount > 0)) && !state.isSyncing && backoffReady) {
     await state.syncAll(false, wasOffline).catch((e) => console.warn('Auto-sync cycle notice:', e));
   }
 
@@ -73,7 +75,9 @@ function handleOnline() {
   const store = useSyncQueueStore.getState();
   const wasOffline = !store.isOnline;
   store.setOnline(true);
-  store.syncAll(false, wasOffline).catch((e) => console.warn('Online sync notice:', e));
+  if (store.pendingCount > 0) {
+    store.syncAll(false, wasOffline).catch((e) => console.warn('Online sync notice:', e));
+  }
   scheduleNextHeartbeat();
 }
 
@@ -85,7 +89,16 @@ function handleOffline() {
 
 function handleVisibilityChange() {
   if (document.visibilityState === 'visible') {
-    runHeartbeat().catch(() => {});
+    const state = useSyncQueueStore.getState();
+    const shouldProbe = shouldProbeConnectivityOnVisibility({
+      isOnline: state.isOnline,
+      pendingCount: state.pendingCount,
+      lastCheckAt: getLastConnectivityCheckAt(),
+      now: Date.now(),
+    });
+    if (shouldProbe) {
+      runHeartbeat().catch(() => {});
+    }
   } else if (document.visibilityState === 'hidden') {
     useSyncQueueStore.getState().flushOnPageHide();
   }
@@ -132,7 +145,33 @@ function startSyncDaemon() {
   window.addEventListener('pagehide', handlePageHide);
   window.addEventListener('beforeunload', handleBeforeUnload);
 
-  runHeartbeat().catch(() => {});
+  // Data-driven observer: when queue becomes dirty while idle (on a 30m timer),
+  // wake up quickly after the initial checkout call finishes rather than waiting 30m.
+  let prevPending = useSyncQueueStore.getState().pendingCount;
+  let prevOnline = useSyncQueueStore.getState().isOnline;
+  unsubscribeQueueObserver = useSyncQueueStore.subscribe((state) => {
+    if (prevPending === 0 && state.pendingCount > 0) {
+      if (state.isOnline && !state.isSyncing && state.consecutiveFailures === 0) {
+        scheduleNextHeartbeat(DIRTY_QUEUE_DEBOUNCE_MS);
+      } else {
+        scheduleNextHeartbeat();
+      }
+    } else if (prevPending > 0 && state.pendingCount === 0) {
+      // Queue drained cleanly — relax timer back to 30 minutes
+      scheduleNextHeartbeat();
+    } else if (prevOnline !== state.isOnline) {
+      scheduleNextHeartbeat();
+    }
+    prevPending = state.pendingCount;
+    prevOnline = state.isOnline;
+  });
+
+  // Start cleanly: only flush right now if pending data already exists; otherwise schedule 30m safety net
+  if (prevPending > 0) {
+    runHeartbeat().catch(() => {});
+  } else {
+    scheduleNextHeartbeat();
+  }
 }
 
 function stopSyncDaemon() {
@@ -141,6 +180,10 @@ function stopSyncDaemon() {
 
   listenersAttached = false;
   nextRetryAllowedAt = 0;
+  if (unsubscribeQueueObserver) {
+    unsubscribeQueueObserver();
+    unsubscribeQueueObserver = null;
+  }
   if (heartbeatTimer) {
     clearTimeout(heartbeatTimer);
     heartbeatTimer = null;
