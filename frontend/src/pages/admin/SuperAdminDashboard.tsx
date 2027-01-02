@@ -48,6 +48,11 @@ import {
 import { toast } from 'sonner';
 import { auth } from '../../lib/firebase';
 import {
+  clearCachedAdminOverview,
+  fetchSharedAdminOverview,
+  getCachedAdminOverviewSnapshot,
+} from '../../lib/adminOverviewShared';
+import {
   SAAS_API_URL,
   type LicenceType,
   type LifetimeLicenceConfig,
@@ -434,10 +439,10 @@ export default function SuperAdminDashboard() {
   const rawQueryTab = searchParams.get('tab') || 'dashboard';
   const normalizedTab = (rawQueryTab === 'accounts' || rawQueryTab === 'branding' ? 'settings' : rawQueryTab) as AdminTab;
   const activeTab: AdminTab = VALID_ADMIN_TABS.includes(normalizedTab) ? normalizedTab : 'dashboard';
-  const [data, setData] = useState<OverviewResponse | null>(() => cachedAdminOverview);
+  const [data, setData] = useState<OverviewResponse | null>(() => cachedAdminOverview || getCachedAdminOverviewSnapshot<OverviewResponse>());
   const [analytics, setAnalytics] = useState<AdminAnalyticsResponse | null>(() => cachedAdminAnalytics);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
-  const [loading, setLoading] = useState(() => !cachedAdminOverview);
+  const [loading, setLoading] = useState(() => !(cachedAdminOverview || getCachedAdminOverviewSnapshot<OverviewResponse>()));
   const [editingPkg, setEditingPkg] = useState<{
     id: PackageId;
     name: string;
@@ -612,12 +617,13 @@ export default function SuperAdminDashboard() {
     };
   }, []);
 
-  const fetchOverview = useCallback(async () => {
+  const fetchOverview = useCallback(async (force = true) => {
     if (inFlightOverview) return inFlightOverview;
     if (!cachedAdminOverview) {
       setLoading(true);
     }
     setLoadError(null);
+    if (force) clearCachedAdminOverview();
 
     const run = (async () => {
       try {
@@ -628,35 +634,42 @@ export default function SuperAdminDashboard() {
         if (!SAAS_API_URL) {
           throw new Error('SaaS API URL is not configured for this build.');
         }
-        let token = useAuthStore.getState().token || '';
-        if (auth.currentUser) {
-          try {
-            token = await Promise.race([
-              auth.currentUser.getIdToken(),
-              new Promise<string>((_, reject) => setTimeout(() => reject(new Error('Token refresh timed out')), 6000)),
-            ]);
-          } catch {
-            if (!token) throw new Error('Authentication session timed out. Please refresh or sign in again.');
-          }
-        }
-        if (!token) {
-          throw new Error('Authentication session not found. Please sign in again.');
-        }
 
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15000);
-        let res: Response;
-        try {
-          res = await fetch(`${SAAS_API_URL}/v1/admin/overview`, {
-            headers: { Authorization: `Bearer ${token}` },
-            signal: controller.signal,
-          });
-        } finally {
-          clearTimeout(timer);
-        }
+        const json = await fetchSharedAdminOverview<OverviewResponse>(
+          async () => {
+            let token = useAuthStore.getState().token || '';
+            if (auth.currentUser) {
+              try {
+                token = await Promise.race([
+                  auth.currentUser.getIdToken(),
+                  new Promise<string>((_, reject) => setTimeout(() => reject(new Error('Token refresh timed out')), 6000)),
+                ]);
+              } catch {
+                if (!token) throw new Error('Authentication session timed out. Please refresh or sign in again.');
+              }
+            }
+            if (!token) {
+              throw new Error('Authentication session not found. Please sign in again.');
+            }
 
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(json.error || `Failed to load Admin Console (HTTP ${res.status}).`);
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 15000);
+            let res: Response;
+            try {
+              res = await fetch(`${SAAS_API_URL}/v1/admin/overview`, {
+                headers: { Authorization: `Bearer ${token}` },
+                signal: controller.signal,
+              });
+            } finally {
+              clearTimeout(timer);
+            }
+
+            const payload = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(payload.error || `Failed to load Admin Console (HTTP ${res.status}).`);
+            return payload as OverviewResponse;
+          },
+          { force },
+        );
         cachedAdminOverview = json;
         if (!mountedRef.current) return;
         setData(json);
@@ -1080,11 +1093,11 @@ export default function SuperAdminDashboard() {
 
   useEffect(() => {
     if (authReady) {
-      void fetchOverview();
+      void fetchOverview(false);
       return;
     }
     const fallbackTimer = setTimeout(() => {
-      void fetchOverview();
+      void fetchOverview(false);
     }, 2500);
     return () => clearTimeout(fallbackTimer);
   }, [authReady, fetchOverview]);
@@ -1866,36 +1879,22 @@ export default function SuperAdminDashboard() {
           {/* Dashboard Tab (KPI Summary + Lock Alerts + Quick Links) */}
           {activeTab === 'dashboard' && (
             <div className="space-y-6">
-              {/* Pre-Midnight Automatic Cloud Backup Status */}
+              {/* Manual Backup Mode Status (Automated scheduled backups disabled to preserve free-tier quota) */}
               {(() => {
                 const b = data.dailyBackupStatus;
-                const isFresh = Boolean(b?.lastSuccessAt && Date.now() - b.lastSuccessAt < 26 * 60 * 60 * 1000);
-                const isFailed = b?.status === 'FAILED';
                 return (
-                  <div
-                    className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs ${
-                      isFailed || (b && !isFresh)
-                        ? 'bg-rose-50 border-rose-200 text-rose-900'
-                        : isFresh
-                          ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
-                          : 'bg-slate-50 border-slate-200 text-slate-700'
-                    }`}
-                  >
+                  <div className="p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs shadow-xs bg-slate-50 border-slate-200 text-slate-700">
                     <div className="flex items-center gap-2.5">
-                      {isFresh && !isFailed ? (
-                        <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-                      ) : (
-                        <AlertTriangle size={16} className={isFailed ? 'text-rose-600 shrink-0' : 'text-amber-600 shrink-0'} />
-                      )}
+                      <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
                       <div>
-                        <span className="font-black">Nightly Pre-Midnight Auto-Backup (23:35 CAT): </span>
+                        <span className="font-black">Backup Mode: Manual In-System Only </span>
                         {b?.lastSuccessAt ? (
                           <span>
-                            Last snapshot <strong>{new Date(b.lastSuccessAt).toLocaleString()}</strong> ({b.tenantCount} shops, {b.totalDocs.toLocaleString()} records)
-                            {isFailed && b.error ? ` — Latest attempt failed: ${b.error}` : ''}
+                            (Automated schedules disabled to conserve Firestore quota • Last cloud snapshot{' '}
+                            <strong>{new Date(b.lastSuccessAt).toLocaleString()}</strong>)
                           </span>
                         ) : (
-                          <span>Scheduled automatically via GitHub Actions at 23:35 CAT (with 23:52 CAT safety net).</span>
+                          <span>(Automated schedules disabled to conserve Firestore quota • Export JSON backups manually in Tenant Management or Settings)</span>
                         )}
                       </div>
                     </div>
@@ -4026,13 +4025,11 @@ export default function SuperAdminDashboard() {
                     <span>Backup &amp; Notification Pipeline Health</span>
                   </div>
                   <p>
-                    Last Cloud Backup:{' '}
-                    <strong className="text-slate-900">
-                      {securityOverview?.backupStatus?.lastSuccessAt
-                        ? `${new Date(securityOverview.backupStatus.lastSuccessAt).toLocaleString()} (${securityOverview.backupStatus.backupDateCat || ''})`
-                        : 'Pending first run'}
-                    </strong>
-                    {securityOverview?.backupStatus?.totalDocs ? ` • ${securityOverview.backupStatus.totalDocs} docs (${securityOverview.backupStatus.status})` : ''}
+                    Backup Mode:{' '}
+                    <strong className="text-slate-900">Manual In-System JSON Only (Automated schedules disabled)</strong>
+                    {securityOverview?.backupStatus?.lastSuccessAt
+                      ? ` • Last snapshot: ${new Date(securityOverview.backupStatus.lastSuccessAt).toLocaleString()}`
+                      : ''}
                   </p>
                   <p className="text-[11px] text-slate-500">
                     IP location and User-Agent fields in incidents are edge-estimated evidence only (never presented as confirmed GPS or hardware identity).

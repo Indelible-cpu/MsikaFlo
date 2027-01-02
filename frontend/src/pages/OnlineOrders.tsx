@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { updateDoc, deleteDoc, query, orderBy } from 'firebase/firestore';
+import { updateDoc, deleteDoc, query, orderBy, limit } from 'firebase/firestore';
 import { safeOnSnapshot, tenantCollection, tenantDoc } from '../lib/firebase';
 import { IS_SAAS_ENABLED, getTenantContext } from '../lib/tenantContext';
 import { useSettingsStore } from '../store/settingsStore';
@@ -69,7 +69,7 @@ export default function OnlineOrders() {
   useEffect(() => {
     loadStationeryServices();
     setIsLoading(true);
-    const q = query(tenantCollection('onlineOrders'), orderBy('createdAt', 'desc'));
+    const q = query(tenantCollection('onlineOrders'), orderBy('createdAt', 'desc'), limit(150));
     const unsub = safeOnSnapshot(
       q,
       (snapshot) => {

@@ -8,8 +8,9 @@ import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, Legend, BarChart, Bar,
 } from 'recharts';
-import { query, where, getDocs, orderBy, type Query } from 'firebase/firestore';
+import { query, where, getDocs, orderBy, limit, type Query } from 'firebase/firestore';
 import { tenantCollection } from '../lib/firebase';
+import { getActiveTenantId } from '../lib/tenantContext';
 import { useAuthStore } from '../store/authStore';
 import { useSaleStore, useExpenseStore, type SaleRecord, type Expense } from '../store/dataStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -17,6 +18,9 @@ import { calcSaleProfit, isSalaryAdvanceExpense } from '../utils/profitUtils';
 import { normalizeSellingMode } from '../utils/wholesaleUtils';
 
 // ─── Date Filter Types & Helpers ───────────────────────────────────────────────
+
+const HISTORICAL_CACHE_TTL_MS = 120_000;
+const historicalReportCache = new Map<string, { sales: SaleRecord[]; expenses: Expense[]; cachedAt: number }>();
 
 export type PeriodPreset =
   | 'this_month'
@@ -218,8 +222,18 @@ export default function Reports() {
       setIsLoadingHistorical(true);
 
       try {
+        const tenantKey = getActiveTenantId() || 'legacy';
         const branchId = user?.branchId || 'main';
         const isAdmin = user?.role === 'ADMIN';
+        const cacheKey = `${tenantKey}:${branchId}:${isAdmin ? 'A' : 'S'}:${preset}:${dateRange?.start || ''}:${dateRange?.end || ''}`;
+        const cached = historicalReportCache.get(cacheKey);
+        if (cached && now - cached.cachedAt < HISTORICAL_CACHE_TTL_MS) {
+          if (!isCancelled) {
+            setHistoricalSales(cached.sales);
+            setHistoricalExpenses(cached.expenses);
+          }
+          return;
+        }
 
         // 1. Fetch Sales
         let salesDocs: any[] = [];
@@ -238,12 +252,15 @@ export default function Reports() {
           }
           const snap = await getDocs(salesQ);
           salesDocs = snap.docs;
-        } catch (e) {
-          // Fallback query if composite index is pending
-          console.warn('Composite historical sales query fallback:', e);
+        } catch (e: any) {
+          // Only fall back on missing composite index; never scan on quota/network errors
+          if (e?.code !== 'failed-precondition') {
+            throw e;
+          }
+          console.warn('Composite historical sales index pending, using bounded fallback:', e);
           const rawQ = isAdmin
-            ? query(tenantCollection('sales'))
-            : query(tenantCollection('sales'), where('branchId', '==', branchId));
+            ? query(tenantCollection('sales'), limit(2000))
+            : query(tenantCollection('sales'), where('branchId', '==', branchId), limit(2000));
           const snap = await getDocs(rawQ);
           salesDocs = snap.docs;
         }
@@ -298,11 +315,14 @@ export default function Reports() {
           }
           const snap = await getDocs(expQ);
           expenseDocs = snap.docs;
-        } catch (e) {
-          console.warn('Composite historical expenses query fallback:', e);
+        } catch (e: any) {
+          if (e?.code !== 'failed-precondition') {
+            throw e;
+          }
+          console.warn('Composite historical expenses index pending, using bounded fallback:', e);
           const rawQ = isAdmin
-            ? query(tenantCollection('expenses'))
-            : query(tenantCollection('expenses'), where('branchId', '==', branchId));
+            ? query(tenantCollection('expenses'), limit(2000))
+            : query(tenantCollection('expenses'), where('branchId', '==', branchId), limit(2000));
           const snap = await getDocs(rawQ);
           expenseDocs = snap.docs;
         }
@@ -347,6 +367,11 @@ export default function Reports() {
         });
 
         if (!isCancelled) {
+          historicalReportCache.set(cacheKey, {
+            sales: mappedSales,
+            expenses: mappedExpenses,
+            cachedAt: Date.now(),
+          });
           setHistoricalSales(mappedSales);
           setHistoricalExpenses(mappedExpenses);
         }

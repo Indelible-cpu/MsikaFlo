@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   addDoc,
   deleteDoc,
+  limit,
   orderBy,
   query,
   updateDoc,
@@ -81,7 +82,7 @@ export const useMraPaymentStore = create<MraPaymentState>()((set, get) => ({
     currentMraTenant = tenantKey;
     set({ isLoading: get().payments.length === 0 });
 
-    const q = query(tenantCollection('mraPayments'), orderBy('paymentDate', 'desc'));
+    const q = query(tenantCollection('mraPayments'), orderBy('paymentDate', 'desc'), limit(200));
     const rawUnsub = safeOnSnapshot(
       q,
       (snap) => {

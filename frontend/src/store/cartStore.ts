@@ -22,6 +22,7 @@ import { getLimit, isWithinLimit } from '../lib/entitlements';
 import { validateCartStock } from '../utils/stockValidation';
 import { setActiveCartItemCount } from '../utils/appSessionGuard';
 import { registerListener } from './authStore';
+import { createListenerRetryController } from '../lib/retryBackoff';
 import { useSyncQueueStore } from './syncQueueStore';
 import type { SellingMode } from '../utils/wholesaleUtils';
 
@@ -30,7 +31,7 @@ const cartStorage = createTenantStorage();
 
 let currentProductsUnsub: (() => void) | null = null;
 let currentProductsTenant: string | null = null;
-let productsRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const productsRetryController = createListenerRetryController();
 let currentHeldCartsUnsub: (() => void) | null = null;
 let currentHeldCartsKey: string | null = null;
 
@@ -77,10 +78,7 @@ export const useProductStore = create<ProductState>()(
       isLoading: false,
 
       loadProducts: async () => {
-        if (productsRetryTimer) {
-          clearTimeout(productsRetryTimer);
-          productsRetryTimer = null;
-        }
+        productsRetryController.cancelTimer();
         const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
         if (!tenantKey) return;
         if (currentProductsUnsub && currentProductsTenant === tenantKey) return;
@@ -92,6 +90,7 @@ export const useProductStore = create<ProductState>()(
         set({ isLoading: get().products.length === 0 });
         const rawUnsub = safeOnSnapshot(tenantCollection('products'), (snapshot) => {
           if (!snapshot.metadata.fromCache) {
+            productsRetryController.reset();
             useSyncQueueStore.getState().setCloudReadError(null);
           }
           const mapped = snapshot.docs.map((d) => {
@@ -127,15 +126,12 @@ export const useProductStore = create<ProductState>()(
           currentProductsTenant = null;
           useSyncQueueStore.getState().setCloudReadError(err?.message || 'Unable to load inventory from Firestore.');
           set({ isLoading: false });
-          if (err?.code === 'permission-denied' && auth.currentUser) {
-            auth.currentUser.getIdToken(true).catch(() => {});
-          }
-          if (!productsRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
-            productsRetryTimer = setTimeout(() => {
-              productsRetryTimer = null;
-              get().loadProducts().catch(() => {});
-            }, 8000);
-          }
+          productsRetryController.schedule(
+            tenantKey,
+            () => !IS_SAAS_ENABLED || getActiveTenantId() === tenantKey,
+            () => get().loadProducts(),
+            err,
+          );
         });
         const wrappedUnsub = () => {
           if (currentProductsUnsub === wrappedUnsub) {
@@ -560,10 +556,7 @@ export const useCartStore = create<CartState>()(
 );
 
 registerTenantResetHandler((nextTenantId) => {
-  if (productsRetryTimer) {
-    clearTimeout(productsRetryTimer);
-    productsRetryTimer = null;
-  }
+  productsRetryController.reset();
   if (currentProductsUnsub) {
     try { currentProductsUnsub(); } catch {}
     currentProductsUnsub = null;

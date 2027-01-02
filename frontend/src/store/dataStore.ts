@@ -9,6 +9,7 @@ import {
   query, 
   orderBy, 
   where, 
+  limit,
   increment, 
   getDoc, 
   getDocs, 
@@ -18,6 +19,7 @@ import {
   type Query,
   type QuerySnapshot
 } from 'firebase/firestore';
+import { createListenerRetryController } from '../lib/retryBackoff';
 import { auth, db, safeOnSnapshot, tenantCollection, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
@@ -87,17 +89,14 @@ interface ExpenseState {
 
 let currentExpensesUnsub: (() => void) | null = null;
 let currentExpensesKey: string | null = null;
-let expensesRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const expensesRetryController = createListenerRetryController();
 
 export const useExpenseStore = create<ExpenseState>()(
   (set, get) => ({
     expenses: [],
     isLoading: false,
     loadExpenses: async () => {
-      if (expensesRetryTimer) {
-        clearTimeout(expensesRetryTimer);
-        expensesRetryTimer = null;
-      }
+      expensesRetryController.cancelTimer();
       const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
       if (!tenantKey) return;
       const user = useAuthStore.getState().user;
@@ -121,6 +120,9 @@ export const useExpenseStore = create<ExpenseState>()(
         q = query(tenantCollection('expenses'), where('branchId', '==', branchId), where('createdAt', '>=', cutoff), orderBy('createdAt', 'desc'));
       }
       const rawUnsub = safeOnSnapshot(q, (snapshot) => {
+        if (!snapshot.metadata.fromCache) {
+          expensesRetryController.reset();
+        }
         const mapped = snapshot.docs.map(doc => {
           const data = doc.data();
           const rawTitle = data.title || '';
@@ -173,12 +175,12 @@ export const useExpenseStore = create<ExpenseState>()(
         currentExpensesKey = null;
         useSyncQueueStore.getState().setCloudReadError(err?.message || 'Unable to load expenses from Firestore.');
         set({ isLoading: false });
-        if (!expensesRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
-          expensesRetryTimer = setTimeout(() => {
-            expensesRetryTimer = null;
-            get().loadExpenses().catch(() => {});
-          }, 8000);
-        }
+        expensesRetryController.schedule(
+          tenantKey,
+          () => !IS_SAAS_ENABLED || getActiveTenantId() === tenantKey,
+          () => get().loadExpenses(),
+          err,
+        );
       });
       const wrappedUnsub = () => {
         if (currentExpensesUnsub === wrappedUnsub) {
@@ -606,7 +608,7 @@ function reconcileSalesSnapshot(snapshot: QuerySnapshot, branchId: string): {
 
 let currentSalesUnsub: (() => void) | null = null;
 let currentSalesKey: string | null = null;
-let salesRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const salesRetryController = createListenerRetryController();
 
 export const useSaleStore = create<SaleState>()(
   (set, get) => ({
@@ -615,10 +617,7 @@ export const useSaleStore = create<SaleState>()(
     lastServerSyncAt: null,
     isFromCache: false,
     loadSales: async () => {
-      if (salesRetryTimer) {
-        clearTimeout(salesRetryTimer);
-        salesRetryTimer = null;
-      }
+      salesRetryController.cancelTimer();
       // Clean up any existing sales listener to prevent duplicate subscriptions
       const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
       if (!tenantKey) return;
@@ -639,6 +638,7 @@ export const useSaleStore = create<SaleState>()(
       const handleSnapshot = (snapshot: QuerySnapshot) => {
         const { consolidatedSales, pendingSalesList, isFromCache } = reconcileSalesSnapshot(snapshot, branchId);
         if (!isFromCache) {
+          salesRetryController.reset();
           useSyncQueueStore.getState().setCloudReadError(null);
         }
         saveSalesToCache(consolidatedSales);
@@ -653,36 +653,37 @@ export const useSaleStore = create<SaleState>()(
 
       try {
         const q = buildSalesQuery(user, cutoff, true);
+        const scheduleSalesRetry = (retryErr: any) => {
+          currentSalesUnsub = null;
+          currentSalesKey = null;
+          useSyncQueueStore.getState().setCloudReadError(retryErr?.message || 'Unable to reach Firestore.');
+          set({ isLoading: false });
+          salesRetryController.schedule(
+            tenantKey,
+            () => !IS_SAAS_ENABLED || getActiveTenantId() === tenantKey,
+            () => get().loadSales(),
+            retryErr,
+          );
+        };
         const unsub_sales = safeOnSnapshot(q, { includeMetadataChanges: true }, handleSnapshot, (error) => {
-          console.warn('Primary sales query failed (likely missing index), falling back to unindexed query:', error);
-          try {
-            const fallbackQ = buildSalesQuery(user, cutoff, false);
-            const fallbackUnsub = safeOnSnapshot(fallbackQ, { includeMetadataChanges: true }, handleSnapshot, (err2) => {
-              console.warn('Fallback sales query also encountered error, attempting raw collection query:', err2);
-              const rawQ = query(tenantCollection('sales'));
-              const rawUnsub = safeOnSnapshot(rawQ, { includeMetadataChanges: true }, handleSnapshot, (rawErr) => {
-                console.error('All sales queries failed:', rawErr);
-                currentSalesUnsub = null;
-                currentSalesKey = null;
-                useSyncQueueStore.getState().setCloudReadError(rawErr?.message || 'Unable to reach Firestore.');
-                set({ isLoading: false });
-                // Auto-recover listener after 8s so stale sessions heal automatically
-                if (!salesRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
-                  salesRetryTimer = setTimeout(() => {
-                    salesRetryTimer = null;
-                    get().loadSales().catch(() => {});
-                  }, 8000);
-                }
+          if (error?.code === 'failed-precondition') {
+            console.warn('Primary sales index missing, falling back to unindexed 90-day query:', error);
+            try {
+              const fallbackQ = buildSalesQuery(user, cutoff, false);
+              const fallbackUnsub = safeOnSnapshot(fallbackQ, { includeMetadataChanges: true }, handleSnapshot, (err2) => {
+                console.error('Fallback 90-day sales query failed:', err2);
+                scheduleSalesRetry(err2);
               });
-              currentSalesUnsub = rawUnsub;
-              registerListener(rawUnsub);
-            });
-            currentSalesUnsub = fallbackUnsub;
-            registerListener(fallbackUnsub);
-          } catch (e) {
-            console.error('Error attaching fallback sales listener:', e);
-            set({ isLoading: false });
+              currentSalesUnsub = fallbackUnsub;
+              registerListener(fallbackUnsub);
+            } catch (e) {
+              console.error('Error attaching fallback sales listener:', e);
+              set({ isLoading: false });
+            }
+            return;
           }
+          console.error('Sales listener error:', error);
+          scheduleSalesRetry(error);
         });
         currentSalesUnsub = unsub_sales;
         registerListener(unsub_sales);
@@ -703,11 +704,11 @@ export const useSaleStore = create<SaleState>()(
         let snap: QuerySnapshot;
         try {
           snap = await getDocsFromServer(buildSalesQuery(user, cutoff, true));
-        } catch {
-          try {
+        } catch (err: any) {
+          if (err?.code === 'failed-precondition') {
             snap = await getDocsFromServer(buildSalesQuery(user, cutoff, false));
-          } catch {
-            snap = await getDocsFromServer(query(tenantCollection('sales')));
+          } else {
+            throw err;
           }
         }
         const { consolidatedSales, pendingSalesList } = reconcileSalesSnapshot(snap, branchId);
@@ -1211,17 +1212,14 @@ interface CreditState {
 
 let currentCreditsUnsub: (() => void) | null = null;
 let currentCreditsKey: string | null = null;
-let creditsRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const creditsRetryController = createListenerRetryController();
 
 export const useCreditStore = create<CreditState>()(
   (set, get) => ({
     credits: [],
     isLoading: false,
     loadCredits: async () => {
-      if (creditsRetryTimer) {
-        clearTimeout(creditsRetryTimer);
-        creditsRetryTimer = null;
-      }
+      creditsRetryController.cancelTimer();
       const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
       if (!tenantKey) return;
       const user = useAuthStore.getState().user;
@@ -1237,11 +1235,14 @@ export const useCreditStore = create<CreditState>()(
       
       let q: Query;
       if (user?.role === 'ADMIN') {
-        q = query(tenantCollection('sales'), where('isCredit', '==', true));
+        q = query(tenantCollection('sales'), where('isCredit', '==', true), orderBy('createdAt', 'desc'), limit(300));
       } else {
-        q = query(tenantCollection('sales'), where('branchId', '==', branchId), where('isCredit', '==', true));
+        q = query(tenantCollection('sales'), where('branchId', '==', branchId), where('isCredit', '==', true), limit(300));
       }
       const rawUnsub = safeOnSnapshot(q, { includeMetadataChanges: true }, (snapshot: QuerySnapshot) => {
+        if (!snapshot.metadata.fromCache) {
+          creditsRetryController.reset();
+        }
         const today = getLocalDateString();
         const pendingRepOps = getOfflineOps().filter(op => op.type === 'CREDIT_REPAYMENT');
         const active: CreditRecord[] = [];
@@ -1319,12 +1320,12 @@ export const useCreditStore = create<CreditState>()(
         currentCreditsUnsub = null;
         currentCreditsKey = null;
         set({ isLoading: false });
-        if (!creditsRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
-          creditsRetryTimer = setTimeout(() => {
-            creditsRetryTimer = null;
-            get().loadCredits().catch(() => {});
-          }, 8000);
-        }
+        creditsRetryController.schedule(
+          tenantKey,
+          () => !IS_SAAS_ENABLED || getActiveTenantId() === tenantKey,
+          () => get().loadCredits(),
+          err,
+        );
       });
       const wrappedUnsub = () => {
         if (currentCreditsUnsub === wrappedUnsub) {
@@ -1550,7 +1551,7 @@ interface EmployeeState {
 
 let currentEmployeesUnsub: (() => void) | null = null;
 let currentEmployeesKey: string | null = null;
-let employeesRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const employeesRetryController = createListenerRetryController();
 const employeeHistoryCache = new Map<
   string,
   { advanceHistory?: AdvancePayRecord[]; salaryHistory?: SalaryPayRecord[] }
@@ -1561,10 +1562,7 @@ export const useEmployeeStore = create<EmployeeState>()(
     employees: [],
     isLoading: false,
     loadEmployees: async () => {
-      if (employeesRetryTimer) {
-        clearTimeout(employeesRetryTimer);
-        employeesRetryTimer = null;
-      }
+      employeesRetryController.cancelTimer();
       const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
       if (!tenantKey) return;
       const user = useAuthStore.getState().user;
@@ -1586,6 +1584,9 @@ export const useEmployeeStore = create<EmployeeState>()(
       }
       
       const rawUnsub = safeOnSnapshot(q, (snapshot) => {
+        if (!snapshot.metadata.fromCache) {
+          employeesRetryController.reset();
+        }
         const prevById = new Map(get().employees.map(emp => [emp.id, emp]));
         const mapped: Employee[] = snapshot.docs.map(doc => {
           const e = doc.data();
@@ -1630,12 +1631,12 @@ export const useEmployeeStore = create<EmployeeState>()(
         currentEmployeesUnsub = null;
         currentEmployeesKey = null;
         set({ isLoading: false });
-        if (!employeesRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
-          employeesRetryTimer = setTimeout(() => {
-            employeesRetryTimer = null;
-            get().loadEmployees().catch(() => {});
-          }, 8000);
-        }
+        employeesRetryController.schedule(
+          tenantKey,
+          () => !IS_SAAS_ENABLED || getActiveTenantId() === tenantKey,
+          () => get().loadEmployees(),
+          err,
+        );
       });
       const wrappedUnsub = () => {
         if (currentEmployeesUnsub === wrappedUnsub) {
@@ -2415,13 +2416,10 @@ export const useEmployeeStore = create<EmployeeState>()(
 );
 
 registerTenantResetHandler((nextTenantId) => {
-  [salesRetryTimer, expensesRetryTimer, creditsRetryTimer, employeesRetryTimer].forEach((timer) => {
-    if (timer) clearTimeout(timer);
-  });
-  salesRetryTimer = null;
-  expensesRetryTimer = null;
-  creditsRetryTimer = null;
-  employeesRetryTimer = null;
+  salesRetryController.reset();
+  expensesRetryController.reset();
+  creditsRetryController.reset();
+  employeesRetryController.reset();
   if (salesCacheTimer) {
     clearTimeout(salesCacheTimer);
     salesCacheTimer = null;

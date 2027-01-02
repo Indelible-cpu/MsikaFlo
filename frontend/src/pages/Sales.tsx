@@ -3,12 +3,17 @@ import {
   Search, Filter, ChevronLeft, ChevronRight, Eye, MoreVertical,
   Ban, RefreshCcw, Download, CheckCircle2, Clock, X, FileText, Undo2,
   ShoppingBag, Banknote, WifiOff, Wifi, ArrowUpDown, CalendarRange, Trash2,
-  CloudUpload,
+  CloudUpload, AlertTriangle,
 } from 'lucide-react';
 import { useSaleStore, type SaleRecord } from '../store/dataStore';
 import { useAuthStore } from '../store/authStore';
 import { useAuditStore } from '../store/auditStore';
 import { useSyncEngine } from '../hooks/useSyncEngine';
+import {
+  getOfflineStockConflicts,
+  dismissOfflineStockConflict,
+  type OfflineStockConflict,
+} from '../store/syncQueueStore';
 import ReceiptPreviewModal from '../components/ReceiptPreviewModal';
 import { toast } from 'sonner';
 import { useSettingsStore } from '../store/settingsStore';
@@ -393,6 +398,7 @@ export default function Sales() {
   const [reprintSale, setReprintSale] = useState<SaleRecord | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [stockConflicts, setStockConflicts] = useState<OfflineStockConflict[]>(() => getOfflineStockConflicts());
 
   // Visible sales based on role, expanding credit repayments into pseudo-transactions
   const visibleSales = useMemo(() => {
@@ -562,6 +568,44 @@ export default function Sales() {
             <CloudUpload size={14} className={isSyncing ? 'animate-spin' : ''} />
             {isSyncing ? 'Syncing...' : 'Sync Now'}
           </button>
+        </div>
+      )}
+
+      {/* Archived Offline Stock / Sync Conflicts Notice */}
+      {stockConflicts.length > 0 && (
+        <div className="mb-4 sm:mb-6 bg-rose-50 border border-rose-200 rounded-2xl p-4 space-y-2 text-rose-950 shadow-sm">
+          <div className="flex items-center gap-2 font-bold text-sm text-rose-800">
+            <AlertTriangle size={18} className="shrink-0 text-rose-600" />
+            <span>{stockConflicts.length} Offline Record{stockConflicts.length > 1 ? 's' : ''} Needed Attention</span>
+          </div>
+          <div className="space-y-1.5">
+            {stockConflicts.map((c) => (
+              <div
+                key={c.id}
+                className="flex items-center justify-between gap-3 bg-white/90 border border-rose-100 rounded-xl px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <span className="font-bold text-gray-900">
+                    {c.invoiceNumber ? `Invoice ${c.invoiceNumber}` : `Record ${c.id}`}
+                  </span>
+                  {typeof c.total === 'number' && (
+                    <span className="text-gray-600 ml-1.5">({settings.currency} {Number(c.total).toLocaleString()})</span>
+                  )}
+                  <p className="text-rose-700 mt-0.5 break-words">{c.conflictReason}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissOfflineStockConflict(c.id);
+                    setStockConflicts(getOfflineStockConflicts());
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold shrink-0 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

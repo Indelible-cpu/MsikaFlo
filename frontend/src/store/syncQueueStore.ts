@@ -7,14 +7,8 @@ import {
   arrayUnion,
 } from 'firebase/firestore';
 import { auth, firebaseConfig, nudgeFirestoreNetwork, tenantDoc } from '../lib/firebase';
-import {
-  IS_SAAS_ENABLED,
-  SAAS_API_URL,
-  getActiveTenantId,
-  registerTenantResetHandler,
-  tenantDocPath,
-  tenantStorageKey,
-} from '../lib/tenantContext';
+import { IS_SAAS_ENABLED, SAAS_API_URL, getActiveTenantId, registerTenantResetHandler, tenantDocPath, tenantStorageKey } from '../lib/tenantContext';
+import { isRetryableHttpStatus } from '../lib/retryBackoff';
 import { toast } from 'sonner';
 
 const OFFLINE_SALES_STORAGE_KEY = 'msikaflo_offline_sales_backup';
@@ -421,6 +415,39 @@ function cleanSalePayload(sale: any): Record<string, any> {
   return cleanData;
 }
 
+export interface OfflineStockConflict {
+  id: string;
+  invoiceNumber?: string;
+  total?: number;
+  date?: string;
+  time?: string;
+  conflictReason: string;
+  flaggedAt: number;
+}
+
+export function getOfflineStockConflicts(): OfflineStockConflict[] {
+  try {
+    const key = getScopedQueueKey(STOCK_CONFLICTS_STORAGE_KEY);
+    if (!key) return [];
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function dismissOfflineStockConflict(id: string): void {
+  try {
+    const key = getScopedQueueKey(STOCK_CONFLICTS_STORAGE_KEY);
+    if (!key) return;
+    const filtered = getOfflineStockConflicts().filter((item) => item?.id !== id);
+    localStorage.setItem(key, JSON.stringify(filtered));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function saveStockConflictRecord(sale: any, reason: string) {
   try {
     const key = getScopedQueueKey(STOCK_CONFLICTS_STORAGE_KEY);
@@ -542,36 +569,50 @@ async function flushOfflineOp(op: OfflineOp): Promise<{ ok: boolean; drop?: bool
     }
 
     if (op.type === 'CREDIT_REPAYMENT') {
-      if (IS_SAAS_ENABLED && SAAS_API_URL && auth.currentUser) {
+      if (IS_SAAS_ENABLED && SAAS_API_URL) {
+        if (!auth.currentUser) return { ok: false };
         try {
-          const token = await auth.currentUser.getIdToken();
-          const res = await withTimeout(
-            fetch(`${SAAS_API_URL}/v1/tenant/credits/${encodeURIComponent(op.saleId)}/repay`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({
-                amount: op.amount,
-                repaymentId: op.repaymentId,
-                method: op.repaymentPayload?.method || 'CASH',
-                cashierName: op.repaymentPayload?.cashier || 'Staff',
-              }),
-            }),
-            8000,
-            'worker-credit-repay',
-          );
+          const postRepay = async (authToken: string) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 9000);
+            try {
+              return await fetch(`${SAAS_API_URL}/v1/tenant/credits/${encodeURIComponent(op.saleId)}/repay`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${authToken}`,
+                },
+                body: JSON.stringify({
+                  amount: op.amount,
+                  repaymentId: op.repaymentId,
+                  method: op.repaymentPayload?.method || 'CASH',
+                  cashierName: op.repaymentPayload?.cashier || 'Staff',
+                }),
+                signal: controller.signal,
+              });
+            } finally {
+              clearTimeout(timer);
+            }
+          };
+
+          let token = await auth.currentUser.getIdToken();
+          let res = await postRepay(token);
+          if (res.status === 401 && auth.currentUser) {
+            try {
+              token = await auth.currentUser.getIdToken(true);
+              res = await postRepay(token);
+            } catch {
+              return { ok: false };
+            }
+          }
           if (res.ok) return { ok: true };
           const errBody = await res.json().catch(() => ({}));
-          if (res.status >= 400 && res.status < 500 && res.status !== 409 && res.status !== 429) {
+          if (res.status >= 400 && res.status < 500 && !isRetryableHttpStatus(res.status) && !errBody?.retryable) {
             return { ok: false, drop: true, reason: errBody?.error || 'Repayment rejected by server.' };
           }
-          if (res.status >= 500 || res.status === 409 || res.status === 429) {
-            return { ok: false };
-          }
+          return { ok: false };
         } catch {
-          // Network glitch — fall back to retry
+          // Network or timeout glitch — preserve in offline queue for retry
           return { ok: false };
         }
       }
@@ -610,33 +651,56 @@ async function flushOfflineOp(op: OfflineOp): Promise<{ ok: boolean; drop?: bool
     if (op.type === 'SALE_STATUS_UPDATE') {
       if (IS_SAAS_ENABLED && SAAS_API_URL) {
         if (!auth.currentUser) return { ok: false };
-        const token = await auth.currentUser.getIdToken();
-        const res = await fetch(`${SAAS_API_URL}/v1/tenant/sales/${encodeURIComponent(op.saleId)}/status`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ status: op.status }),
-        });
-        if (res.ok || res.status === 404) return { ok: true };
-        if (res.status === 409) {
-          const errBody = await res.json().catch(() => ({}));
-          return {
-            ok: false,
-            drop: true,
-            reason: errBody?.message || 'Cannot update sale status due to stock conflict.',
+        try {
+          const postStatus = async (authToken: string) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 9000);
+            try {
+              return await fetch(`${SAAS_API_URL}/v1/tenant/sales/${encodeURIComponent(op.saleId)}/status`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${authToken}`,
+                },
+                body: JSON.stringify({ status: op.status }),
+                signal: controller.signal,
+              });
+            } finally {
+              clearTimeout(timer);
+            }
           };
-        }
-        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+
+          let token = await auth.currentUser.getIdToken();
+          let res = await postStatus(token);
+          if (res.status === 401 && auth.currentUser) {
+            try {
+              token = await auth.currentUser.getIdToken(true);
+              res = await postStatus(token);
+            } catch {
+              return { ok: false };
+            }
+          }
+          if (res.ok || res.status === 404) return { ok: true };
+          if (res.status === 409) {
+            const errBody = await res.json().catch(() => ({}));
+            return {
+              ok: false,
+              drop: true,
+              reason: errBody?.message || 'Cannot update sale status due to stock conflict.',
+            };
+          }
           const errBody = await res.json().catch(() => ({}));
-          return {
-            ok: false,
-            drop: true,
-            reason: errBody?.error || errBody?.message || 'Status update rejected.',
-          };
+          if (res.status >= 400 && res.status < 500 && !isRetryableHttpStatus(res.status) && !errBody?.retryable) {
+            return {
+              ok: false,
+              drop: true,
+              reason: errBody?.error || errBody?.message || 'Status update rejected.',
+            };
+          }
+          return { ok: false };
+        } catch {
+          return { ok: false };
         }
-        return { ok: false };
       }
 
       const saleRef = tenantDoc('sales', op.saleId);
@@ -930,7 +994,7 @@ export const useSyncQueueStore = create<SyncQueueState>()((set, get) => ({
           }
         }
 
-        if (force || wasOffline) {
+        if (force) {
           useSaleStore.getState().refreshFromServer().catch(() => {});
         }
 

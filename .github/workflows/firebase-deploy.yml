@@ -49,6 +49,8 @@ jobs:
           npx tsx ../frontend/src/utils/stockValidation.test.ts
           npx tsx ../frontend/src/utils/appSessionGuard.test.ts
           npx tsx ../frontend/src/utils/profitUtils.test.ts
+          npx tsx ../frontend/src/lib/retryBackoff.test.ts
+          npx tsx ../frontend/src/lib/adminOverviewShared.test.ts
           cd ../frontend
           BUILD_DATE=$(date -u +"%d %B %Y")
           echo "VITE_SAAS_ENABLED=true" > .env.production.local

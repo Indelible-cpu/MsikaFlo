@@ -2,8 +2,9 @@ import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ShoppingCart, LayoutDashboard, Users, CreditCard, Package, Receipt, BarChart3, Settings as SettingsIcon, LogOut, ClipboardList, Menu, Bell, User, CloudOff, CloudUpload, Cloud, Lock, Search, TrendingUp, GitBranch, Sun, Moon, AlertTriangle, CheckCircle2, Trash2, ShoppingBag, Store, ExternalLink, PiggyBank, Sparkles, Landmark, Building2, LifeBuoy, ShieldAlert, Megaphone } from 'lucide-react';
 import { EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
-import { doc, query, where } from 'firebase/firestore';
+import { doc, limit, query, where } from 'firebase/firestore';
 import { auth, db, nudgeFirestoreNetwork, safeOnSnapshot, tenantCollection } from '../lib/firebase';
+import { fetchSharedAdminOverview } from '../lib/adminOverviewShared';
 import { IS_SAAS_ENABLED, SAAS_API_URL, getTenantContext, useTenantContext } from '../lib/tenantContext';
 import { hasFeature, getSubscriptionBannerState } from '../lib/entitlements';
 import {
@@ -122,7 +123,6 @@ export default function Layout() {
     }
     startCustomerNotifs(tenantCtx.tenantId);
     if (auth.currentUser && typeof navigator !== 'undefined' && navigator.onLine) {
-      void refreshCustomerNotifs();
       if (SAAS_API_URL) {
         auth.currentUser
           .getIdToken()
@@ -344,15 +344,22 @@ export default function Layout() {
     const seenIds = new Set<string>();
     let initialized = false;
 
-    const pollAdminAlerts = async () => {
+    const pollAdminAlerts = async (force = false) => {
       if (!auth.currentUser || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
       try {
-        const idToken = await auth.currentUser.getIdToken();
-        const res = await fetch(`${SAAS_API_URL}/v1/admin/overview`, {
-          headers: { Authorization: `Bearer ${idToken}` },
-        });
-        if (!res.ok) return;
-        const json = (await res.json()) as any;
+        const json = await fetchSharedAdminOverview(
+          async () => {
+            const idToken = await auth.currentUser!.getIdToken();
+            const res = await fetch(`${SAAS_API_URL}/v1/admin/overview`, {
+              headers: { Authorization: `Bearer ${idToken}` },
+            });
+            if (!res.ok) {
+              throw new Error(`HTTP ${res.status}`);
+            }
+            return (await res.json()) as any;
+          },
+          { force },
+        );
         const notifs = Array.isArray(json.notifications) ? json.notifications : [];
         setAdminNotifications(notifs);
         setAdminNavCounts({
@@ -400,10 +407,8 @@ export default function Layout() {
       void requestPushPermission(user.id, { isSuperAdmin: true });
     }
 
-    void pollAdminAlerts();
-    const interval = setInterval(() => {
-      void pollAdminAlerts();
-    }, 60000);
+    // Event-driven alerts: initial load once on mount + on foreground FCM push (no 60s background polling loop)
+    void pollAdminAlerts(false);
 
     const unsubFCM = initForegroundNotificationListener((payload) => {
       const title = payload.notification?.title || payload.data?.title;
@@ -418,12 +423,11 @@ export default function Layout() {
             onClick: () => navigate(targetUrl),
           },
         });
-        void pollAdminAlerts();
+        void pollAdminAlerts(true);
       }
     });
 
     return () => {
-      clearInterval(interval);
       unsubFCM();
     };
   }, [authReady, isPlatformAdminOnly, user?.id, navigate]);
@@ -479,7 +483,8 @@ export default function Layout() {
     // 1. Sales listener
     const salesQ = query(
       tenantCollection('sales'),
-      where('createdAt', '>=', sessionStart)
+      where('createdAt', '>=', sessionStart),
+      limit(25)
     );
 
     const unsubSales = safeOnSnapshot(salesQ, (snapshot) => {
@@ -538,7 +543,8 @@ export default function Layout() {
     // 2. Online orders listener
     const ordersQ = query(
       tenantCollection('onlineOrders'),
-      where('createdAt', '>=', sessionStart)
+      where('createdAt', '>=', sessionStart),
+      limit(25)
     );
 
     const unsubOrders = safeOnSnapshot(ordersQ, (snapshot) => {

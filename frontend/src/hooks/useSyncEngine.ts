@@ -6,11 +6,23 @@ import {
   getOfflineSalesBackup,
   getOfflineOps,
 } from '../store/syncQueueStore';
+import { computeBackoffDelayMs } from '../lib/retryBackoff';
 import { hasDirtyForm, isTransactionInFlight } from '../utils/appSessionGuard';
 
 let daemonMountCount = 0;
 let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 let listenersAttached = false;
+let nextRetryAllowedAt = 0;
+
+function computeNextSyncIntervalMs(isOnline: boolean, pendingCount: number, consecutiveFailures: number): number {
+  if (pendingCount > 0) {
+    // Exponential backoff with ±20% jitter: 4s -> 8s -> 16s -> 32s -> 64s -> 128s -> 256s -> 300s max
+    return isOnline
+      ? computeBackoffDelayMs(consecutiveFailures, { baseMs: 4_000, maxMs: 300_000, jitterRatio: 0.2 })
+      : 15_000;
+  }
+  return isOnline ? 60_000 : 15_000;
+}
 
 function scheduleNextHeartbeat() {
   if (heartbeatTimer) {
@@ -20,14 +32,11 @@ function scheduleNextHeartbeat() {
   if (daemonMountCount <= 0) return;
 
   const { isOnline, pendingCount, consecutiveFailures } = useSyncQueueStore.getState();
-
-  let nextInterval = 30000;
-  if (pendingCount > 0) {
-    // Fast retry with bounded backoff: 4s -> 8s -> 16s -> 30s max
-    const backoff = Math.min(30000, 4000 * Math.pow(2, Math.min(consecutiveFailures, 3)));
-    nextInterval = isOnline ? backoff : 6000;
-  } else if (!isOnline) {
-    nextInterval = 6000;
+  const nextInterval = computeNextSyncIntervalMs(isOnline, pendingCount, consecutiveFailures);
+  if (pendingCount > 0 && consecutiveFailures > 0) {
+    nextRetryAllowedAt = Date.now() + nextInterval;
+  } else if (pendingCount === 0 || consecutiveFailures === 0) {
+    nextRetryAllowedAt = 0;
   }
 
   heartbeatTimer = setTimeout(() => {
@@ -35,7 +44,7 @@ function scheduleNextHeartbeat() {
   }, nextInterval);
 }
 
-async function runHeartbeat() {
+async function runHeartbeat(ignoreBackoff = false) {
   if (
     typeof document !== 'undefined' &&
     document.visibilityState === 'hidden' &&
@@ -50,7 +59,8 @@ async function runHeartbeat() {
   const wasOffline = !state.isOnline;
   state.setOnline(realOnline);
 
-  if (realOnline && (state.pendingCount > 0 || wasOffline) && !state.isSyncing) {
+  const backoffReady = ignoreBackoff || state.consecutiveFailures === 0 || Date.now() >= nextRetryAllowedAt;
+  if (realOnline && (state.pendingCount > 0 || wasOffline) && !state.isSyncing && backoffReady) {
     await state.syncAll(false, wasOffline).catch((e) => console.warn('Auto-sync cycle notice:', e));
   }
 
@@ -59,6 +69,7 @@ async function runHeartbeat() {
 
 function handleOnline() {
   invalidateConnectivityCache();
+  nextRetryAllowedAt = 0;
   const store = useSyncQueueStore.getState();
   const wasOffline = !store.isOnline;
   store.setOnline(true);
@@ -82,9 +93,9 @@ function handleVisibilityChange() {
 
 function handleFocus() {
   const state = useSyncQueueStore.getState();
-  if (state.pendingCount > 0 && !state.isSyncing) {
-    state.syncAll(false).catch(() => {});
-  }
+  if (state.pendingCount === 0 || state.isSyncing) return;
+  if (state.consecutiveFailures > 0 && Date.now() < nextRetryAllowedAt) return;
+  state.syncAll(false).catch(() => {});
 }
 
 function handlePageHide() {
@@ -129,6 +140,7 @@ function stopSyncDaemon() {
   if (daemonMountCount > 0 || !listenersAttached) return;
 
   listenersAttached = false;
+  nextRetryAllowedAt = 0;
   if (heartbeatTimer) {
     clearTimeout(heartbeatTimer);
     heartbeatTimer = null;

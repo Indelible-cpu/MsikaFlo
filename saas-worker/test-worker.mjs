@@ -2843,11 +2843,100 @@ async function runTests() {
         globalThis.fetch = baseMockFetch;
       }
     }
+
+    // 49. Automated backup overdue alerts remain disabled & POST /v1/tenant/products uses field masking
+    {
+      fsDocs.set('platformConfig/lastDailyBackup', {
+        data: {
+          lastSuccessAt: Date.now() - 72 * 60 * 60 * 1000,
+          status: 'SUCCESS',
+        },
+        createTime: new Date().toISOString(),
+        updateTime: new Date().toISOString(),
+      });
+      const pendingTasks = [];
+      await worker.scheduled(
+        { cron: '0 */6 * * *', scheduledTime: Date.now(), noRetry() {} },
+        realEnv,
+        { waitUntil: (p) => pendingTasks.push(p), passThroughOnException() {} },
+      );
+      await Promise.all(pendingTasks);
+      const missedBackupNotifs = Array.from(fsDocs.entries())
+        .filter(([k, v]) => k.startsWith('platformNotifications/') && v?.data?.type === 'BACKUP_MISSED');
+      assert.equal(missedBackupNotifs.length, 0, 'Must not emit BACKUP_MISSED alerts when automated backups are disabled');
+
+      const tid = 't_mask_49';
+      setMockDoc(`tenants/${tid}`, {
+        id: tid,
+        businessName: 'Mask Shop',
+        slug: 'mask-shop',
+        packageId: 'starter',
+        subscriptionStatus: 'active',
+        entitlements: { maxProducts: 100, maxBranches: 2 },
+        createdAt: Date.now(),
+      });
+      setMockDoc(`tenants/${tid}/users/uid_mask_admin`, {
+        name: 'Mask Admin',
+        email: 'mask@test.com',
+        role: 'ADMIN',
+        branchId: 'main',
+        isActive: true,
+        isSuspended: false,
+      });
+      setMockDoc(`tenants/${tid}/products/prod_mask_1`, {
+        id: 'prod_mask_1',
+        name: 'Cooking Oil 1L',
+        sku: 'OIL-1L',
+        price: 5000,
+        costPrice: 3000,
+        stock: 10,
+      });
+      const maskAdminToken = await mintFirebaseIdToken({
+        uid: 'uid_mask_admin',
+        email: 'mask@test.com',
+        tenantId: tid,
+        role: 'ADMIN',
+      });
+      const seenProductListUrls = [];
+      const baseMockFetch = globalThis.fetch;
+      globalThis.fetch = async (input, init = {}) => {
+        const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (urlStr.includes(`/documents/tenants/${tid}/products?`)) {
+          seenProductListUrls.push(urlStr);
+        }
+        return baseMockFetch(input, init);
+      };
+      try {
+        const dupRes = await worker.fetch(
+          new Request('http://worker.internal/v1/tenant/products', {
+            method: 'POST',
+            headers: {
+              Origin: 'https://msikaflo.web.app',
+              Authorization: `Bearer ${maskAdminToken}`,
+              'Content-Type': 'application/json',
+              'CF-Connecting-IP': '203.0.113.49',
+            },
+            body: JSON.stringify({
+              name: 'Cooking Oil 1L',
+              costPrice: 3000,
+              sellingPrice: 5000,
+              stock: 5,
+            }),
+          }),
+          realEnv,
+        );
+        assert.equal(dupRes.status, 409);
+        assert.ok(seenProductListUrls.some((u) => u.includes('mask.fieldPaths=name') && u.includes('mask.fieldPaths=sku')));
+        console.log('✓ Test 49 Passed: Disabled backup overdue alerts & masked product list read verified');
+      } finally {
+        globalThis.fetch = baseMockFetch;
+      }
+    }
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  console.log('\n--- ALL SAAS WORKER TESTS PASSED (48/48) ---');
+  console.log('\n--- ALL SAAS WORKER TESTS PASSED (49/49) ---');
 }
 
 runTests().catch((err) => {

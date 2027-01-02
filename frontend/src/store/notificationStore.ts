@@ -107,7 +107,7 @@ export const useCustomerNotificationStore = create<CustomerNotificationState>((s
     if (prev.unsubscribeFn) prev.unsubscribeFn();
 
     const q = query(
-      tenantCollection(tenantId, 'notifications'),
+      tenantCollection('notifications', tenantId),
       orderBy('createdAt', 'desc'),
       limit(100),
     );

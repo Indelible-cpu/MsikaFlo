@@ -323,6 +323,7 @@ export async function fsListAllDocs<T = Record<string, any>>(
   env: Env,
   collectionPath: string,
   maxDocs = 5000,
+  maskFields?: string[],
 ): Promise<Array<T & { id: string }>> {
   const { accessToken } = await getAdminAccessToken(env);
   const cleanPath = collectionPath.replace(/^\/+/, '');
@@ -332,6 +333,11 @@ export async function fsListAllDocs<T = Record<string, any>>(
   while (docs.length < maxDocs) {
     const qs = new URLSearchParams({ pageSize: '300' });
     if (pageToken) qs.set('pageToken', pageToken);
+    if (maskFields && maskFields.length > 0) {
+      for (const field of maskFields) {
+        qs.append('mask.fieldPaths', field);
+      }
+    }
     const url = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${cleanPath}?${qs}`;
     const res = await upstreamFetch(
       url,

@@ -1266,60 +1266,8 @@ export async function runDailySubscriptionLifecycle(env: Env): Promise<{
     }
   }
 
-  // Monitor nightly pre-midnight backup heartbeat (alert Super Admin if overdue > 26 hours)
-  try {
-    const lastBackup = await fsGetDoc<{
-      lastSuccessAt?: number;
-      lastMissedAlertAt?: number;
-      backupDateCat?: string;
-      status?: string;
-    }>(env, 'platformConfig/lastDailyBackup').catch(() => null);
-    const activeCount = tenants.filter((t) => !t.deletedAt).length;
-    if (
-      activeCount > 0 &&
-      lastBackup?.lastSuccessAt &&
-      nowMs - Number(lastBackup.lastSuccessAt) > 26 * 60 * 60 * 1000 &&
-      (!lastBackup.lastMissedAlertAt || nowMs - Number(lastBackup.lastMissedAlertAt) > 12 * 60 * 60 * 1000)
-    ) {
-      const notifId = crypto.randomUUID();
-      const reason = `Automatic pre-midnight backup has not completed since ${new Date(lastBackup.lastSuccessAt).toLocaleString()}.`;
-      await fsSetDoc(env, `platformNotifications/${notifId}`, {
-        id: notifId,
-        type: 'BACKUP_MISSED',
-        tenantId: 'platform',
-        businessName: 'MsikaFlo Daily Backup',
-        ownerEmail: 'indelibletechnologiesmw@gmail.com',
-        triggerSource: 'BACKUP_HEARTBEAT_CHECK',
-        reason,
-        read: false,
-        createdAt: nowMs,
-      }, false).catch(() => {});
-      await fsSetDoc(env, 'platformConfig/lastDailyBackup', { lastMissedAlertAt: nowMs }, true).catch(() => {});
-      const adminEmails = String(env.SUPER_ADMIN_EMAILS || '').split(',').map((e) => e.trim()).filter(Boolean);
-      for (const adminEmail of adminEmails) {
-        await sendEmailIfConfigured(
-          env,
-          adminEmail,
-          '[MsikaFlo Urgent] Nightly Pre-Midnight Backup Overdue',
-          `<p>Hello Super Admin,</p><p>${escapeHtml(reason)}</p><p>Please check GitHub Actions (Daily Pre-Midnight Tenant Backup).</p>`,
-        );
-      }
-      await recordSecurityIncident(env, null, {
-        endpoint: '/cron/backup-heartbeat',
-        method: 'SCHEDULED',
-        attemptedOperation: 'Verify scheduled backup completion',
-        attackCategory: 'BACKUP_FAILURE',
-        severity: 'CRITICAL',
-        detectionMechanism: 'Scheduled backup heartbeat monitor (>26h overdue)',
-        securityResponse: 'Alerted Super Admins + logged CRITICAL incident',
-        outcome: 'DETECTED',
-        notifyImmediately: true,
-        details: reason,
-      }).catch(() => {});
-    }
-  } catch {
-    // Non-blocking heartbeat monitor
-  }
+  // Automated scheduled cloud backups are disabled to preserve free-tier Firestore quota;
+  // manual in-system JSON backups remain available in Shop Settings and Super Admin Dashboard.
 
   // Retry any critical/high security alerts that previously failed email delivery
   await processSecurityAlertRetryQueue(env).catch(() => {});
@@ -3677,7 +3625,7 @@ export default {
         if (!tenant || tenant.deletedAt || !['trial', 'active', 'grace'].includes(tenant.subscriptionStatus)) {
           return jsonResponse(request, env, { error: 'Business subscription is inactive or suspended.' }, 403);
         }
-        const existingProducts = await fsListAllDocs<any>(env, `tenants/${caller.tenantId}/products`, 15000);
+        const existingProducts = await fsListAllDocs<any>(env, `tenants/${caller.tenantId}/products`, 15000, ['name', 'sku']);
         const body = await readJsonBody<Record<string, any>>(request, 512 * 1024);
         const name = String(body.name || '').trim().slice(0, 160);
         const normalizedName = name.toLocaleLowerCase();
@@ -4225,6 +4173,7 @@ export default {
           legalConsentWording: LEGAL_CONSENT_WORDING,
           submittedByUid: caller.uid,
           submittedByEmail: caller.email,
+          hasProofImage: Boolean(proofImage),
           ...(proofImage ? { proofImage } : {}),
           status: 'PENDING_MANUAL',
           createdAt: nowMs,
@@ -4419,7 +4368,7 @@ export default {
                 ...rest,
                 purchaseType: resolvePaymentPurchaseType(rest),
                 currency: String(rest.currency || 'MWK'),
-                hasProofImage: Boolean(proofImage),
+                hasProofImage: Boolean(rest.hasProofImage ?? proofImage),
               })),
             lifetimeConfig,
             emailConfigured: isResendEmailConfigured(env),
@@ -4465,9 +4414,27 @@ export default {
         if (url.pathname === '/v1/admin/analytics' && request.method === 'GET') {
           const nowMs = Date.now();
           const [allTenants, payments, provLogs] = await Promise.all([
-            fsListAllDocs<TenantRecord>(env, 'tenants'),
-            fsListAllDocs<any>(env, 'payments'),
-            fsListAllDocs<any>(env, 'provisioningLogs', 500),
+            fsListAllDocs<TenantRecord>(env, 'tenants', 5000, [
+              'deletedAt',
+              'subscriptionStatus',
+              'packageId',
+              'billingCycle',
+              'licenceType',
+              'isLifetime',
+              'createdAt',
+            ]),
+            fsListAllDocs<any>(env, 'payments', 5000, [
+              'txRef',
+              'status',
+              'createdAt',
+              'paidAmountMwk',
+              'expectedAmountMwk',
+              'purchaseType',
+              'billingCycle',
+              'packageId',
+              'currency',
+            ]),
+            fsListAllDocs<any>(env, 'provisioningLogs', 500, ['status', 'createdAt']),
           ]);
           const tenants = allTenants.filter((t) => !t.deletedAt);
 

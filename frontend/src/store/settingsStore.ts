@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { setDoc } from 'firebase/firestore';
-import { auth, safeOnSnapshot, tenantDoc } from '../lib/firebase';
+import { safeOnSnapshot, tenantDoc } from '../lib/firebase';
 import {
   IS_SAAS_ENABLED,
   createTenantStorage,
@@ -10,6 +10,7 @@ import {
   registerTenantResetHandler,
 } from '../lib/tenantContext';
 import { registerListener } from './authStore';
+import { createListenerRetryController } from '../lib/retryBackoff';
 import { useSyncQueueStore } from './syncQueueStore';
 
 export interface CompanySettings {
@@ -98,7 +99,7 @@ const getDefaultSettingsValues = (businessName?: string) => ({
 
 let currentSettingsUnsub: (() => void) | null = null;
 let currentSettingsTenant: string | null = null;
-let settingsRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const settingsRetryController = createListenerRetryController();
 
 export const useSettingsStore = create<CompanySettings>()(
   persist(
@@ -122,10 +123,7 @@ export const useSettingsStore = create<CompanySettings>()(
         }
       },
       loadSettings: async () => {
-        if (settingsRetryTimer) {
-          clearTimeout(settingsRetryTimer);
-          settingsRetryTimer = null;
-        }
+        settingsRetryController.cancelTimer();
         const tenantKey = IS_SAAS_ENABLED ? getActiveTenantId() : 'legacy';
         if (!tenantKey) return;
         if (currentSettingsUnsub && currentSettingsTenant === tenantKey) return;
@@ -136,6 +134,7 @@ export const useSettingsStore = create<CompanySettings>()(
         currentSettingsTenant = tenantKey;
         const rawUnsub = safeOnSnapshot(tenantDoc('settings', 'global'), (docSnap) => {
           if (!docSnap.metadata.fromCache) {
+            settingsRetryController.reset();
             useSyncQueueStore.getState().setCloudReadError(null);
           }
           if (docSnap.exists()) {
@@ -146,15 +145,12 @@ export const useSettingsStore = create<CompanySettings>()(
           currentSettingsUnsub = null;
           currentSettingsTenant = null;
           useSyncQueueStore.getState().setCloudReadError(error?.message || 'Unable to reach Firestore.');
-          if (error?.code === 'permission-denied' && auth.currentUser) {
-            auth.currentUser.getIdToken(true).catch(() => {});
-          }
-          if (!settingsRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
-            settingsRetryTimer = setTimeout(() => {
-              settingsRetryTimer = null;
-              get().loadSettings().catch(() => {});
-            }, 8000);
-          }
+          settingsRetryController.schedule(
+            tenantKey,
+            () => !IS_SAAS_ENABLED || getActiveTenantId() === tenantKey,
+            () => get().loadSettings(),
+            error,
+          );
         });
         const wrappedUnsub = () => {
           if (currentSettingsUnsub === wrappedUnsub) {
@@ -175,10 +171,7 @@ export const useSettingsStore = create<CompanySettings>()(
 );
 
 registerTenantResetHandler((nextTenantId) => {
-  if (settingsRetryTimer) {
-    clearTimeout(settingsRetryTimer);
-    settingsRetryTimer = null;
-  }
+  settingsRetryController.reset();
   if (currentSettingsUnsub) {
     try { currentSettingsUnsub(); } catch {}
     currentSettingsUnsub = null;

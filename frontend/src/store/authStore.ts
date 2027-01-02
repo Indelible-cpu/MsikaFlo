@@ -30,6 +30,7 @@ import {
   type TenantSessionContext,
 } from '../lib/tenantContext';
 import { removePushToken } from '../utils/pushNotifications';
+import { createListenerRetryController } from '../lib/retryBackoff';
 import { clearAllTenantMediaCache } from '../services/mediaService';
 import { toast } from 'sonner';
 
@@ -120,7 +121,9 @@ let currentProfileUnsub: (() => void) | null = null;
 let currentProfileUid: string | null = null;
 let currentUsersUnsub: (() => void) | null = null;
 let currentUsersTenant: string | null = null;
-let usersRetryTimer: ReturnType<typeof setTimeout> | null = null;
+const usersRetryController = createListenerRetryController();
+let lastPresenceWriteAt = 0;
+const PRESENCE_WRITE_THROTTLE_MS = 120_000;
 let currentPasswordReqsUnsub: (() => void) | null = null;
 let currentPasswordReqsTenant: string | null = null;
 let currentTenantStatusUnsub: (() => void) | null = null;
@@ -130,10 +133,8 @@ export function registerListener(unsub: () => void) {
   activeListeners.push(unsub);
 }
 export function unsubscribeAllListeners() {
-  if (usersRetryTimer) {
-    clearTimeout(usersRetryTimer);
-    usersRetryTimer = null;
-  }
+  usersRetryController.reset();
+  lastPresenceWriteAt = 0;
   while (activeListeners.length > 0) {
     const unsub = activeListeners.pop();
     if (unsub) unsub();
@@ -421,12 +422,17 @@ export const useAuthStore = create<AuthState>()(
       updateActivity: () => {
         const state = get();
         const now = Date.now();
+        const isOnlineAndVisible =
+          (typeof navigator === 'undefined' || navigator.onLine) &&
+          (typeof document === 'undefined' || document.visibilityState === 'visible');
         if (
           state.user &&
           !state.user.id.startsWith('local-') &&
           !(IS_SAAS_ENABLED && state.user.isSuperAdmin && !state.user.tenantId) &&
-          now - state.lastActiveTime > 30000
+          isOnlineAndVisible &&
+          now - lastPresenceWriteAt >= PRESENCE_WRITE_THROTTLE_MS
         ) {
+          lastPresenceWriteAt = now;
           updateDoc(tenantDoc('users', state.user.id), { lastActiveAt: now }).catch(() => {});
         }
         set({ lastActiveTime: now });
@@ -1109,10 +1115,7 @@ export const useAuthStore = create<AuthState>()(
       },
 
       loadUsers: async () => {
-        if (usersRetryTimer) {
-          clearTimeout(usersRetryTimer);
-          usersRetryTimer = null;
-        }
+        usersRetryController.cancelTimer();
         const tenantKey = IS_SAAS_ENABLED ? getTenantContext()?.tenantId : 'legacy';
         if (!tenantKey) return;
         if (currentUsersUnsub && currentUsersTenant === tenantKey) return;
@@ -1123,6 +1126,9 @@ export const useAuthStore = create<AuthState>()(
         try {
           currentUsersTenant = tenantKey;
           const rawUnsub = safeOnSnapshot(tenantCollection('users'), (snapshot) => {
+            if (!snapshot.metadata.fromCache) {
+              usersRetryController.reset();
+            }
             const loadedUsers: UserAccount[] = [];
             snapshot.forEach((d) => {
               const data = d.data();
@@ -1144,12 +1150,12 @@ export const useAuthStore = create<AuthState>()(
             console.warn('Failed to load users', err);
             currentUsersUnsub = null;
             currentUsersTenant = null;
-            if (!usersRetryTimer && (!IS_SAAS_ENABLED || getActiveTenantId() === tenantKey)) {
-              usersRetryTimer = setTimeout(() => {
-                usersRetryTimer = null;
-                get().loadUsers().catch(() => {});
-              }, 8000);
-            }
+            usersRetryController.schedule(
+              tenantKey,
+              () => !IS_SAAS_ENABLED || getActiveTenantId() === tenantKey,
+              () => get().loadUsers(),
+              err,
+            );
           });
           const wrappedUnsub = () => {
             if (currentUsersUnsub === wrappedUnsub) {
