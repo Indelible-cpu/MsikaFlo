@@ -112,7 +112,7 @@ jobs:
 
       - name: Deploy SaaS Worker (Production Push or Production Dispatch)
         if: github.event_name == 'push' || inputs.target_env == 'production'
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
